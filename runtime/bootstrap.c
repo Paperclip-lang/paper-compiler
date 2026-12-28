@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
+
 enum { LIMIT_FILES = 256, LIMIT_TABLES = 32, TABLE_WIDTH = 16, LIMIT_ROWS = 1000000 };
 typedef struct { char *path; unsigned char *data; size_t length; } Source;
 typedef struct { int32_t *data; size_t rows; } Table;
@@ -35,7 +41,103 @@ static Source *find_source(int32_t file) {
 
 void paper_diagnostic_start(int32_t file, int32_t position);
 
-static int32_t load(const char *name, int32_t importer, int32_t location) {
+#ifdef _WIN32
+static void windows_error(const char *action, DWORD error) {
+    fprintf(stderr, "paper: %s (Windows error %lu)\n", action, (unsigned long)error);
+    exit(1);
+}
+
+static char *utf8_from_wide(const wchar_t *text) {
+    int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, NULL, 0, NULL, NULL);
+    if (!length) windows_error("cannot encode Windows path", GetLastError());
+    char *result = malloc((size_t)length);
+    if (!result) die("out of memory");
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, result, length, NULL, NULL)) {
+        windows_error("cannot encode Windows path", GetLastError());
+    }
+    return result;
+}
+
+static wchar_t *wide_from_utf8(const char *text) {
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0);
+    if (!length) return NULL;
+    wchar_t *result = malloc((size_t)length * sizeof(*result));
+    if (!result) die("out of memory");
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, result, length)) return result;
+    free(result);
+    return NULL;
+}
+
+static FILE *stream_from_handle(HANDLE handle, int flags, const char *mode) {
+    int fd = _open_osfhandle((intptr_t)handle, flags | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(handle);
+        io_error("opening Windows file stream");
+    }
+    FILE *stream = _fdopen(fd, mode);
+    if (!stream) {
+        _close(fd);
+        io_error("opening Windows file stream");
+    }
+    return stream;
+}
+
+static char *canonical_windows_path(HANDLE handle) {
+    DWORD length = GetFinalPathNameByHandleW(handle, NULL, 0, FILE_NAME_NORMALIZED);
+    if (!length) windows_error("cannot canonicalize source path", GetLastError());
+    wchar_t *wide = malloc((size_t)length * sizeof(*wide));
+    if (!wide) die("out of memory");
+    DWORD written = GetFinalPathNameByHandleW(handle, wide, length, FILE_NAME_NORMALIZED);
+    if (!written || written >= length) windows_error("cannot canonicalize source path", GetLastError());
+    char *path = utf8_from_wide(wide);
+    free(wide);
+    // Keep an ordinary drive or UNC path for diagnostics and relative imports.
+    if (!strncmp(path, "\\\\?\\UNC\\", 8)) {
+        memmove(path + 2, path + 8, strlen(path + 8) + 1);
+        path[0] = path[1] = '/';
+    } else if (!strncmp(path, "\\\\?\\", 4)) {
+        memmove(path, path + 4, strlen(path + 4) + 1);
+    }
+    for (char *byte = path; *byte; byte++) if (*byte == '\\') *byte = '/';
+    return path;
+}
+
+static FILE *open_source(const char *name, char **path, int32_t importer, int32_t location) {
+    wchar_t *wide = wide_from_utf8(name);
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    DWORD error = ERROR_NO_UNICODE_TRANSLATION;
+    if (wide) {
+        handle = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        error = GetLastError();
+        free(wide);
+    }
+    if (handle == INVALID_HANDLE_VALUE) {
+        if (importer < 0) windows_error(name, error);
+        paper_diagnostic_start(importer, location);
+        fprintf(stderr, "cannot resolve source file '%s' (Windows error %lu)\n", name, (unsigned long)error);
+        exit(1);
+    }
+    *path = canonical_windows_path(handle);
+    return stream_from_handle(handle, _O_RDONLY, "rb");
+}
+
+static FILE *temporary_output(void) {
+    wchar_t directory[MAX_PATH + 1], name[MAX_PATH + 1];
+    DWORD length = GetTempPathW(MAX_PATH + 1, directory);
+    if (!length || length > MAX_PATH) windows_error("cannot locate the temporary directory", GetLastError());
+    if (!GetTempFileNameW(directory, L"ppr", 0, name)) windows_error("cannot create temporary output", GetLastError());
+    HANDLE handle = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE, NULL,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (handle == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        DeleteFileW(name);
+        windows_error("cannot open temporary output", error);
+    }
+    return stream_from_handle(handle, _O_RDWR, "w+b");
+}
+#else
+static FILE *open_source(const char *name, char **resolved, int32_t importer, int32_t location) {
     char *path = realpath(name, NULL);
     if (!path) {
         const int error = errno;
@@ -44,15 +146,30 @@ static int32_t load(const char *name, int32_t importer, int32_t location) {
         fprintf(stderr, "cannot resolve source file '%s': %s\n", name, strerror(error));
         exit(1);
     }
+    FILE *file = fopen(path, "rb");
+    if (!file) io_error(path);
+    *resolved = path;
+    return file;
+}
+
+static FILE *temporary_output(void) {
+    FILE *file = tmpfile();
+    if (!file) io_error("temporary compiler output");
+    return file;
+}
+#endif
+
+static int32_t load(const char *name, int32_t importer, int32_t location) {
+    char *path;
+    FILE *file = open_source(name, &path, importer, location);
     for (int i = 0; i < file_count; i++) {
         if (!strcmp(path, sources[i].path)) {
+            if (fclose(file)) io_error(path);
             free(path);
             return i;
         }
     }
     if (file_count == LIMIT_FILES) die("too many source modules");
-    FILE *file = fopen(path, "rb");
-    if (!file) io_error(path);
     if (fseek(file, 0, SEEK_END)) io_error(path);
     long length = ftell(file);
     if (length < 0 || length > 16 * 1024 * 1024) die("source exceeds 16 MiB");
@@ -66,9 +183,23 @@ static int32_t load(const char *name, int32_t importer, int32_t location) {
 }
 
 int32_t paper_open_root(void) {
+#ifdef _WIN32
+    DWORD length = GetEnvironmentVariableW(L"PAPER_BOOT_SOURCE", NULL, 0);
+    if (!length) die("PAPER_BOOT_SOURCE must name the entry file");
+    wchar_t *wide = malloc((size_t)length * sizeof(*wide));
+    if (!wide) die("out of memory");
+    DWORD written = GetEnvironmentVariableW(L"PAPER_BOOT_SOURCE", wide, length);
+    if (!written || written >= length) die("cannot read PAPER_BOOT_SOURCE");
+    char *path = utf8_from_wide(wide);
+    free(wide);
+    int32_t result = load(path, -1, 0);
+    free(path);
+    return result;
+#else
     const char *path = getenv("PAPER_BOOT_SOURCE");
     if (!path || !*path) die("PAPER_BOOT_SOURCE must name the entry file");
     return load(path, -1, 0);
+#endif
 }
 
 int32_t paper_open_import(int32_t file, int32_t start, int32_t end) {
@@ -123,10 +254,7 @@ void paper_store(int32_t table, int32_t row, int32_t column, int32_t value) {
 
 static FILE *output(void) {
     if (reporting) return stderr;
-    if (!sections[section]) {
-        sections[section] = tmpfile();
-        if (!sections[section]) io_error("temporary compiler output");
-    }
+    if (!sections[section]) sections[section] = temporary_output();
     return sections[section];
 }
 
@@ -174,6 +302,9 @@ void paper_diagnostic_start(int32_t file, int32_t position) {
 void paper_abort(void) { exit(1); }
 
 void paper_commit_output(void) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) < 0) io_error("compiler output");
+#endif
     unsigned char buffer[8192];
     for (size_t i = 0; i < 2; i++) {
         FILE *file = sections[i];

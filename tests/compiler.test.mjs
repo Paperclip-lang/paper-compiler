@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
@@ -167,6 +167,13 @@ test("builds ELF executables, LLVM IR and bitcode and resolves a native C ABI sy
     const built = paper("build", main, "--emit", format, "-o", file);
     assert.equal(built.status, 0, built.stderr);
   }
+  const alias = join(dir, "source-alias");
+  symlinkSync(main, alias);
+  const original = readFileSync(main, "utf8");
+  const refused = paper("build", main, "--emit", "c", "-o", alias);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /refusing to overwrite a Paper source file/);
+  assert.equal(readFileSync(main, "utf8"), original);
   assert.match(readFileSync(executable).subarray(1, 4).toString(), /^ELF$/);
   assert.match(readFileSync(llvm, "utf8"), /define .* @main\(/);
   assert.equal(readFileSync(bitcode).subarray(0, 2).toString(), "BC");

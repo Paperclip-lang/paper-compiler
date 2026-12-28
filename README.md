@@ -4,7 +4,9 @@ This repository contains a native bootstrap compiler for the Paper language. The
 
 ## Build and verify
 
-Use Linux x86-64, Node.js 20+ and Clang 17+. Check out [paper-lang](https://github.com/nedobylskiy/paper-lang/tree/paper/compiler-v0.1) beside this repository for the initial compiler. The bootstrap was verified with reference commit `28c398f`.
+Use Linux or Windows x86-64, Node.js 20+ and Clang 17+. On Windows use the LLVM-MinGW driver. Check out [paper-lang](https://github.com/nedobylskiy/paper-lang/tree/paper/compiler-v0.1) beside this repository for the initial compiler. The bootstrap was verified with reference commit `28c398f`.
+
+### Linux
 
 ```sh
 ./bootstrap.sh ../paper-lang
@@ -13,9 +15,20 @@ Use Linux x86-64, Node.js 20+ and Clang 17+. Check out [paper-lang](https://gith
 ./test.sh ../paper-lang
 ```
 
-Set `PAPER_CLANG` to use a versioned Clang. The bootstrap builds a first compiler with the reference implementation and then compiles the Paper sources with each successive generation. It builds binaries through stage 3 and checks that stage 2 and stage 3 generate byte-identical C for the complete compiler. After bootstrap, `bin/paper` uses stage 2 and the native support library. Node.js and the reference compiler are only needed for bootstrap and differential tests.
+### Windows
 
-`bin/paper` supports `check`, `run`, `build` and `emit-ir`. Build formats are `native`, `c`, `llvm-ir` and `llvm-bc`. `emit-ir --stage c` shows the directly generated C and `--stage llvm` shows Clang's LLVM IR. The compiler runs on Linux and can cross-compile Windows x86-64 programs with `--target x86_64-w64-windows-gnu` and an LLVM-MinGW driver in `PAPER_CLANG`.
+```powershell
+$env:PAPER_CLANG = "C:\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe"
+.\bootstrap.cmd ..\paper-lang
+.\bin\paper.cmd run ..\paper-lang\examples\points.paper -O2
+node .\test-windows.mjs ..\paper-lang
+```
+
+The bootstrap builds stage 1 with the reference compiler, runs each successive compiler on the Paper sources, then checks the generated C byte for byte. It publishes the Windows executables and their support library in `build/windows`. The bridge also has a `libpaper-bootstrap.so` filename on Windows so that all generations use the same Paper FFI declarations. Both Windows filenames contain the PE DLL. The command-line driver uses Node.js to launch stage 2 and Clang.
+
+`paper` supports `check`, `run`, `build` and `emit-ir`. Build formats are `native`, `c`, `llvm-ir` and `llvm-bc`. `emit-ir --stage c` shows the directly generated C and `--stage llvm` shows Clang's LLVM IR. On Linux, pass `--target x86_64-w64-windows-gnu` to cross-compile Windows programs with LLVM-MinGW in `PAPER_CLANG`.
+
+To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine executable or wrapper with the default `Z:` mapping, then run `node test-windows.mjs ../paper-lang` with LLVM-MinGW in `PAPER_CLANG`. The test runs the Windows compiler, checks Unicode imports and diagnostics, compares HIR/MIR dumps, and executes Windows programs built directly and from bitcode.
 
 ## Implemented language
 
@@ -64,8 +77,6 @@ JSON values own their text in the active memory domain and follow its export pol
 The compiler infers effects from reachable control flow, call dependencies and implicit destruction. Effects propagate through recursive calls and project ambient memory effects into the caller's memory context. A `pure function` requires an empty inferred effect set. `local function` adds a local effect, and thread entry points reject thread-local effects.
 
 Run `./bin/paper emit-ir source.paper --stage hir` to see function signatures, effect summaries, typed expressions and lexical statement trees. Use `--stage mir` for the same typed expression table plus basic blocks with control transfers, resumption points, ownership operations and source locations. Both commands emit JSON using the self-hosted compiler's representation. Expression, local and block IDs are scoped to a function. The reference compiler has its own MIR instruction format.
-
-The remaining bootstrap work is to run the compiler itself natively on Windows.
 
 ## Source layout
 

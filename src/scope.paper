@@ -1,15 +1,28 @@
 import { word, store } from "./platform";
 import { append, size, state, setState } from "./table";
 import { sameToken, tokenText, tokenError } from "./lexer";
+import { managed } from "./symbols";
+import { initializeFlow, forgetFlow, useFlow, accessFlow, beginFlow, keepFlow } from "./ownership";
 
 // Table 8 stores active lexical locals. Row numbers can be reused after scope exit;
-// emitted C names use a function-wide monotonically increasing identity instead.
+// the ownership graph and emitted C use a function-wide identity instead.
 export function localName(row: i32): i32 { return word(8, row, 0); }
 export function localType(row: i32): i32 { return word(8, row, 1); }
 export function localMutable(row: i32): bool { return word(8, row, 2) != 0; }
-export function initialized(row: i32): bool { return word(8, row, 3) != 0; }
 export function localId(row: i32): i32 { return word(8, row, 4); }
-export function markInitialized(row: i32): void { store(8, row, 3, 1); }
+export function owner(row: i32): bool { return word(8, row, 5) != 0; }
+
+function aliasRoot(row: i32): i32 { return word(8, row, 6); }
+function borrowParameter(row: i32): i32 { return word(8, row, 8); }
+
+function ownerRoot(row: i32): i32 {
+    const root = aliasRoot(row);
+    if (root != 0) return root;
+    return row;
+}
+
+export function markOwner(row: i32): void { store(8, row, 5, 1); }
+export function setBorrowParameter(row: i32, param: i32): void { store(8, row, 8, param); }
 
 export function findLocal(token: i32): i32 {
     let row = size(8);
@@ -22,7 +35,7 @@ export function findLocal(token: i32): i32 {
     return 0;
 }
 
-export function declareLocal(token: i32, ty: i32, mutable: bool, init: bool, floor: i32): i32 {
+export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i32 {
     for (let row = floor + 1; row <= size(8); row++) {
         if (token != 0 && localName(row) != 0 && sameToken(token, localName(row))) tokenError(token, "duplicate local");
     }
@@ -32,67 +45,54 @@ export function declareLocal(token: i32, ty: i32, mutable: bool, init: bool, flo
     store(8, row, 0, token);
     store(8, row, 1, ty);
     store(8, row, 2, 0);
-    store(8, row, 3, 0);
     store(8, row, 4, id);
     store(8, row, 5, 0);
     store(8, row, 6, 0);
     store(8, row, 7, 0);
     store(8, row, 8, 0);
-    store(8, row, 9, 0);
     if (mutable) store(8, row, 2, 1);
-    if (init) markInitialized(row);
+    forgetFlow(id, token);
     return row;
 }
 
-// Table 10 is a stack of saved definite-initialization facts.
-export function snapshot(locals: i32): i32 {
-    const start = size(10);
-    for (let slotName = 1; slotName <= locals; slotName++) store(10, append(10), 0, word(8, slotName, 3));
-    return start;
+export function markInitialized(row: i32, token: i32): void {
+    initializeFlow(localId(row), token);
 }
 
-export function restore(start: i32, locals: i32): void {
-    for (let slotName = 1; slotName <= locals; slotName++) store(8, slotName, 3, word(10, start + slotName, 0));
+export function startBorrow(row: i32, token: i32, mode: i32): i32 {
+    if (row == 0 || !managed(localType(row))) return 0;
+    const root = ownerRoot(row);
+    return beginFlow(localId(root), token, mode, root != row, borrowParameter(root));
 }
 
-export function intersect(start: i32, locals: i32): void {
-    for (let slotName = 1; slotName <= locals; slotName++) {
-        if (word(10, start + slotName, 0) == 0) store(8, slotName, 3, 0);
-    }
+export function bindAlias(row: i32, origin: i32, token: i32): void {
+    store(8, row, 6, ownerRoot(origin));
+    store(8, row, 7, startBorrow(origin, token, 0));
 }
 
-export function owner(row: i32): bool { return word(8, row, 5) != 0; }
-export function aliasRoot(row: i32): i32 { return word(8, row, 6); }
-export function markOwner(row: i32): void { store(8, row, 5, 1); }
-export function markAlias(row: i32, root: i32): void { store(8, row, 6, root); }
-export function markMoved(row: i32): void { store(8, row, 3, 0); }
-
-export function setBorrowParameter(row: i32, param: i32): void { store(8, row, 8, param); }
-export function borrowParameter(row: i32): i32 { return word(8, row, 8); }
-
-export function protectedRoot(row: i32): bool { return row > 0 && word(8, row, 7) > 0; }
-export function protect(row: i32): void {
-    if (row > 0) store(8, row, 7, word(8, row, 7) + 1);
-}
-export function unprotect(row: i32): void {
-    if (row > 0) store(8, row, 7, word(8, row, 7) - 1);
+function access(row: i32, token: i32, mode: i32): void {
+    if (row == 0 || !managed(localType(row))) return;
+    const root = ownerRoot(row);
+    accessFlow(localId(root), token, mode, root != row, borrowParameter(root));
 }
 
-export function exclusiveLoan(row: i32): bool { return row > 0 && word(8, row, 9) > 0; }
-export function setExclusiveLoan(row: i32, change: i32): void {
-    if (row > 0) store(8, row, 9, word(8, row, 9) + change);
+export function readSlot(row: i32, token: i32): void {
+    useFlow(localId(row), token);
+    keepFlow(word(8, row, 7), token);
+    access(row, token, 0);
 }
 
-export function recordWrite(row: i32): void {
-    const param = borrowParameter(row);
-    if (param != 0 && state(10) != 0) store(5, param, 3, 1);
+export function writeSlot(row: i32, token: i32): void { access(row, token, -1); }
+
+export function moveSlot(row: i32, token: i32): void {
+    if (!owner(row)) tokenError(token, "move requires an owning local");
+    readSlot(row, token);
+    writeSlot(row, token);
+    forgetFlow(localId(row), token);
 }
 
-export function canWrite(row: i32, token: i32): void {
-    if (row == 0) return;
-    if (aliasRoot(row) != 0) tokenError(token, "cannot mutate through a read-only alias");
-    if (protectedRoot(row)) tokenError(token, "conflicting access during evaluation");
-    for (let index = row + 1; index <= size(8); index++) {
-        if (aliasRoot(index) == row) tokenError(token, "conflicting access while a lexical borrow is live");
+export function dropSlots(floor: i32): void {
+    for (let row = size(8); row > floor; row--) {
+        if (owner(row)) writeSlot(row, localName(row));
     }
 }

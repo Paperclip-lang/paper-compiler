@@ -4,7 +4,8 @@ import { tokenError, tokenText } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
 import { functionBody, functionFile, functionName, functionResult, functionPure, libraryName, arity, parameter,
          parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
-import { localMutable, declareLocal, markInitialized, snapshot, restore, intersect, markOwner, markAlias, aliasRoot, canWrite, setBorrowParameter, recordWrite } from "./scope";
+import { localMutable, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots } from "./scope";
+import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow } from "./ownership";
 import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned } from "./expressions";
 import { fullExpr, assign, slotName, cType, declaration, cleanupAttribute, variable } from "./emitter";
 
@@ -20,28 +21,27 @@ function binding(mutable: bool): void {
         tokenError(token, "declaration requires an initializer or a typed let");
     }
     if (ty == 0) tokenError(token, "cannot store a void result");
-    const row = declareLocal(token, ty, mutable, false, state(6));
+    const row = declareLocal(token, ty, mutable, state(6));
     cType(ty);
     output(" ");
     slotName(row);
     let own = false;
+    let borrowedFrom = 0;
     if (managed(ty)) {
         own = init == 0 || ownsExpr(init);
         if (own) {
             markOwner(row);
             cleanupAttribute(ty);
         } else {
-            if (mutable) tokenError(token, "borrowed bindings require const");
-            let root = rootOf(init);
-            if (root == 0) tokenError(token, "cannot bind a borrow of a temporary");
-            if (aliasRoot(root) != 0) root = aliasRoot(root);
-            markAlias(row, root);
+            borrowedFrom = rootOf(init);
+            if (borrowedFrom == 0) tokenError(token, "cannot bind a borrow of a temporary");
         }
     }
     if (init != 0) {
         output("=");
         fullExpr(init, false);
-        markInitialized(row);
+        if (borrowedFrom != 0) bindAlias(row, borrowedFrom, token);
+        markInitialized(row, token);
     } else if (own) output("={0}");
 }
 
@@ -55,8 +55,6 @@ function simple(allowBinding: bool): void {
     if (at("=") || at("+=") || at("-=") || at("*=") || at("/=") || at("%=") || at("++") || at("--")) {
         next();
         writable(lhs);
-        canWrite(rootOf(lhs), op);
-        recordWrite(rootOf(lhs));
         const ty = nodeType(lhs);
         const plain = tokenText(op, "=");
         const durationChange = ty == durationType() && (tokenText(op, "+=") || tokenText(op, "-="));
@@ -67,7 +65,7 @@ function simple(allowBinding: bool): void {
         if (!tokenText(op, "++") && !tokenText(op, "--")) value = expression(ty);
         if (managed(ty)) requireOwned(value);
         assign(lhs, op, value);
-        if (rebind) markInitialized(nodeA(lhs));
+        if (rebind) markInitialized(nodeA(lhs), op);
     } else {
         fullExpr(lhs, true);
     }
@@ -105,6 +103,8 @@ function block(top: bool): bool {
         falls = falls && child;
     }
     output("}\n");
+    if (top) dropSlots(state(7));
+    else dropSlots(locals);
     resize(8, locals);
     setState(6, oldFloor);
     return falls;
@@ -118,6 +118,7 @@ function body(): bool {
     output("{");
     const falls = statement();
     output("}\n");
+    dropSlots(locals);
     resize(8, locals);
     setState(6, oldFloor);
     return falls;
@@ -129,26 +130,19 @@ function condition(): void {
     need(")");
 }
 
-function repeatingCondition(): void {
-    const previous = state(9);
-    setState(9, size(8));
-    setState(3, state(3) + 1);
-    fullExpr(expression(1), false);
-    setState(3, state(3) - 1);
-    setState(9, previous);
-}
-
-function loopBody(): void {
-    const locals = size(8);
-    const saved = snapshot(locals);
-    const previous = state(9);
-    setState(9, locals);
+function loopBody(breakTo: i32, continueTo: i32): void {
+    const priorBreak = state(11);
+    const priorContinue = state(12);
+    const priorFloor = state(13);
+    setState(11, breakTo);
+    setState(12, continueTo);
+    setState(13, size(8));
     setState(3, state(3) + 1);
     body();
     setState(3, state(3) - 1);
-    setState(9, previous);
-    restore(saved, locals);
-    resize(10, saved);
+    setState(11, priorBreak);
+    setState(12, priorContinue);
+    setState(13, priorFloor);
 }
 
 function forLoop(): void {
@@ -160,43 +154,71 @@ function forLoop(): void {
     if (!at(";")) simple(true);
     need(";");
     output(";");
-    if (!at(";")) repeatingCondition();
+
+    const testBlock = flowBlock();
+    const bodyBlock = flowBlock();
+    const stepBlock = flowBlock();
+    const endBlock = flowBlock();
+    flowJump(testBlock);
+    selectFlow(testBlock);
+    if (!at(";")) {
+        fullExpr(expression(1), false);
+        flowBranch(bodyBlock, endBlock);
+    } else flowJump(bodyBlock);
     need(";");
     output(";");
-    const active = size(8);
-    const saved = snapshot(active);
-    const previous = state(9);
-    setState(9, active);
-    setState(3, state(3) + 1);
+
+    // C prints the step before the body, while the graph follows execution order.
+    selectFlow(stepBlock);
     if (!at(")")) simple(false);
-    setState(3, state(3) - 1);
-    setState(9, previous);
+    flowJump(testBlock);
     need(")");
-    restore(saved, active);
-    resize(10, saved);
     output(")");
-    loopBody();
+
+    selectFlow(bodyBlock);
+    loopBody(endBlock, stepBlock);
+    flowJump(stepBlock);
+    selectFlow(endBlock);
+    dropSlots(locals);
     resize(8, locals);
     setState(6, oldFloor);
+}
+
+function whileLoop(): void {
+    const testBlock = flowBlock();
+    const bodyBlock = flowBlock();
+    const endBlock = flowBlock();
+    flowJump(testBlock);
+    selectFlow(testBlock);
+    output("while(");
+    condition();
+    output(")");
+    flowBranch(bodyBlock, endBlock);
+    selectFlow(bodyBlock);
+    loopBody(endBlock, testBlock);
+    flowJump(testBlock);
+    selectFlow(endBlock);
 }
 
 function ifStatement(): bool {
     output("if(");
     condition();
     output(")");
-    const locals = size(8);
-    const before = snapshot(locals);
+    const yesBlock = flowBlock();
+    const noBlock = flowBlock();
+    const endBlock = flowBlock();
+    flowBranch(yesBlock, noBlock);
+    selectFlow(yesBlock);
     const yes = body();
-    const afterYes = snapshot(locals);
-    restore(before, locals);
+    flowJump(endBlock);
+    selectFlow(noBlock);
     let no = true;
     if (accept("else")) {
         output("else ");
         no = body();
     }
-    if (yes && no) intersect(afterYes, locals);
-    if (yes && !no) restore(afterYes, locals);
-    resize(10, before);
+    flowJump(endBlock);
+    selectFlow(endBlock);
     return yes || no;
 }
 
@@ -210,12 +232,7 @@ function statement(): bool {
     }
     if (accept("if")) return ifStatement();
     if (accept("while")) {
-        output("while(");
-        need("(");
-        repeatingCondition();
-        need(")");
-        output(")");
-        loopBody();
+        whileLoop();
         return true;
     }
     if (accept("for")) {
@@ -225,8 +242,14 @@ function statement(): bool {
     if (at("break") || at("continue")) {
         const token = next();
         if (state(3) == 0) tokenError(token, "loop control requires an enclosing loop");
-        if (tokenText(token, "break")) output("break;\n");
-        else output("continue;\n");
+        dropSlots(state(13));
+        if (tokenText(token, "break")) {
+            output("break;\n");
+            flowJump(state(11));
+        } else {
+            output("continue;\n");
+            flowJump(state(12));
+        }
         need(";");
         return false;
     }
@@ -247,6 +270,8 @@ function statement(): bool {
             output(";\n");
         }
         need(";");
+        dropSlots(state(7));
+        selectFlow(0);
         return false;
     }
     simple(true);
@@ -265,10 +290,9 @@ function compileFunction(fn: i32, inferResult: bool): void {
     const priorFloor = state(6);
     const priorBase = state(7);
     const priorResult = state(8);
-    const priorLoopFloor = state(9);
+    const priorFlow = state(9);
     const locals = size(8);
     const nodes = size(9);
-    const snapshots = size(10);
     setState(2, fn);
     setState(3, 0);
     setState(4, 0);
@@ -276,10 +300,12 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(6, locals);
     setState(7, locals);
     setState(8, functionResult(fn));
-    setState(9, locals);
+    startFlow();
     for (let i = 0; i < arity(fn); i++) {
         const param = parameter(fn, i);
-        const row = declareLocal(parameterName(param), parameterType(param), false, true, locals);
+        const token = parameterName(param);
+        const row = declareLocal(token, parameterType(param), false, locals);
+        markInitialized(row, token);
         if (managed(parameterType(param)) && !parameterConsumes(param)) setBorrowParameter(row, param);
     }
     seek(functionBody(fn));
@@ -291,9 +317,9 @@ function compileFunction(fn: i32, inferResult: bool): void {
     if (functionPure(fn) && managed(result)) tokenError(functionName(fn), "pure functions cannot return managed values");
     if (inferResult) setFunctionResult(fn, result);
     if (falls && result != 0) tokenError(functionName(fn), "function may end without returning a value");
+    finishFlow(state(10) != 0, state(5));
     resize(8, locals);
     resize(9, nodes);
-    resize(10, snapshots);
     seek(priorToken);
     setFile(priorFile);
     setState(2, priorFunction);
@@ -303,7 +329,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(6, priorFloor);
     setState(7, priorBase);
     setState(8, priorResult);
-    setState(9, priorLoopFloor);
+    selectFlow(priorFlow);
 }
 
 export function inferFunction(fn: i32, token: i32): void {
@@ -340,7 +366,9 @@ export function inferAccess(): void {
 }
 
 export function compileFunctions(): void {
+    setState(14, 1);
     for (let fn = 1; fn <= size(4); fn++) {
         if (libraryName(fn) == 0) compileFunction(fn, false);
     }
+    setState(14, 0);
 }

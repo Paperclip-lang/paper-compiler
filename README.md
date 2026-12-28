@@ -1,6 +1,6 @@
 # Paper compiler written in Paper
 
-This repository contains a native bootstrap compiler for the Paper language. The scanner, module resolver, type checker, initialization checks and C emitter are written in Paper. Clang turns the generated C into native code, LLVM text or bitcode.
+This repository contains a native bootstrap compiler for the Paper language. The scanner, module resolver, type checker, ownership analysis and C emitter are written in Paper. Clang turns the generated C into native code, LLVM text or bitcode.
 
 ## Build and verify
 
@@ -25,12 +25,12 @@ Set `PAPER_CLANG` to use a versioned Clang. The bootstrap builds a first compile
 - Managed classes, dynamic arrays, immutable strings, `move`, and deep `copy`. Consuming parameters and owned returns transfer ownership. Classes can define `drop(): void`; drop order follows reverse declaration order, with the method running before owned fields are released. Read and write access summaries for borrowed parameters are inferred transitively.
 - Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Standard `Math`, `console` and `std:time`. Pure functions have conservative checks that require explicitly pure callees.
 
-The bootstrap compiler currently uses lexical borrows. It conservatively rejects moves of loop-external owners from repeating regions, and rejects owner mutation while a lexical alias is in scope. The reference compiler instead computes last-use borrows and tracks ownership across the full control-flow graph.
+Ownership is checked on a control-flow graph. A backward analysis keeps borrows live until their last possible use. A forward analysis requires a value to be initialized on every incoming path before a read or move. Both analyses include loop back edges, short-circuit expressions, and early exits. Access checks currently use whole owners, including their projections.
 
-The remaining parity work covers that flow-sensitive ownership analysis, memory domains, async channels, OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
+The remaining parity work covers memory domains, async channels, OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
 
 ## Source layout
 
 - `src/lexer.paper` tokenizes source. `src/symbols.paper` resolves imports, signatures and aggregate types.
-- `src/expressions.paper` and `src/statements.paper` check types and control flow. `src/emitter.paper` emits C.
+- `src/expressions.paper` and `src/statements.paper` check types and build control flow. `src/ownership.paper` verifies initialization and borrow liveness. `src/emitter.paper` emits C.
 - `runtime/bootstrap.c` handles file I/O, output and generic scratch storage. `runtime/target.h` provides checked arithmetic, OS calls and native ABI support to generated programs.

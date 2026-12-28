@@ -116,11 +116,11 @@ test("rejects escaping aliases, use after move and conflicting or repeated acces
     ["const x = new Ticket(1); consume(move x); print(x.id);", /already moved/],
     ["const x = new Ticket(1); consume(x);", /ownership transfer requires/],
     ["const x = new Ticket(1); const view = x; forward(view);", /read-only alias/],
-    ["const x = new Ticket(1); const view = x; x.id = 2;", /lexical borrow is live/],
+    ["const x = new Ticket(1); const view = x; x.id = 2; print(view.id);", /conflicting access/],
     ["const x = new Box(new Ticket(1)).ticket;", /borrow of a temporary/],
-    ["const x = new Ticket(1); while (take(move x)) {}", /loop-external owner/],
-    ["const x = new Ticket(1); touch(x, x);", /exclusively borrowed argument/],
-    ["let rows: Ticket[] = [new Ticket(1)]; rows[0] = replace(move rows);", /conflicting access during evaluation/],
+    ["const x = new Ticket(1); while (take(move x)) {}", /already moved/],
+    ["const x = new Ticket(1); touch(x, x);", /conflicting access/],
+    ["let rows: Ticket[] = [new Ticket(1)]; rows[0] = replace(move rows);", /conflicting access/],
   ];
   for (const [index, [content, diagnostic]] of snippets.entries()) {
     const file = source("invalid-" + index, definitions + `
@@ -135,4 +135,152 @@ test("rejects escaping aliases, use after move and conflicting or repeated acces
   }
   const escaped = source("borrowed-return", definitions + "function steal(item: Ticket): Ticket { return item; } function main(): void {}");
   assert.match(paper("check", escaped).stderr, /ownership transfer requires/);
+});
+
+function compareRun(file) {
+  for (const opt of ["-O0", "-O2"]) {
+    const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", file, opt]);
+    const actual = paper("run", file, opt);
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.equal(actual.status, expected.status, actual.stderr);
+    assert.equal(actual.stdout, expected.stdout, file);
+  }
+}
+
+test("last-use loans distinguish branches, reborrows, and right-hand-side reads", () => {
+  const file = source("last-use", definitions + `
+    function branch(flag: bool): void {
+      const current = new Ticket(4);
+      const view = current;
+      if (flag) {
+        consume(move current);
+      } else {
+        const second = view;
+        print(peek(second));
+        forward(current);
+        consume(move current);
+      }
+    }
+    function main(): void {
+      let current = new Ticket(1);
+      const old = current;
+      current = copy old;
+      forward(current);
+      consume(move current);
+      branch(true);
+      branch(false);
+      const rows: Ticket[] = [new Ticket(7)];
+      const row = rows[0];
+      print(row.id);
+      rows.push(new Ticket(8));
+      const borrowed = rows[0];
+      print(borrowed.id);
+      discardRows(move rows);
+    }
+    function discardRows(move rows: Ticket[]): void {}
+  `);
+  compareRun(file);
+});
+
+test("loop back edges, step expressions and exits merge move and initialization facts", () => {
+  const file = source("loop-paths", definitions + `
+    function take(move item: Ticket): bool { return item.id > 0; }
+    function main(): void {
+      let current = new Ticket(1);
+      let count = 0;
+      while (count < 2) {
+        const view = current;
+        print(view.id);
+        consume(move current);
+        count++;
+        current = new Ticket(count + 1);
+      }
+      const last = current;
+      print(last.id);
+      consume(move current);
+
+      let row = new Ticket(4);
+      for (let i = 0; i < 2; row = new Ticket(i + 4)) {
+        print(read(row));
+        consume(move row);
+        i++;
+        continue;
+      }
+      print(read(row));
+      while (take(move row)) { break; }
+
+      let initialized: Ticket;
+      for (let step = 0; step < 2; step = read(initialized)) {
+        initialized = new Ticket(step + 1);
+        continue;
+      }
+    }`);
+  compareRun(file);
+});
+
+test("unreachable writes do not strengthen access summaries", () => {
+  const file = source("unreachable", definitions + `
+    function inspect(item: Ticket): i32 {
+      return item.id;
+      item.id = 15;
+    }
+    function main(): void {
+      const current = new Ticket(3);
+      let view = current;
+      print(inspect(view));
+      consume(move current);
+    }`);
+  compareRun(file);
+});
+
+test("exclusive access propagates through recursive calls", () => {
+  const file = source("recursive-access", definitions + `
+    function first(item: Ticket, depth: i32): void {
+      if (depth > 0) second(item, depth - 1);
+    }
+    function second(item: Ticket, depth: i32): void {
+      if (depth > 0) first(item, depth - 1);
+      else item.id = 8;
+    }
+    function main(): void {
+      const current = new Ticket(3);
+      const view = current;
+      first(view, 1);
+    }`);
+  const actual = paper("check", file);
+  const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "check", file]);
+  assert.equal(expected.status, 1, expected.stderr);
+  assert.equal(actual.status, expected.status, actual.stderr);
+  assert.match(actual.stderr, /read-only alias cannot supply exclusive access/);
+});
+
+test("ownership diagnostics agree with the reference across branch joins and loop paths", () => {
+  const cases = [
+    ["const x = new Ticket(1); const view = x; if (flag) consume(move x); print(view.id);", /conflicting access/],
+    ["let x = new Ticket(1); if (flag) consume(move x); print(x.id);", /already moved/],
+    ["let x = new Ticket(1); while (flag) { consume(move x); if (flag) continue; x = new Ticket(2); }", /already moved/],
+    ["let x = new Ticket(1); while (flag) { consume(move x); break; } print(x.id);", /already moved/],
+    ["const x = new Ticket(1); const view = x; while (flag) { print(view.id); forward(x); }", /conflicting access/],
+    ["let x = new Ticket(1); if (flag && take(move x)) {} consume(move x);", /already moved/],
+    ["const x = new Ticket(1); const a = x; const b = a; consume(move x); print(b.id);", /conflicting access/],
+    ["const x: Ticket[] = [new Ticket(1)]; print(x[index(move x)].id);", /conflicting access/],
+    ["const x = new Ticket(1); inspect(x, x);", /conflicting access/],
+    ["const x = new Ticket(1); consume(move x); const later = x; print(later.id);", /already moved/],
+  ];
+  for (const [i, [body, diagnostic]] of cases.entries()) {
+    const file = source("flow-invalid-" + i, definitions + `
+      function take(move item: Ticket): bool { return true; }
+      function index(move items: Ticket[]): usize { return 0; }
+      function inspect(a: Ticket, b: Ticket): void { a.id = b.id; }
+      function verify(flag: bool): void { ${body} }
+      function main(): void {}
+    `);
+    const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "check", file]);
+    const actual = paper("check", file);
+    assert.equal(expected.status, 1, expected.stderr || body);
+    assert.equal(actual.status, expected.status, actual.stderr || body);
+    assert.match(expected.stderr, diagnostic);
+    assert.match(actual.stderr, diagnostic);
+    assert.match(actual.stderr, /\.paper:\d+:\d+: error:/);
+  }
 });

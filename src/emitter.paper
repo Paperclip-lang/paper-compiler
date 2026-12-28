@@ -1,10 +1,11 @@
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
-import { size, resize, state, append } from "./table";
+import { size } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
-import { aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes, parameterExclusive,
+import { aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal } from "./symbols";
-import { localId, initialized, owner, aliasRoot, canWrite, protect, unprotect, markMoved, snapshot, intersect, borrowParameter, exclusiveLoan, setExclusiveLoan, recordWrite } from "./scope";
+import { localId, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
+import { flowBlock, selectFlow, flowBranch, flowJump, keepFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf } from "./expressions";
 
 export function cType(ty: i32): void {
@@ -35,14 +36,6 @@ export function cleanupAttribute(ty: i32): void {
     output(" __attribute__((cleanup(");
     variable("P_cleanup", ty);
     output(")))");
-}
-
-function loanRoot(node: i32): i32 {
-    const row = rootOf(node);
-    if (row == 0) return 0;
-    const root = aliasRoot(row);
-    if (root != 0) return root;
-    return row;
 }
 
 function temporary(node: i32): void {
@@ -282,45 +275,23 @@ function cCall(node: i32): void {
     let index = 0;
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         const borrows = borrowsArgument(node, index, arg);
-        const root = loanRoot(arg);
-        let exclusive = false;
-        if (borrows && fn > 0 && nodeKind(node) == 9) {
-            const param = parameter(fn, index);
-            exclusive = parameterExclusive(param);
-            if (state(10) != 0) {
-                const caller = borrowParameter(root);
-                if (caller != 0) {
-                    const edge = append(11);
-                    store(11, edge, 0, caller);
-                    store(11, edge, 1, param);
-                }
-            } else {
-                if (exclusiveLoan(root)) tokenError(nodeToken(arg), "conflicting access to an exclusively borrowed argument");
-                if (exclusive) canWrite(rootOf(arg), nodeToken(arg));
-            }
-        }
         cType(nodeType(arg));
         output(" ");
         variable("p_arg", arg);
         output("=");
+        let loan = 0;
         if (borrows) {
             emitBorrow(arg);
-            protect(root);
-            if (state(10) == 0 && exclusive) setExclusiveLoan(root, 1);
+            let mode = 0;
+            if (fn > 0 && nodeKind(node) == 9) mode = parameter(fn, index);
+            loan = startBorrow(rootOf(arg), nodeToken(arg), mode);
         } else emitExpr(arg);
+        store(9, arg, 8, loan);
         output(";");
         index++;
     }
-    index = 0;
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
-        if (borrowsArgument(node, index, arg)) {
-            const root = loanRoot(arg);
-            unprotect(root);
-            if (state(10) == 0 && nodeKind(node) == 9 && fn > 0 && parameterExclusive(parameter(fn, index))) {
-                setExclusiveLoan(root, -1);
-            }
-        }
-        index++;
+        keepFlow(word(9, arg, 8), nodeToken(node));
     }
     if (nodeKind(node) == 16) {
         let stream = "stdout";
@@ -388,11 +359,14 @@ function binary(node: i32): void {
         output("(");
         emitExpr(lhs);
         outputToken(op);
-        const locals = size(8);
-        const saved = snapshot(locals);
+        const rhsBlock = flowBlock();
+        const endBlock = flowBlock();
+        // Both logical operators have one edge that bypasses the right operand.
+        flowBranch(rhsBlock, endBlock);
+        selectFlow(rhsBlock);
         emitExpr(rhs);
-        intersect(saved, locals);
-        resize(10, saved);
+        flowJump(endBlock);
+        selectFlow(endBlock);
         output(")");
         return;
     }
@@ -465,10 +439,9 @@ function emitArrayIndex(node: i32, place: bool): void {
     output(";__int128 ");
     variable("p_index", node);
     output("=");
-    const root = loanRoot(base);
-    protect(root);
+    const loan = startBorrow(rootOf(base), nodeToken(node), 0);
     emitExpr(nodeB(node));
-    unprotect(root);
+    keepFlow(loan, nodeToken(node));
     output(";");
     if (place) output("&");
     variable("p_base", node);
@@ -494,7 +467,7 @@ export function emitPlace(node: i32, rebind: bool): void {
     const kind = nodeKind(node);
     if (kind == 5) {
         const row = nodeA(node);
-        if (!rebind && !initialized(row)) tokenError(nodeToken(node), "local may be uninitialized or already moved");
+        if (!rebind) readSlot(row, nodeToken(node));
         slotName(row);
     } else if (kind == 10) {
         output("(");
@@ -584,19 +557,13 @@ export function emitExpr(node: i32): void {
         output(")");
     } else if (kind == 21) {
         const row = rootOf(nodeA(node));
-        if (!owner(row)) tokenError(token, "move requires an owning local");
-        if (!initialized(row)) tokenError(token, "local may be uninitialized or already moved");
-        if (state(3) > 0 && row <= state(9)) tokenError(token, "cannot move a loop-external owner in a repeating region");
-        canWrite(row, token);
+        moveSlot(row, token);
         variable("P_take", ty);
         output("(&");
         slotName(row);
         output(")");
-        markMoved(row);
     } else if (kind == 22) {
         const base = nodeA(node);
-        canWrite(rootOf(base), token);
-        recordWrite(rootOf(base));
         output("({");
         cType(nodeType(base));
         output(" ");
@@ -609,10 +576,11 @@ export function emitExpr(node: i32): void {
         output(" ");
         variable("p_item", node);
         output("=");
-        const root = loanRoot(base);
-        protect(root);
+        const root = rootOf(base);
+        const loan = startBorrow(root, token, 0);
         emitExpr(item);
-        unprotect(root);
+        keepFlow(loan, token);
+        writeSlot(root, token);
         output(";");
         variable("P_push", nodeType(base));
         output("(");
@@ -700,12 +668,13 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
         output(" ");
         variable("p_new", lhs);
         output("=");
-        const root = loanRoot(lhs);
-        if (nodeKind(lhs) != 5) protect(root);
+        let loan = 0;
+        if (nodeKind(lhs) != 5) loan = startBorrow(rootOf(lhs), op, 0);
         emitExpr(rhs);
-        if (nodeKind(lhs) != 5) unprotect(root);
+        keepFlow(loan, op);
         output(";");
     }
+    writeSlot(rootOf(lhs), op);
     if (managed(ty)) {
         variable("P_drop", ty);
         output("(*");

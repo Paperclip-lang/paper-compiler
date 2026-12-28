@@ -1,0 +1,250 @@
+import { word, store } from "./platform";
+import { size, resize, state, setState, append } from "./table";
+import { tokenError } from "./lexer";
+import { parameterExclusive, markParameterExclusive } from "./symbols";
+
+// The ownership graph is rebuilt for each function after its signature is known.
+// Table 10 holds basic blocks, table 12 lifetime events and table 13 loans.
+// Table 11 retains access-summary dependencies across functions.
+export function flowBlock(): i32 {
+    if (state(14) == 0) return 0;
+    const block = append(10);
+    for (let column = 0; column < 7; column++) store(10, block, column, 0);
+    return block;
+}
+
+export function selectFlow(block: i32): void { setState(9, block); }
+
+export function flowBranch(yes: i32, no: i32): void {
+    const block = state(9);
+    if (block == 0) return;
+    store(10, block, 2, yes);
+    store(10, block, 3, no);
+    selectFlow(0);
+}
+
+export function flowJump(target: i32): void { flowBranch(target, 0); }
+
+export function startFlow(): void {
+    resize(10, 0);
+    resize(12, 0);
+    resize(13, 0);
+    selectFlow(flowBlock());
+}
+
+// Event kinds: initialize, forget, use, access, begin loan, keep loan.
+function event(kind: i32, subject: i32, token: i32): i32 {
+    const block = state(9);
+    if (block == 0) return 0;
+    const row = append(12);
+    const previous = word(10, block, 1);
+    store(12, row, 0, kind);
+    store(12, row, 1, subject);
+    store(12, row, 2, token);
+    store(12, row, 6, previous);
+    store(12, row, 7, 0);
+    if (previous != 0) store(12, previous, 7, row);
+    else store(10, block, 0, row);
+    store(10, block, 1, row);
+    return row;
+}
+
+export function initializeFlow(slot: i32, token: i32): void { event(1, slot, token); }
+export function forgetFlow(slot: i32, token: i32): void { event(2, slot, token); }
+export function useFlow(slot: i32, token: i32): void { event(3, slot, token); }
+
+function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, param: i32): i32 {
+    const row = event(kind, root, token);
+    if (row == 0) return 0;
+    store(12, row, 3, mode);
+    store(12, row, 4, 0);
+    if (alias) store(12, row, 4, 1);
+    store(12, row, 5, param);
+    return row;
+}
+
+// Modes are zero for reads, -1 for writes and a parameter ID for call-dependent access.
+export function accessFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32): void {
+    accessEvent(4, root, token, mode, alias, param);
+}
+
+export function beginFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32): i32 {
+    const row = accessEvent(5, root, token, mode, alias, param);
+    if (row == 0) return 0;
+    const loan = append(13);
+    store(13, loan, 0, row);
+    store(13, loan, 1, state(9));
+    store(12, row, 8, loan);
+    return loan;
+}
+
+export function keepFlow(loan: i32, token: i32): void {
+    if (loan != 0) event(6, loan, token);
+}
+
+function markReachable(): void {
+    // Table 14 is a work queue. Each reachable block is enqueued once.
+    store(10, 1, 4, 1);
+    store(14, 1, 0, 1);
+    let tail = 1;
+    for (let head = 1; head <= tail; head++) {
+        const block = word(14, head, 0);
+        for (let edge = 2; edge <= 3; edge++) {
+            const target = word(10, block, edge);
+            if (target == 0 || word(10, target, 4) != 0) continue;
+            store(10, target, 4, 1);
+            tail++;
+            store(14, tail, 0, target);
+        }
+    }
+}
+
+function reachable(block: i32): bool { return word(10, block, 4) != 0; }
+
+function accessWrites(op: i32): bool {
+    const mode = word(12, op, 3);
+    return mode < 0 || (mode > 0 && parameterExclusive(mode));
+}
+
+function collectAccess(): void {
+    for (let block = 1; block <= size(10); block++) {
+        if (!reachable(block)) continue;
+        for (let op = word(10, block, 0); op != 0; op = word(12, op, 7)) {
+            const kind = word(12, op, 0);
+            if (kind != 4 && kind != 5) continue;
+            const caller = word(12, op, 5);
+            if (caller == 0) continue;
+            const mode = word(12, op, 3);
+            if (mode < 0) markParameterExclusive(caller);
+            if (mode > 0) {
+                const edge = append(11);
+                store(11, edge, 0, caller);
+                store(11, edge, 1, mode);
+            }
+        }
+    }
+}
+
+// Initialization and loan liveness are independent for each slot or loan.
+// Reusing a boolean fact per block keeps the graph storage linear.
+function verifySlot(slot: i32): void {
+    for (let block = 1; block <= size(10); block++) {
+        // Must analysis starts at the greatest solution, except for entry.
+        store(10, block, 5, 1);
+        store(10, block, 6, 0);
+        if (!reachable(block)) continue;
+        for (let op = word(10, block, 1); op != 0; op = word(12, op, 6)) {
+            if (word(12, op, 1) != slot) continue;
+            const kind = word(12, op, 0);
+            if (kind == 1 || kind == 2) {
+                store(10, block, 6, kind);
+                break;
+            }
+        }
+    }
+    store(10, 1, 5, 0);
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let block = 1; block <= size(10); block++) {
+            if (!reachable(block)) continue;
+            const transfer = word(10, block, 6);
+            if (transfer == 1 || (transfer == 0 && word(10, block, 5) != 0)) continue;
+            for (let edge = 2; edge <= 3; edge++) {
+                const target = word(10, block, edge);
+                if (target != 0 && word(10, target, 5) != 0) {
+                    store(10, target, 5, 0);
+                    changed = true;
+                }
+            }
+        }
+    }
+    for (let block = 1; block <= size(10); block++) {
+        if (!reachable(block)) continue;
+        let initialized = word(10, block, 5) != 0;
+        for (let op = word(10, block, 0); op != 0; op = word(12, op, 7)) {
+            if (word(12, op, 1) != slot) continue;
+            const kind = word(12, op, 0);
+            if (kind == 1) initialized = true;
+            if (kind == 2) initialized = false;
+            if (kind == 3 && !initialized) {
+                tokenError(word(12, op, 2), "local may be uninitialized or already moved on this path");
+            }
+        }
+    }
+}
+
+function liveOut(block: i32): bool {
+    const first = word(10, block, 2);
+    const second = word(10, block, 3);
+    return (first != 0 && word(10, first, 5) != 0) || (second != 0 && word(10, second, 5) != 0);
+}
+
+function verifyLoan(loan: i32): void {
+    const origin = word(13, loan, 0);
+    const root = word(12, origin, 1);
+    const exclusive = accessWrites(origin);
+    for (let block = 1; block <= size(10); block++) {
+        store(10, block, 5, 0);
+        store(10, block, 6, 0);
+        if (!reachable(block)) continue;
+        // The first event in forward order determines the backward transfer.
+        for (let op = word(10, block, 0); op != 0; op = word(12, op, 7)) {
+            if (op == origin) {
+                store(10, block, 6, 2);
+                break;
+            }
+            if (word(12, op, 0) == 6 && word(12, op, 1) == loan) {
+                store(10, block, 6, 1);
+                break;
+            }
+        }
+    }
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let block = size(10); block > 0; block--) {
+            if (!reachable(block) || word(10, block, 5) != 0) continue;
+            const transfer = word(10, block, 6);
+            if (transfer == 1 || (transfer == 0 && liveOut(block))) {
+                store(10, block, 5, 1);
+                changed = true;
+            }
+        }
+    }
+    for (let block = 1; block <= size(10); block++) {
+        if (!reachable(block)) continue;
+        let live = liveOut(block);
+        for (let op = word(10, block, 1); op != 0; op = word(12, op, 6)) {
+            const kind = word(12, op, 0);
+            if (op == origin) live = false;
+            if (kind == 6 && word(12, op, 1) == loan) live = true;
+            if (live && (kind == 4 || kind == 5) && word(12, op, 1) == root &&
+                (exclusive || accessWrites(op))) {
+                tokenError(word(12, op, 2), "conflicting access while a borrow is live");
+            }
+        }
+    }
+}
+
+export function finishFlow(collect: bool, slots: i32): void {
+    if (state(14) == 0) return;
+    markReachable();
+    if (collect) {
+        collectAccess();
+        return;
+    }
+    for (let slot = 1; slot <= slots; slot++) verifySlot(slot);
+    for (let block = 1; block <= size(10); block++) {
+        if (!reachable(block)) continue;
+        for (let op = word(10, block, 0); op != 0; op = word(12, op, 7)) {
+            const kind = word(12, op, 0);
+            if ((kind == 4 || kind == 5) && word(12, op, 4) != 0 && accessWrites(op)) {
+                tokenError(word(12, op, 2), "read-only alias cannot supply exclusive access");
+            }
+        }
+    }
+    for (let loan = 1; loan <= size(13); loan++) {
+        if (reachable(word(13, loan, 1))) verifyLoan(loan);
+    }
+}

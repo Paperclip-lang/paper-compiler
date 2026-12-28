@@ -113,6 +113,10 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
 #include "domain_target.h"
 #endif
 
+#ifdef P_JSON
+#include "json.h"
+#endif
+
 static inline void P_print_signed(int64_t value) { printf("%" PRId64 "\n", value); }
 static inline void P_print_unsigned(uint64_t value) { printf("%" PRIu64 "\n", value); }
 static inline void P_print_bool(bool value) { puts(value ? "true" : "false"); }

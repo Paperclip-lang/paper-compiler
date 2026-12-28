@@ -51,7 +51,15 @@ Declare `Mutex<T>`, `RwLock<T>` and `Atomic<T>` with `const` constructor binding
 
 Native builds automatically link the synchronization runtime from `paper-lang` at `28c398f`. For manual linking, include `runtime/synchronization.c` and pass `-pthread` on Linux. Windows uses CRT threads and SRW locks.
 
-The remaining parity work covers `std:json`, full effect summaries and HIR/MIR dumps, and native Windows bootstrap.
+### JSON
+
+Import `JSON`, `JsonValue` and `JsonParseResult` from `std:json` or `std`. `JSON.parse(text)` returns a read-only result. Check `ok` before using its `value`. A failure carries `message`, a zero-based UTF-8 byte `offset`, and one-based `line` and byte `column`. The parser validates number syntax, UTF-8 and Unicode escapes and accepts up to 128 levels of nesting.
+
+Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a parsed value. Missing entries return JSON null, and `get` uses the last occurrence of a repeated key. `asString`, `asBool` and `numberText` extract scalar values. `JSON.stringify` produces compact JSON from parsed values, strings, booleans, numbers, supported value structs and arrays. Parsed values preserve number spelling and object key order. Paper integer values serialize exactly, and nonfinite floats serialize as JSON null.
+
+JSON values own their text in the active memory domain and follow its export policy. Native builds link the JSON runtime from `paper-lang` at `28c398f` automatically. When manually linking IR or bitcode, include `runtime/json.c` and `runtime/memory.c`.
+
+The remaining parity work covers full effect summaries and HIR/MIR dumps, and native Windows bootstrap.
 
 ## Source layout
 

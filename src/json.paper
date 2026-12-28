@@ -1,0 +1,118 @@
+import { word, store } from "./platform";
+import { size, append } from "./table";
+import { tokenText, tokenError } from "./lexer";
+import { enableDomains } from "./domains";
+import { numeric, aggregateKind, element, length, firstField, fieldType } from "./symbols";
+
+export function jsonEnabled(): bool { return word(0, 6, 0) != 0; }
+export function jsonValueType(): i32 { return word(0, 6, 0); }
+export function jsonResultType(): i32 { return word(0, 6, 1); }
+
+export function jsonRecord(ty: i32): i32 {
+    if (ty == 0) return 0;
+    if (ty == jsonValueType()) return 1;
+    if (ty == jsonResultType()) return 2;
+    return 0;
+}
+
+function record(token: i32, count: i32): i32 {
+    const row = append(6);
+    store(6, row, 0, 3);
+    store(6, row, 1, token);
+    store(6, row, 4, count);
+    store(6, row, 5, size(7) + 1);
+    return row + 14;
+}
+
+function field(code: i32, ty: i32): void {
+    const row = append(7);
+    store(7, row, 1, ty);
+    store(7, row, 2, code);
+}
+
+export function ensureJsonTypes(token: i32): void {
+    if (jsonEnabled()) return;
+    enableDomains();
+    const value = record(token, 1);
+    store(0, 6, 0, value);
+    field(1, 14); // Internal text is accessible to ownership helpers only.
+    const result = record(token, 6);
+    store(0, 6, 1, result);
+    field(2, value);
+    field(3, 14);
+    field(4, 11);
+    field(5, 11);
+    field(6, 11);
+    field(7, 1);
+}
+
+export function jsonFieldName(code: i32): string {
+    if (code == 1) return "text";
+    if (code == 2) return "value";
+    if (code == 3) return "message";
+    if (code == 4) return "offset";
+    if (code == 5) return "line";
+    if (code == 6) return "column";
+    return "ok";
+}
+
+export function jsonConstant(token: i32): i32 {
+    if (tokenText(token, "Null")) return 0;
+    if (tokenText(token, "Boolean")) return 1;
+    if (tokenText(token, "Number")) return 2;
+    if (tokenText(token, "String")) return 3;
+    if (tokenText(token, "Array")) return 4;
+    if (tokenText(token, "Object")) return 5;
+    return -1;
+}
+
+export function jsonMethod(token: i32): i32 {
+    if (tokenText(token, "parse")) return 1;
+    if (tokenText(token, "kind")) return 2;
+    if (tokenText(token, "get")) return 3;
+    if (tokenText(token, "has")) return 4;
+    if (tokenText(token, "at")) return 5;
+    if (tokenText(token, "length")) return 6;
+    if (tokenText(token, "asString")) return 7;
+    if (tokenText(token, "asBool")) return 8;
+    if (tokenText(token, "numberText")) return 9;
+    if (tokenText(token, "stringify")) return 10;
+    return 0;
+}
+
+export function jsonSymbol(method: i32): string {
+    if (method == 1) return "paper_json_parse";
+    if (method == 2) return "paper_json_kind";
+    if (method == 3) return "paper_json_get";
+    if (method == 4) return "paper_json_has";
+    if (method == 5) return "paper_json_at";
+    if (method == 6) return "paper_json_length";
+    if (method == 7) return "paper_json_as_string";
+    if (method == 8) return "paper_json_as_bool";
+    if (method == 9) return "paper_json_number_text";
+    return "paper_json_stringify";
+}
+
+export function jsonReturnType(method: i32): i32 {
+    if (method == 1) return jsonResultType();
+    if (method == 2) return 4;
+    if (method == 3 || method == 5) return jsonValueType();
+    if (method == 4 || method == 8) return 1;
+    if (method == 6) return 11;
+    return 14;
+}
+
+export function jsonShapeNeeded(ty: i32): bool { return word(18, ty, 0) != 0; }
+
+export function requireJsonShape(ty: i32, token: i32): void {
+    const kind = aggregateKind(ty);
+    if (ty != 1 && ty != 14 && !numeric(ty) && jsonRecord(ty) != 1 && kind != 1 && kind != 2 && kind != 4) {
+        tokenError(token, "cannot stringify this type");
+    }
+    if (jsonShapeNeeded(ty)) return;
+    store(18, ty, 0, 1);
+    if (kind == 2 || kind == 4) requireJsonShape(element(ty), token);
+    if (kind == 1) {
+        for (let i = 0; i < length(ty); i++) requireJsonShape(fieldType(firstField(ty) + i), token);
+    }
+}

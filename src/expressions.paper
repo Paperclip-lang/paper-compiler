@@ -1,3 +1,4 @@
+import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction } from "./statements";
 import { word, store } from "./platform";
@@ -35,7 +36,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39;
 }
 
 export function rootOf(node: i32): i32 {
@@ -357,16 +358,45 @@ function clockMember(space: i32, method: i32): i32 {
     return make(18, result, method, space, head);
 }
 
+function jsonMember(method: i32): i32 {
+    if (!accept("(")) {
+        const constant = jsonConstant(method);
+        if (constant < 0) tokenError(method, "unknown JSON constant");
+        return make(40, 4, method, constant, 0);
+    }
+    const operation = jsonMethod(method);
+    if (operation == 0) tokenError(method, "unknown JSON function");
+    if (functionPure(state(2))) tokenError(method, "JSON operations have memory effects");
+    ensureJsonTypes(method);
+    let hint = jsonValueType();
+    if (operation == 1) hint = 14;
+    if (operation == 10) hint = -1;
+    const first = parse(1, hint);
+    if (hint == 14 && nodeType(first) != hint) tokenError(nodeToken(first), "JSON.parse expects a string");
+    if (hint == jsonValueType() && nodeType(first) != hint) tokenError(nodeToken(first), "JSON operation expects a JsonValue");
+    if (operation == 10) requireJsonShape(nodeType(first), nodeToken(first));
+    if (operation == 3 || operation == 4 || operation == 5) {
+        need(",");
+        let key = 14;
+        if (operation == 5) key = 11;
+        store(9, first, 6, expression(key));
+    }
+    accept(",");
+    need(")");
+    return make(39, jsonReturnType(operation), method, operation, first);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
+    if (space == 6) return jsonMember(method);
     if (space == 1 && !at("(")) {
         if (!mathConstant(method)) tokenError(method, "unknown Math constant");
         return make(17, 13, method, 0, 0);
     }
     need("(");
     if (space == 3 || space == 5) return clockMember(space, method);
-    if (space == 4) tokenError(method, "Instant is a type");
+    if (space == 4 || space == 7 || space == 8) tokenError(method, "expected a standard namespace");
     let count = -1;
     let hint = -1;
     if (space == 1) {
@@ -498,6 +528,7 @@ function construct(token: i32): i32 {
     if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
     const ty = readType(false);
     if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
+    if (jsonRecord(ty) != 0) tokenError(token, "JSON records cannot be constructed directly");
     need("(");
     let head = 0;
     let tail = 0;
@@ -788,6 +819,7 @@ export function writable(node: i32): void {
         return;
     }
     if (nodeKind(node) == 10 || (nodeKind(node) == 11 && nodeType(nodeA(node)) != 14)) {
+        if (jsonRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "JSON values and parse results are read-only");
         writable(nodeA(node));
         return;
     }

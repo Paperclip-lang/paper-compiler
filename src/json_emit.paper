@@ -1,0 +1,79 @@
+import { output, outputNumber } from "./platform";
+import { size } from "./table";
+import { outputToken } from "./lexer";
+import { integer, signedInt, bitWidth, aggregateKind, element, length, firstField, fieldName, fieldType } from "./symbols";
+import { jsonRecord, jsonShapeNeeded } from "./json";
+import { cType, variable, cField } from "./emitter";
+
+function shapeKind(ty: i32): string {
+    if (ty == 1) return "SHAPE_BOOL";
+    if (integer(ty)) {
+        if (signedInt(ty)) return "SHAPE_SIGNED";
+        return "SHAPE_UNSIGNED";
+    }
+    if (ty == 12 || ty == 13) return "SHAPE_FLOAT";
+    if (ty == 14) return "SHAPE_STRING";
+    if (jsonRecord(ty) == 1) return "SHAPE_VALUE";
+    const kind = aggregateKind(ty);
+    if (kind == 1) return "SHAPE_RECORD";
+    if (kind == 2) return "SHAPE_ARRAY";
+    return "SHAPE_DYNAMIC";
+}
+
+function fields(ty: i32): void {
+    output("static const PaperJsonField ");
+    variable("p_json_fields", ty);
+    output("[]={");
+    for (let i = 0; i < length(ty); i++) {
+        const field = firstField(ty) + i;
+        output("{\"");
+        outputToken(fieldName(field));
+        output("\",offsetof(");
+        cType(ty);
+        output(",");
+        cField(field);
+        output("),&");
+        variable("p_json_shape", fieldType(field));
+        output("},");
+    }
+    output("};\n");
+}
+
+function shape(ty: i32): void {
+    const kind = aggregateKind(ty);
+    if (kind == 1 && length(ty) > 0) fields(ty);
+    output("static const PaperJsonShape ");
+    variable("p_json_shape", ty);
+    output("={.kind=");
+    output(shapeKind(ty));
+    if (integer(ty) || ty == 12 || ty == 13) {
+        output(",.bits=");
+        outputNumber(bitWidth(ty));
+    }
+    if (kind == 1 || kind == 2) {
+        output(",.count=");
+        outputNumber(length(ty));
+    }
+    if (kind == 2 || kind == 4) {
+        output(",.stride=sizeof(");
+        cType(element(ty));
+        output("),.detail=&");
+        variable("p_json_shape", element(ty));
+    } else if (kind == 1 && length(ty) > 0) {
+        output(",.detail=");
+        variable("p_json_fields", ty);
+    }
+    output("};\n");
+}
+
+export function emitJsonShapes(): void {
+    for (let ty = 1; ty <= size(6) + 14; ty++) {
+        if (!jsonShapeNeeded(ty)) continue;
+        output("static const PaperJsonShape ");
+        variable("p_json_shape", ty);
+        output(";\n");
+    }
+    for (let ty = 1; ty <= size(6) + 14; ty++) {
+        if (jsonShapeNeeded(ty)) shape(ty);
+    }
+}

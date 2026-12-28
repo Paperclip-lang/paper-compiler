@@ -1,0 +1,430 @@
+import { inferFunction } from "./statements";
+import { word, store } from "./platform";
+import { append, state } from "./table";
+import { tokenKind, tokenText, tokenError } from "./lexer";
+import { cursor, currentFile, at, next, accept, need, name } from "./cursor";
+import { aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
+         arity, findFunction, functionResult, functionPure, libraryName, integer, signedInt, numeric,
+         integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal } from "./symbols";
+import { findLocal, localType } from "./scope";
+
+// Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
+// as an item in an argument or aggregate list.
+export function nodeKind(node: i32): i32 { return word(9, node, 0); }
+export function nodeType(node: i32): i32 { return word(9, node, 1); }
+export function nodeToken(node: i32): i32 { return word(9, node, 2); }
+export function nodeA(node: i32): i32 { return word(9, node, 3); }
+export function nodeB(node: i32): i32 { return word(9, node, 4); }
+export function nodeNext(node: i32): i32 { return word(9, node, 6); }
+export function nodeField(node: i32): i32 { return word(9, node, 7); }
+
+function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
+    const node = append(9);
+    store(9, node, 0, kind);
+    store(9, node, 1, ty);
+    store(9, node, 2, token);
+    store(9, node, 3, a);
+    store(9, node, 4, b);
+    store(9, node, 6, 0);
+    store(9, node, 7, 0);
+    return node;
+}
+
+export function requireType(node: i32, ty: i32): void {
+    if (ty >= 0 && nodeType(node) != ty) tokenError(nodeToken(node), "expression has an incompatible type");
+}
+
+function integerNode(token: i32, hint: i32, negative: bool): i32 {
+    const amount = magnitude(token);
+    let ty = hint;
+    if (!numeric(ty)) {
+        ty = 4;
+        if (amount > integerLimit(4, negative)) ty = 5;
+    }
+    if (integer(ty) && ((negative && !signedInt(ty)) || amount > integerLimit(ty, negative))) {
+        tokenError(token, "integer literal is out of range");
+    }
+    let sign = 0;
+    if (negative) sign = 1;
+    return make(1, ty, token, sign, 0);
+}
+
+function floatNode(token: i32, hint: i32, negative: bool): i32 {
+    let ty = 13;
+    if (hint == 12) ty = 12;
+    let sign = 0;
+    if (negative) sign = 1;
+    return make(2, ty, token, sign, 0);
+}
+
+function precedence(token: i32): i32 {
+    if (tokenText(token, "||")) return 1;
+    if (tokenText(token, "&&")) return 2;
+    if (tokenText(token, "==") || tokenText(token, "!=") || tokenText(token, "===") || tokenText(token, "!==")) return 3;
+    if (tokenText(token, "<") || tokenText(token, ">") || tokenText(token, "<=") || tokenText(token, ">=")) return 4;
+    if (tokenText(token, "as")) return 5;
+    if (tokenText(token, "+") || tokenText(token, "-")) return 6;
+    if (tokenText(token, "*") || tokenText(token, "/") || tokenText(token, "%")) return 7;
+    return 0;
+}
+
+function atom(token: i32, hint: i32): i32 {
+    if (tokenKind(token) == 2) return integerNode(token, hint, false);
+    return floatNode(token, hint, false);
+}
+
+function argumentsFor(fn: i32): i32 {
+    let head = 0;
+    let tail = 0;
+    let count = 0;
+    while (!at(")")) {
+        if (count >= arity(fn)) tokenError(cursor(), "too many function arguments");
+        const item = expression(parameterType(parameter(fn, count)));
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        count++;
+        if (!accept(",")) break;
+    }
+    need(")");
+    if (count != arity(fn)) tokenError(cursor(), "wrong number of function arguments");
+    return head;
+}
+
+function zeroable(ty: i32): bool {
+    if (ty <= 0 || ty == 14 || ty == instantType()) return false;
+    const kind = aggregateKind(ty);
+    if (kind == 0) return true;
+    const row = ty - 14;
+    const previous = word(6, row, 10);
+    if (previous != 0) return previous == 2;
+    store(6, row, 10, 1);
+    let supported = true;
+    if (kind == 2) {
+        supported = zeroable(element(ty));
+    } else {
+        for (let n = 0; n < length(ty); n++) {
+            if (!zeroable(fieldType(firstField(ty) + n))) {
+                supported = false;
+                break;
+            }
+        }
+    }
+    if (supported) store(6, row, 10, 2);
+    else store(6, row, 10, 3);
+    return supported;
+}
+
+function builtinCall(token: i32, hint: i32): i32 {
+    if (tokenText(token, "zero")) {
+        need(")");
+        if (!zeroable(hint)) tokenError(token, "zero() requires a zero-initializable type");
+        return make(14, hint, token, 0, 0);
+    }
+    if (functionPure(state(2))) tokenError(token, "output is not allowed in a pure function");
+    if (tokenText(token, "writeByte")) {
+        const item = expression(6);
+        need(")");
+        return make(9, 0, token, -2, item);
+    }
+    const item = expression(-1);
+    const ty = nodeType(item);
+    need(")");
+    if (!numeric(ty) && ty != 1 && ty != 14) tokenError(token, "print requires a scalar or string");
+    return make(9, 0, token, -1, item);
+}
+
+function call(token: i32, hint: i32): i32 {
+    if (findLocal(token) != 0) tokenError(token, "only calls to named functions are supported");
+    if (tokenText(token, "zero") || tokenText(token, "print") || tokenText(token, "writeByte")) return builtinCall(token, hint);
+    const fn = findFunction(currentFile(), token);
+    if (fn == 0) tokenError(token, "unknown function");
+    if (libraryName(fn) != 0 && state(4) == 0) tokenError(token, "foreign call requires an unsafe block");
+    if (functionPure(state(2)) && !functionPure(fn)) tokenError(token, "pure functions require pure callees");
+    const args = argumentsFor(fn);
+    if (functionResult(fn) < 0) inferFunction(fn, token);
+    return make(9, functionResult(fn), token, fn, args);
+}
+
+function aggregate(token: i32, ty: i32, isArray: bool): i32 {
+    const wanted = aggregateKind(ty);
+    const inferItems = isArray && ty < 0;
+    if ((isArray && wanted != 2 && !inferItems) || (!isArray && wanted != 1)) {
+        tokenError(token, "aggregate literal requires a matching concrete type");
+    }
+    let itemType = -1;
+    if (!inferItems && isArray) itemType = element(ty);
+    let end = "}";
+    if (isArray) end = "]";
+    let head = 0;
+    let tail = 0;
+    let count = 0;
+    while (!at(end)) {
+        if (!inferItems && count == length(ty)) tokenError(cursor(), "too many aggregate elements");
+        let index = count;
+        if (!isArray) {
+            const fieldToken = name();
+            const field = findField(ty, fieldToken);
+            if (field == 0) tokenError(fieldToken, "unknown field");
+            itemType = fieldType(field);
+            index = field;
+            for (let seen = head; seen != 0; seen = nodeNext(seen)) {
+                if (nodeField(seen) == field) tokenError(fieldToken, "duplicate field initializer");
+            }
+            need(":");
+        }
+        const item = expression(itemType);
+        if (inferItems && count == 0) {
+            itemType = nodeType(item);
+            if (itemType == 0 || itemType == 14) tokenError(token, "fixed arrays require copyable elements");
+        }
+        store(9, item, 7, index);
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        count++;
+        if (!accept(",")) break;
+    }
+    need(end);
+    if (inferItems) {
+        if (count == 0) tokenError(token, "cannot infer an empty fixed array");
+        return make(13, arrayType(itemType, count, token), token, head, 0);
+    }
+    if (count != length(ty)) tokenError(token, "aggregate initializer is missing elements");
+    return make(13, ty, token, head, 0);
+}
+
+function mathArity(method: i32): i32 {
+    if (tokenText(method, "atan2") || tokenText(method, "pow") || tokenText(method, "min") || tokenText(method, "max")) return 2;
+    if (tokenText(method, "abs") || tokenText(method, "acos") || tokenText(method, "asin") ||
+        tokenText(method, "atan") || tokenText(method, "ceil") || tokenText(method, "cos") ||
+        tokenText(method, "exp") || tokenText(method, "floor") || tokenText(method, "log") ||
+        tokenText(method, "log2") || tokenText(method, "log10") || tokenText(method, "round") ||
+        tokenText(method, "sin") || tokenText(method, "sqrt") || tokenText(method, "tan") ||
+        tokenText(method, "trunc")) return 1;
+    return 0;
+}
+
+function mathConstant(method: i32): bool {
+    return tokenText(method, "E") || tokenText(method, "PI") || tokenText(method, "LN2") ||
+        tokenText(method, "LN10") || tokenText(method, "LOG2E") || tokenText(method, "LOG10E") ||
+        tokenText(method, "SQRT1_2") || tokenText(method, "SQRT2");
+}
+
+function clockMember(space: i32, method: i32): i32 {
+    let count = 1;
+    let hint = instantType();
+    let result = durationType();
+    if (space == 3) {
+        if (tokenText(method, "now")) {
+            count = 0;
+            result = instantType();
+        } else if (tokenText(method, "between")) {
+            count = 2;
+        } else if (!tokenText(method, "elapsed")) {
+            tokenError(method, "unknown Time function");
+        }
+        if (count < 2 && functionPure(state(2))) tokenError(method, "clock reads are not allowed in a pure function");
+    } else {
+        hint = 9;
+        if (tokenText(method, "toNanoseconds") || tokenText(method, "toMilliseconds") || tokenText(method, "toSeconds")) {
+            hint = durationType();
+            result = 13;
+            if (tokenText(method, "toNanoseconds")) result = 9;
+        } else if (!(tokenText(method, "fromNanoseconds") || tokenText(method, "fromMilliseconds") ||
+                     tokenText(method, "fromSeconds"))) {
+            tokenError(method, "unknown Duration function");
+        }
+    }
+    let head = 0;
+    if (count > 0) {
+        head = expression(hint);
+        if (count == 2) {
+            need(",");
+            const finish = expression(hint);
+            store(9, head, 6, finish);
+        }
+    }
+    need(")");
+    return make(18, result, method, space, head);
+}
+
+function standardMember(space: i32): i32 {
+    need(".");
+    const method = name();
+    if (space == 1 && !at("(")) {
+        if (!mathConstant(method)) tokenError(method, "unknown Math constant");
+        return make(17, 13, method, 0, 0);
+    }
+    need("(");
+    if (space == 3 || space == 5) return clockMember(space, method);
+    if (space == 4) tokenError(method, "Instant is a type");
+    let count = -1;
+    let hint = -1;
+    if (space == 1) {
+        count = mathArity(method);
+        if (count == 0) tokenError(method, "unknown Math function");
+        hint = 13;
+    } else {
+        if (!(tokenText(method, "log") || tokenText(method, "info") || tokenText(method, "warn") ||
+            tokenText(method, "error"))) tokenError(method, "unknown console function");
+        if (functionPure(state(2))) tokenError(method, "console output is not allowed in a pure function");
+    }
+    let head = 0;
+    let tail = 0;
+    let added = 0;
+    while (!at(")")) {
+        const item = expression(hint);
+        const ty = nodeType(item);
+        if (space == 2 && !numeric(ty) && ty != 1 && ty != 14) {
+            tokenError(nodeToken(item), "console requires scalar or string arguments");
+        }
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        added++;
+        if (!accept(",")) break;
+    }
+    need(")");
+    if (space == 1) {
+        if (count != added) tokenError(method, "wrong number of Math arguments");
+        return make(15, 13, method, 0, head);
+    }
+    return make(16, 0, method, 0, head);
+}
+
+function primary(hint: i32): i32 {
+    const token = next();
+    const kind = tokenKind(token);
+    if (kind == 2 || kind == 3) return atom(token, hint);
+    if (kind == 4) return make(4, 14, token, 0, 0);
+    if (tokenText(token, "true")) return make(3, 1, token, 1, 0);
+    if (tokenText(token, "false")) return make(3, 1, token, 0, 0);
+    if (tokenText(token, "(")) {
+        const value = parse(1, hint);
+        need(")");
+        return value;
+    }
+    if (tokenText(token, "[")) return aggregate(token, hint, true);
+    if (tokenText(token, "{")) return aggregate(token, hint, false);
+    if (kind == 1) {
+        const space = standardNamespace(currentFile(), token);
+        if (space != 0 && findLocal(token) == 0) return standardMember(space);
+        if (accept("(")) return call(token, hint);
+        const row = findLocal(token);
+        if (row == 0) tokenError(token, "unknown value");
+        return make(5, localType(row), token, row, 0);
+    }
+    tokenError(token, "unsupported expression");
+    return 0;
+}
+
+function prefix(hint: i32): i32 {
+    if (at("!") || at("+") || at("-")) {
+        const op = next();
+        const kind = tokenKind(cursor());
+        const negative = tokenText(op, "-");
+        if (!tokenText(op, "!") && (kind == 2 || kind == 3)) {
+            const token = next();
+            if (kind == 2) return integerNode(token, hint, negative);
+            return floatNode(token, hint, negative);
+        }
+        const value = prefix(hint);
+        const ty = nodeType(value);
+        if (tokenText(op, "!")) {
+            requireType(value, 1);
+        } else if (!numeric(ty) || (negative && integer(ty) && !signedInt(ty))) {
+            tokenError(op, "invalid unary operand");
+        }
+        return make(6, ty, op, value, 0);
+    }
+    let value = primary(hint);
+    while (at(".") || at("[")) {
+        const token = next();
+        const ty = nodeType(value);
+        if (tokenText(token, ".")) {
+            const member = name();
+            if (tokenText(member, "length") && (aggregateKind(ty) == 2 || ty == 14)) {
+                value = make(12, 11, member, value, 0);
+            } else {
+                if (aggregateKind(ty) != 1) tokenError(member, "expected a struct field");
+                const field = findField(ty, member);
+                if (field == 0) tokenError(member, "unknown struct field");
+                value = make(10, fieldType(field), member, value, field);
+            }
+        } else {
+            const index = expression(-1);
+            if (!integer(nodeType(index))) tokenError(token, "array index must be an integer");
+            need("]");
+            let itemType = 6;
+            if (ty != 14) {
+                if (aggregateKind(ty) != 2) tokenError(token, "cannot index this value");
+                itemType = element(ty);
+            }
+            value = make(11, itemType, token, value, index);
+        }
+    }
+    return value;
+}
+
+function fitLeft(value: i32, ty: i32): i32 {
+    const kind = nodeKind(value);
+    if (kind == 1 && numeric(ty)) return integerNode(nodeToken(value), ty, nodeA(value) != 0);
+    if (kind == 2 && (ty == 12 || ty == 13)) return floatNode(nodeToken(value), ty, nodeA(value) != 0);
+    return value;
+}
+
+function parse(minimum: i32, hint: i32): i32 {
+    let lhs = prefix(hint);
+    while (true) {
+        const op = cursor();
+        const rank = precedence(op);
+        if (rank < minimum) return lhs;
+        next();
+        if (rank == 5) {
+            const target = readType(false);
+            if (!numeric(nodeType(lhs)) || !numeric(target) || (integer(target) && !integer(nodeType(lhs)))) {
+                tokenError(op, "unsupported cast");
+            }
+            lhs = make(8, target, op, lhs, 0);
+        } else {
+            let operand = nodeType(lhs);
+            let want = operand;
+            if (rank <= 2) want = 1;
+            const rhs = parse(rank + 1, want);
+            if (operand != nodeType(rhs)) {
+                lhs = fitLeft(lhs, nodeType(rhs));
+                operand = nodeType(lhs);
+            }
+            requireType(rhs, operand);
+            let result = operand;
+            if (rank <= 4) result = 1;
+            if (rank <= 2) {
+                requireType(lhs, 1);
+            } else {
+                const timeOperation = (rank <= 4 && temporal(operand)) ||
+                    (operand == durationType() && (tokenText(op, "+") || tokenText(op, "-")));
+                if (!numeric(operand) && !timeOperation && !(rank == 3 && operand == 1)) {
+                    tokenError(op, "invalid binary operands");
+                }
+            }
+            lhs = make(7, result, op, lhs, rhs);
+        }
+    }
+    return lhs;
+}
+
+export function expression(hint: i32): i32 {
+    const node = parse(1, hint);
+    requireType(node, hint);
+    return node;
+}
+
+export function writable(node: i32): void {
+    if (nodeKind(node) == 5) return;
+    if (nodeKind(node) == 10 || (nodeKind(node) == 11 && nodeType(nodeA(node)) != 14)) {
+        writable(nodeA(node));
+        return;
+    }
+    tokenError(nodeToken(node), "assignment requires a writable place");
+}

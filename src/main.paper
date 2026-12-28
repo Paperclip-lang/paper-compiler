@@ -1,0 +1,17 @@
+import { openRoot, selectSection, commitOutput } from "./platform";
+import { collectModules, resolveSignatures, entryFunction } from "./symbols";
+import { compileFunctions, inferSignatures } from "./statements";
+import { preamble } from "./emitter";
+
+function main(): i32 {
+    openRoot();
+    collectModules();
+    resolveSignatures();
+    inferSignatures();
+    const entry = entryFunction();
+    selectSection(1);
+    compileFunctions();
+    preamble(entry);
+    commitOutput();
+    return 0;
+}

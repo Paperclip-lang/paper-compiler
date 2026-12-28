@@ -1,0 +1,12 @@
+import { word, store } from "./platform";
+
+// Row zero of table zero stores table sizes. Its remaining rows store parser state.
+export function size(table: i32): i32 { return word(0, 0, table); }
+export function append(table: i32): i32 {
+    const row = size(table) + 1;
+    store(0, 0, table, row);
+    return row;
+}
+export function resize(table: i32, rows: i32): void { store(0, 0, table, rows); }
+export function state(key: i32): i32 { return word(0, 1, key); }
+export function setState(key: i32, item: i32): void { store(0, 1, key, item); }

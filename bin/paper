@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+clang=${PAPER_CLANG:-clang}
+compiler="$root/build/stage2"
+
+usage() {
+    printf '%s\n' 'Usage' '  paper check <source.paper>' \
+        '  paper run <source.paper> [-O0|-O2]' \
+        '  paper build <source.paper> [-O0|-O2] [--emit native|c|llvm-ir|llvm-bc] [-o output]' \
+        '  paper emit-ir <source.paper> [--stage c|llvm] [-O0|-O2]'
+}
+
+die() { printf 'paper: %s\n' "$*" >&2; exit 1; }
+
+if [[ $# -eq 0 || $1 == --help || $1 == -h ]]; then usage; exit 0; fi
+[[ $# -ge 2 ]] || die 'expected a command and a source file'
+command=$1
+case "$command" in check|run|build|emit-ir) ;; *) die "unknown command $command";; esac
+input=$(realpath -- "$2")
+[[ -f "$input" && "$input" == *.paper ]] || die 'expected a .paper file'
+shift 2
+
+opt=-O0
+format=native
+stage=llvm
+destination=""
+target=x86_64-unknown-linux-gnu
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -O0|-O2) opt=$1; shift ;;
+        -o)
+            [[ "$command" == build && $# -ge 2 ]] || die '-o requires a build output path'
+            destination=$(realpath -m -- "$2"); shift 2 ;;
+        --emit)
+            [[ "$command" == build && $# -ge 2 ]] || die '--emit requires a build format'
+            format=$2; shift 2 ;;
+        --stage)
+            [[ "$command" == emit-ir && $# -ge 2 ]] || die '--stage requires c or llvm'
+            stage=$2; shift 2 ;;
+        --target)
+            [[ ("$command" == build || "$command" == emit-ir) && $# -ge 2 ]] || die '--target requires a build target'
+            target=$2
+            [[ "$target" == x86_64-unknown-linux-gnu || "$target" == x86_64-w64-windows-gnu ]] ||
+                die 'supported targets are x86_64-unknown-linux-gnu and x86_64-w64-windows-gnu'
+            shift 2 ;;
+        *) die "unknown option $1" ;;
+    esac
+done
+
+case "$format" in native|c|llvm-ir|llvm-bc) ;; *) die "unsupported format $format";; esac
+case "$stage" in c|llvm) ;; *) die "unsupported IR stage $stage";; esac
+[[ -x "$compiler" ]] || die "run $root/bootstrap.sh before using the Paper compiler"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+(cd -- "$root/build" && PAPER_BOOT_SOURCE="$input" "$compiler") > "$work/program.c"
+
+cc=("$clang" --target="$target" -std=gnu11 -Werror=literal-range "$opt" -I "$root/runtime" "$work/program.c")
+link=(-lm)
+native_suffix=""
+if [[ "$target" == x86_64-w64-windows-gnu ]]; then native_suffix=.exe
+else link+=(-ldl)
+fi
+case "$command" in
+    check) "${cc[@]}" -fsyntax-only ;;
+    run)
+        "${cc[@]}" "${link[@]}" -o "$work/program"
+        "$work/program" ;;
+    emit-ir)
+        if [[ "$stage" == c ]]; then cat "$work/program.c"
+        else "${cc[@]}" -S -emit-llvm -o -; fi ;;
+    build)
+        artifact="$work/artifact"
+        case "$format" in
+            native)
+                artifact+="$native_suffix"
+                "${cc[@]}" "${link[@]}" -o "$artifact"
+                suffix=$native_suffix ;;
+            c) cp -- "$work/program.c" "$work/artifact"; suffix=.c ;;
+            llvm-ir) "${cc[@]}" -S -emit-llvm -o "$work/artifact"; suffix=.ll ;;
+            llvm-bc) "${cc[@]}" -c -emit-llvm -o "$work/artifact"; suffix=.bc ;;
+        esac
+        if [[ -z "$destination" ]]; then destination="$(basename -- "$input" .paper)$suffix"; fi
+        [[ "$destination" != *.paper ]] || die 'refusing to overwrite a Paper source file'
+        mkdir -p -- "$(dirname -- "$destination")"
+        mv -- "$artifact" "$destination"
+        printf '%s\n' "$destination" ;;
+esac

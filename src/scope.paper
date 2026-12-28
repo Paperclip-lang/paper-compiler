@@ -1,0 +1,55 @@
+import { word, store } from "./platform";
+import { append, size, state, setState } from "./table";
+import { sameToken, tokenError } from "./lexer";
+
+// Table 8 stores active lexical locals. Row numbers can be reused after scope exit;
+// emitted C names use a function-wide monotonically increasing identity instead.
+export function localName(row: i32): i32 { return word(8, row, 0); }
+export function localType(row: i32): i32 { return word(8, row, 1); }
+export function localMutable(row: i32): bool { return word(8, row, 2) != 0; }
+export function initialized(row: i32): bool { return word(8, row, 3) != 0; }
+export function localId(row: i32): i32 { return word(8, row, 4); }
+export function markInitialized(row: i32): void { store(8, row, 3, 1); }
+
+export function findLocal(token: i32): i32 {
+    let row = size(8);
+    while (row > state(7)) {
+        if (sameToken(token, localName(row))) return row;
+        row--;
+    }
+    return 0;
+}
+
+export function declareLocal(token: i32, ty: i32, mutable: bool, init: bool, floor: i32): i32 {
+    for (let row = floor + 1; row <= size(8); row++) {
+        if (sameToken(token, localName(row))) tokenError(token, "duplicate local");
+    }
+    const row = append(8);
+    const id = state(5) + 1;
+    setState(5, id);
+    store(8, row, 0, token);
+    store(8, row, 1, ty);
+    store(8, row, 2, 0);
+    store(8, row, 3, 0);
+    store(8, row, 4, id);
+    if (mutable) store(8, row, 2, 1);
+    if (init) markInitialized(row);
+    return row;
+}
+
+// Table 10 is a stack of saved definite-initialization facts.
+export function snapshot(locals: i32): i32 {
+    const start = size(10);
+    for (let slotName = 1; slotName <= locals; slotName++) store(10, append(10), 0, word(8, slotName, 3));
+    return start;
+}
+
+export function restore(start: i32, locals: i32): void {
+    for (let slotName = 1; slotName <= locals; slotName++) store(8, slotName, 3, word(10, start + slotName, 0));
+}
+
+export function intersect(start: i32, locals: i32): void {
+    for (let slotName = 1; slotName <= locals; slotName++) {
+        if (word(10, start + slotName, 0) == 0) store(8, slotName, 3, 0);
+    }
+}

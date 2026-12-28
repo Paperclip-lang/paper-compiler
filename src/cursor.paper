@@ -1,0 +1,42 @@
+import { state, setState } from "./table";
+import { tokenKind, tokenText, tokenError } from "./lexer";
+
+export function cursor(): i32 { return state(0); }
+export function seek(token: i32): void { setState(0, token); }
+export function currentFile(): i32 { return state(1); }
+export function setFile(file: i32): void { setState(1, file); }
+
+export function at(text: string): bool { return tokenText(cursor(), text); }
+
+export function next(): i32 {
+    const token = cursor();
+    seek(token + 1);
+    return token;
+}
+
+export function accept(text: string): bool {
+    if (!at(text)) return false;
+    next();
+    return true;
+}
+
+export function need(text: string): i32 {
+    if (!at(text)) tokenError(cursor(), text);
+    return next();
+}
+
+export function name(): i32 {
+    if (tokenKind(cursor()) != 1) tokenError(cursor(), "expected an identifier");
+    return next();
+}
+
+export function balanced(open: string, close: string): void {
+    need(open);
+    let depth = 1;
+    while (depth > 0) {
+        const token = next();
+        if (tokenKind(token) == 5) tokenError(token, "unexpected end of file");
+        if (tokenText(token, open)) depth++;
+        if (tokenText(token, close)) depth--;
+    }
+}

@@ -1,0 +1,89 @@
+export extern function nativeOpenRoot(): i32 from "./libpaper-bootstrap.so" as "paper_open_root";
+export extern function nativeOpenImport(file: i32, start: i32, end: i32): i32 from "./libpaper-bootstrap.so" as "paper_open_import";
+export extern function nativeFileCount(): i32 from "./libpaper-bootstrap.so" as "paper_file_count";
+export extern function nativeByte(file: i32, position: i32): i32 from "./libpaper-bootstrap.so" as "paper_source_byte";
+export extern function nativeWord(table: i32, row: i32, column: i32): i32 from "./libpaper-bootstrap.so" as "paper_word";
+export extern function nativeStore(table: i32, row: i32, column: i32, item: i32): void from "./libpaper-bootstrap.so" as "paper_store";
+export extern function nativeSection(section: i32): void from "./libpaper-bootstrap.so" as "paper_output_section";
+export extern function nativeWrite(byte: i32): void from "./libpaper-bootstrap.so" as "paper_write";
+export extern function nativeUnsigned(amount: u64): void from "./libpaper-bootstrap.so" as "paper_write_unsigned";
+export extern function nativeSpan(file: i32, start: i32, end: i32): void from "./libpaper-bootstrap.so" as "paper_write_span";
+export extern function nativeDiagnostic(file: i32, position: i32): void from "./libpaper-bootstrap.so" as "paper_diagnostic_start";
+export extern function nativeAbort(): void from "./libpaper-bootstrap.so" as "paper_abort";
+export extern function nativeCommit(): void from "./libpaper-bootstrap.so" as "paper_commit_output";
+
+export function openRoot(): i32 {
+    unsafe { return nativeOpenRoot(); }
+}
+
+export function openImport(file: i32, start: i32, end: i32): i32 {
+    unsafe { return nativeOpenImport(file, start, end); }
+}
+
+export function fileCount(): i32 {
+    unsafe { return nativeFileCount(); }
+}
+
+export function sourceByte(file: i32, position: i32): i32 {
+    unsafe { return nativeByte(file, position); }
+}
+
+export function word(table: i32, row: i32, column: i32): i32 {
+    unsafe { return nativeWord(table, row, column); }
+}
+
+export function store(table: i32, row: i32, column: i32, item: i32): void {
+    unsafe { nativeStore(table, row, column, item); }
+}
+
+export function selectSection(section: i32): void {
+    unsafe { nativeSection(section); }
+}
+
+export function outputByte(byte: i32): void {
+    unsafe { nativeWrite(byte); }
+}
+
+export function output(text: string): void {
+    for (let i: usize = 0; i < text.length; i++) {
+        outputByte(text[i] as i32);
+    }
+}
+
+export function outputUnsigned(amount: u64): void {
+    unsafe { nativeUnsigned(amount); }
+}
+
+export function outputNumber(amount: i32): void {
+    outputUnsigned(amount as u64);
+}
+
+export function outputSource(file: i32, start: i32, end: i32): void {
+    unsafe { nativeSpan(file, start, end); }
+}
+
+export function diagnostic(file: i32, position: i32, message: string): void {
+    unsafe { nativeDiagnostic(file, position); }
+    output(message);
+    outputByte(10);
+    unsafe { nativeAbort(); }
+}
+
+export function commitOutput(): void {
+    unsafe { nativeCommit(); }
+}
+
+extern function nativePath(file: i32): void from "./libpaper-bootstrap.so" as "paper_write_path";
+
+export function outputPath(file: i32): void {
+    unsafe { nativePath(file); }
+}
+
+extern function nativeMute(mute: i32): void from "./libpaper-bootstrap.so" as "paper_mute_output";
+
+export function muteOutput(muted: bool): void {
+    unsafe {
+        if (muted) nativeMute(1);
+        else nativeMute(0);
+    }
+}

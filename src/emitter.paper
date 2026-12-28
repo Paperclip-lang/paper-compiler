@@ -1,0 +1,663 @@
+import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
+import { size } from "./table";
+import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
+import { aggregateKind, aggregateName, element, length, firstField, fieldType,
+         functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
+         integer, signedInt, bitWidth, magnitude, temporal } from "./symbols";
+import { localId, initialized } from "./scope";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField } from "./expressions";
+
+export function cType(ty: i32): void {
+    if (ty == 0) output("void");
+    else if (ty == 1) output("bool");
+    else if (ty == 2) output("int8_t");
+    else if (ty == 3) output("int16_t");
+    else if (ty == 4) output("int32_t");
+    else if (ty == 5 || ty == 10) output("int64_t");
+    else if (ty == 6) output("uint8_t");
+    else if (ty == 7) output("uint16_t");
+    else if (ty == 8) output("uint32_t");
+    else if (ty == 9 || ty == 11 || temporal(ty)) output("uint64_t");
+    else if (ty == 12) output("float");
+    else if (ty == 13) output("double");
+    else if (ty == 14) output("P_string");
+    else { output("P_t"); outputNumber(ty); }
+}
+
+export function variable(prefix: string, id: i32): void {
+    output(prefix);
+    outputNumber(id);
+}
+
+export function slotName(row: i32): void { variable("p_l", localId(row)); }
+
+function cSite(token: i32): void {
+    output("(P_site){p_file");
+    outputNumber(tokenFile(token));
+    output(",");
+    outputNumber(tokenLine(token));
+    output(",");
+    outputNumber(tokenColumn(token));
+    output("}");
+}
+
+function outputHex(byte: i32): void {
+    let high = byte / 16;
+    let low = byte % 16;
+    if (high < 10) high += 48;
+    else high += 87;
+    if (low < 10) low += 48;
+    else low += 87;
+    output("\\x");
+    outputByte(high);
+    outputByte(low);
+}
+
+function unicode(code: i32): void {
+    if (code < 128) {
+        outputHex(code);
+    } else if (code < 2048) {
+        outputHex(192 + code / 64);
+        outputHex(128 + code % 64);
+    } else if (code < 65536) {
+        outputHex(224 + code / 4096);
+        outputHex(128 + code / 64 % 64);
+        outputHex(128 + code % 64);
+    } else {
+        outputHex(240 + code / 262144);
+        outputHex(128 + code / 4096 % 64);
+        outputHex(128 + code / 64 % 64);
+        outputHex(128 + code % 64);
+    }
+}
+
+function hex(token: i32, index: i32, digits: i32): i32 {
+    let code = 0;
+    for (let i = 0; i < digits; i++) {
+        const c = tokenByte(token, index + i);
+        let value = -1;
+        if (c >= 48 && c <= 57) value = c - 48;
+        if (c >= 65 && c <= 70) value = c - 55;
+        if (c >= 97 && c <= 102) value = c - 87;
+        if (value < 0) tokenError(token, "invalid hexadecimal string escape");
+        code = code * 16 + value;
+    }
+    return code;
+}
+
+function quoted(token: i32): void {
+    outputByte(34);
+    if (tokenKind(token) == 1) {
+        outputToken(token);
+    } else {
+        const end = tokenEnd(token) - tokenStart(token) - 1;
+        let i = 1;
+        while (i < end) {
+            let c = tokenByte(token, i);
+            i++;
+            if (c == 92) {
+                c = tokenByte(token, i);
+                i++;
+                if (c == 110) c = 10;
+                else if (c == 114) c = 13;
+                else if (c == 116) c = 9;
+                else if (c == 48) c = 0;
+                else if (c == 102) c = 12;
+                else if (c == 98) c = 8;
+                else if (c == 118) c = 11;
+                else if (c == 120) {
+                    c = hex(token, i, 2);
+                    i += 2;
+                    unicode(c);
+                    continue;
+                } else if (c == 117) {
+                    c = hex(token, i, 4);
+                    i += 4;
+                    if (c >= 55296 && c <= 56319) {
+                        if (tokenByte(token, i) != 92 || tokenByte(token, i + 1) != 117) {
+                            tokenError(token, "expected a low surrogate string escape");
+                        }
+                        const low = hex(token, i + 2, 4);
+                        if (low < 56320 || low > 57343) tokenError(token, "expected a low surrogate string escape");
+                        c = 65536 + (c - 55296) * 1024 + low - 56320;
+                        i += 6;
+                    }
+                    if (c >= 56320 && c <= 57343) tokenError(token, "unpaired low surrogate string escape");
+                    unicode(c);
+                    continue;
+                }
+            }
+            outputHex(c);
+        }
+    }
+    outputByte(34);
+}
+
+function cOperator(token: i32): void {
+    if (tokenText(token, "===")) output("==");
+    else if (tokenText(token, "!==")) output("!=");
+    else outputToken(token);
+}
+
+function typeSuffix(ty: i32): void {
+    if (ty == 2) output("i8");
+    else if (ty == 3) output("i16");
+    else if (ty == 4) output("i32");
+    else if (ty == 5) output("i64");
+    else if (ty == 6) output("u8");
+    else if (ty == 7) output("u16");
+    else if (ty == 8) output("u32");
+    else if (ty == 9) output("u64");
+    else if (ty == 10) output("isize");
+    else output("usize");
+}
+
+function checkedOperator(token: i32, ty: i32): void {
+    output("P_");
+    const c = tokenByte(token, 0);
+    if (c == 43) output("add_");
+    else if (c == 45) output("sub_");
+    else if (c == 42) output("mul_");
+    else if (c == 47) output("div_");
+    else output("rem_");
+    typeSuffix(ty);
+}
+
+function directOperator(token: i32): void {
+    outputByte(tokenByte(token, 0));
+}
+
+function numericLiteral(node: i32, integerLiteral: bool): void {
+    const token = nodeToken(node);
+    const ty = nodeType(node);
+    output("((");
+    cType(ty);
+    output(")");
+    if (nodeA(node) != 0) {
+        if (integerLiteral && integer(ty)) output("(0ULL-");
+        else output("(-");
+    }
+    if (integerLiteral) {
+        output("UINT64_C(");
+        outputUnsigned(magnitude(token));
+        output(")");
+    } else {
+        const length = tokenEnd(token) - tokenStart(token);
+        for (let i = 0; i < length; i++) {
+            const c = tokenByte(token, i);
+            if (c != 95) outputByte(c);
+        }
+    }
+    if (nodeA(node) != 0) output(")");
+    output(")");
+}
+
+function cCall(node: i32): void {
+    const fn = nodeA(node);
+    const args = nodeB(node);
+    output("({");
+    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        cType(nodeType(arg));
+        output(" ");
+        variable("p_arg", arg);
+        output("=");
+        emitExpr(arg);
+        output(";");
+    }
+    if (nodeKind(node) == 16) {
+        let stream = "stdout";
+        const method = nodeToken(node);
+        if (tokenText(method, "warn") || tokenText(method, "error")) stream = "stderr";
+        for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+            if (arg != args) {
+                output("fputc(32,");
+                output(stream);
+                output(");");
+            }
+            const ty = nodeType(arg);
+            if (integer(ty) && signedInt(ty)) output("P_console_signed(");
+            else if (integer(ty)) output("P_console_unsigned(");
+            else if (ty == 1) output("P_console_bool(");
+            else if (ty == 12) output("P_console_f32(");
+            else if (ty == 13) output("P_console_f64(");
+            else output("P_console_string(");
+            output(stream);
+            output(",");
+            variable("p_arg", arg);
+            output(");");
+        }
+        output("fputc(10,");
+        output(stream);
+        output(");(void)0;})");
+        return;
+    }
+    const isClock = nodeKind(node) == 18;
+    if (isClock) {
+        if (fn == 3) output("P_time_");
+        else output("P_duration_");
+        outputToken(nodeToken(node));
+    } else if (nodeKind(node) == 15) {
+        output("P_math_");
+        outputToken(nodeToken(node));
+    } else if (fn > 0) variable("p_fn", fn);
+    else if (fn == -2) output("P_write_byte");
+    else {
+        const ty = nodeType(args);
+        if (integer(ty) && signedInt(ty)) output("P_print_signed");
+        else if (integer(ty)) output("P_print_unsigned");
+        else if (ty == 1) output("P_print_bool");
+        else if (ty == 12) output("P_print_f32");
+        else if (ty == 13) output("P_print_f64");
+        else output("P_print_string");
+    }
+    output("(");
+    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        if (arg != args) output(",");
+        variable("p_arg", arg);
+    }
+    if (isClock) {
+        if (args != 0) output(",");
+        cSite(nodeToken(node));
+    }
+    output(");})");
+}
+
+function binary(node: i32): void {
+    const op = nodeToken(node);
+    const lhs = nodeA(node);
+    const rhs = nodeB(node);
+    if (tokenText(op, "&&") || tokenText(op, "||")) {
+        output("(");
+        emitExpr(lhs);
+        outputToken(op);
+        emitExpr(rhs);
+        output(")");
+        return;
+    }
+    const ty = nodeType(lhs);
+    const code = tokenByte(op, 0);
+    const math = code == 43 || code == 45 || code == 42 || code == 47 || code == 37;
+    output("({");
+    cType(ty);
+    output(" ");
+    variable("p_left", node);
+    output("=");
+    emitExpr(lhs);
+    output(";");
+    cType(ty);
+    output(" ");
+    variable("p_right", node);
+    output("=");
+    emitExpr(rhs);
+    output(";");
+    if (math && (integer(ty) || temporal(ty))) {
+        if (temporal(ty)) checkedOperator(op, 9);
+        else checkedOperator(op, ty);
+        output("(");
+        variable("p_left", node);
+        output(",");
+        variable("p_right", node);
+        output(",");
+        cSite(op);
+        output(")");
+    } else if (code == 37) {
+        if (ty == 12) output("fmodf(");
+        else output("fmod(");
+        variable("p_left", node);
+        output(",");
+        variable("p_right", node);
+        output(")");
+    } else {
+        variable("p_left", node);
+        cOperator(op);
+        variable("p_right", node);
+    }
+    output(";})");
+}
+
+function addressable(node: i32): bool {
+    const kind = nodeKind(node);
+    if (kind == 5) return true;
+    if (kind == 10 || (kind == 11 && nodeType(nodeA(node)) != 14)) return addressable(nodeA(node));
+    return false;
+}
+
+function emitArrayIndex(node: i32, place: bool): void {
+    const base = nodeA(node);
+    const ty = nodeType(base);
+    const useAddress = place || (ty != 14 && addressable(base));
+    if (place) output("(*");
+    output("({");
+    cType(ty);
+    output(" ");
+    if (useAddress) output("*");
+    variable("p_base", node);
+    output("=");
+    if (useAddress) {
+        output("&");
+        emitPlace(base, false);
+    } else {
+        emitExpr(base);
+    }
+    output(";__int128 ");
+    variable("p_index", node);
+    output("=");
+    emitExpr(nodeB(node));
+    output(";");
+    if (place) output("&");
+    variable("p_base", node);
+    if (useAddress) output("->items[P_index(");
+    else if (ty == 14) output(".data[P_index(");
+    else output(".items[P_index(");
+    variable("p_index", node);
+    output(",");
+    if (ty == 14) {
+        variable("p_base", node);
+        output(".length");
+    } else {
+        outputNumber(length(ty));
+    }
+    output(",");
+    cSite(nodeToken(node));
+    output(")];})");
+    if (place) output(")");
+}
+
+export function emitPlace(node: i32, rebind: bool): void {
+    const kind = nodeKind(node);
+    if (kind == 5) {
+        const row = nodeA(node);
+        if (!rebind && !initialized(row)) tokenError(nodeToken(node), "local may be uninitialized");
+        slotName(row);
+    } else if (kind == 10) {
+        output("(");
+        emitPlace(nodeA(node), false);
+        output(").");
+        variable("f", nodeB(node));
+    } else {
+        emitArrayIndex(node, true);
+    }
+}
+
+export function emitExpr(node: i32): void {
+    const kind = nodeKind(node);
+    const token = nodeToken(node);
+    const ty = nodeType(node);
+    if (kind == 1 || kind == 2) numericLiteral(node, kind == 1);
+    else if (kind == 3) outputToken(token);
+    else if (kind == 4) {
+        output("P_TEXT(");
+        quoted(token);
+        output(")");
+    } else if (kind == 5) emitPlace(node, false);
+    else if (kind == 6) {
+        if (tokenText(token, "-") && integer(ty)) {
+            checkedOperator(token, ty);
+            output("(0,");
+            emitExpr(nodeA(node));
+            output(",");
+            cSite(token);
+            output(")");
+        } else {
+            output("(");
+            outputToken(token);
+            emitExpr(nodeA(node));
+            output(")");
+        }
+    } else if (kind == 7) binary(node);
+    else if (kind == 8) {
+        output("((");
+        cType(ty);
+        output(")");
+        if (integer(ty)) {
+            output("P_integer_cast(");
+            emitExpr(nodeA(node));
+            output(",");
+            outputNumber(bitWidth(ty));
+            if (signedInt(ty)) output(",true,");
+            else output(",false,");
+            cSite(token);
+            output(")");
+        } else {
+            emitExpr(nodeA(node));
+        }
+        output(")");
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18) cCall(node);
+    else if (kind == 17) { output("P_math_"); outputToken(token); }
+    else if (kind == 10) {
+        output("(");
+        emitExpr(nodeA(node));
+        output(").");
+        variable("f", nodeB(node));
+    } else if (kind == 11) emitArrayIndex(node, false);
+    else if (kind == 12) {
+        output("(");
+        emitExpr(nodeA(node));
+        if (nodeType(nodeA(node)) == 14) output(").length");
+        else {
+            output(",UINT64_C(");
+            outputNumber(length(nodeType(nodeA(node))));
+            output("))");
+        }
+    } else if (kind == 13) {
+        output("({");
+        cType(ty);
+        output(" ");
+        variable("p_agg", node);
+        output("={0};");
+        for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+            variable("p_agg", node);
+            if (aggregateKind(ty) == 1) {
+                output(".");
+                variable("f", nodeField(item));
+            } else {
+                output(".items[");
+                outputNumber(nodeField(item));
+                output("]");
+            }
+            output("=");
+            emitExpr(item);
+            output(";");
+        }
+        variable("p_agg", node);
+        output(";})");
+    } else if (kind == 14) {
+        output("((");
+        cType(ty);
+        output("){0})");
+    } else {
+        tokenError(token, "unsupported code generation node");
+    }
+}
+
+export function assign(lhs: i32, op: i32, rhs: i32): void {
+    const ty = nodeType(lhs);
+    const simple = tokenText(op, "=");
+    const checked = integer(ty) || temporal(ty);
+    output("({");
+    cType(ty);
+    output(" *");
+    variable("p_dest", lhs);
+    output("=&");
+    emitPlace(lhs, simple);
+    output(";");
+    if (!simple) {
+        cType(ty);
+        output(" ");
+        variable("p_old", lhs);
+        output("=*");
+        variable("p_dest", lhs);
+        output(";");
+    }
+    if (rhs != 0) {
+        cType(ty);
+        output(" ");
+        variable("p_new", lhs);
+        output("=");
+        emitExpr(rhs);
+        output(";");
+    }
+    output("*");
+    variable("p_dest", lhs);
+    output("=");
+    if (simple) {
+        variable("p_new", lhs);
+    } else {
+        if (checked) {
+            if (temporal(ty)) checkedOperator(op, 9);
+            else checkedOperator(op, ty);
+            output("(");
+        } else if (tokenByte(op, 0) == 37) {
+            if (ty == 12) output("fmodf(");
+            else output("fmod(");
+        } else {
+            output("(");
+        }
+        variable("p_old", lhs);
+        if (checked || tokenByte(op, 0) == 37) output(",");
+        else directOperator(op);
+        if (rhs == 0) output("1");
+        else variable("p_new", lhs);
+        if (checked) {
+            output(",");
+            cSite(op);
+        }
+        output(")");
+    }
+    output(";})");
+}
+
+function sizeOf(ty: i32): i64 {
+    if (ty == 1) return 1;
+    if (ty == 14) return 16;
+    if (temporal(ty)) return 8;
+    if (ty < 15) return (bitWidth(ty) / 8) as i64;
+    return word(6, ty - 14, 8) as i64;
+}
+
+function alignmentOf(ty: i32): i64 {
+    if (ty < 15 || temporal(ty)) return sizeOf(ty);
+    return word(6, ty - 14, 9) as i64;
+}
+
+function alignSize(bytes: i64, alignment: i64): i64 {
+    return (bytes + alignment - 1) / alignment * alignment;
+}
+
+function emitAggregate(ty: i32, origin: i32): void {
+    if (ty <= 14 || temporal(ty)) return;
+    const row = ty - 14;
+    const status = word(6, row, 7);
+    if (status == 2) return;
+    if (status == 1) tokenError(origin, "recursive aggregate layout");
+    store(6, row, 7, 1);
+    const token = aggregateName(ty);
+    let bytes: i64 = 0;
+    let alignment: i64 = 1;
+    if (aggregateKind(ty) == 1) {
+        for (let n = 0; n < length(ty); n++) {
+            const field = firstField(ty) + n;
+            const item = fieldType(field);
+            emitAggregate(item, token);
+            const fieldAlign = alignmentOf(item);
+            if (fieldAlign > alignment) alignment = fieldAlign;
+            bytes = alignSize(bytes, fieldAlign) + sizeOf(item);
+        }
+        output("typedef struct {");
+        for (let n = 0; n < length(ty); n++) {
+            const field = firstField(ty) + n;
+            cType(fieldType(field));
+            output(" ");
+            variable("f", field);
+            output(";");
+        }
+    } else {
+        const item = element(ty);
+        emitAggregate(item, token);
+        alignment = alignmentOf(item);
+        bytes = sizeOf(item) * (length(ty) as i64);
+        output("typedef struct {");
+        cType(element(ty));
+        output(" items[");
+        outputNumber(length(ty));
+        output("];");
+    }
+    bytes = alignSize(bytes, alignment);
+    if (bytes > 1048576) tokenError(token, "aggregate exceeds the 1 MiB value limit");
+    store(6, row, 8, bytes as i32);
+    store(6, row, 9, alignment as i32);
+    output("} ");
+    cType(ty);
+    output(";\n_Static_assert(sizeof(");
+    cType(ty);
+    output(")<=1048576,\"Paper aggregate exceeds 1 MiB\");\n");
+    store(6, row, 7, 2);
+}
+
+export function declaration(fn: i32): void {
+    output("static ");
+    cType(functionResult(fn));
+    output(" ");
+    variable("p_fn", fn);
+    output("(");
+    if (arity(fn) == 0) output("void");
+    for (let i = 0; i < arity(fn); i++) {
+        if (i != 0) output(",");
+        cType(parameterType(parameter(fn, i)));
+        output(" ");
+        variable("p_l", i + 1);
+    }
+    output(")");
+}
+
+function foreign(fn: i32): void {
+    declaration(fn);
+    output("{static ");
+    cType(functionResult(fn));
+    output(" (*p_native)(");
+    if (arity(fn) == 0) output("void");
+    for (let i = 0; i < arity(fn); i++) {
+        if (i != 0) output(",");
+        cType(parameterType(parameter(fn, i)));
+    }
+    output(");if(!p_native)p_native=P_resolve(");
+    quoted(libraryName(fn));
+    output(",");
+    quoted(foreignName(fn));
+    output(",");
+    cSite(functionName(fn));
+    output(");");
+    if (functionResult(fn) != 0) output("return ");
+    output("p_native(");
+    for (let i = 0; i < arity(fn); i++) {
+        if (i != 0) output(",");
+        variable("p_l", i + 1);
+    }
+    output(");}\n");
+}
+
+export function preamble(entry: i32): void {
+    selectSection(0);
+    output("#include \"target.h\"\n");
+    for (let file = 0; file < fileCount(); file++) {
+        output("static const char ");
+        variable("p_file", file);
+        output("[]=");
+        outputPath(file);
+        output(";\n");
+    }
+    for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, functionName(entry));
+    for (let fn = 1; fn <= size(4); fn++) {
+        declaration(fn);
+        output(";\n");
+    }
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (libraryName(fn) != 0) foreign(fn);
+    }
+    output("int main(void){");
+    if (functionResult(entry) != 0) output("return ");
+    variable("p_fn", entry);
+    output("();");
+    if (functionResult(entry) == 0) output("return 0;");
+    output("}\n");
+}

@@ -1,0 +1,186 @@
+import { word, store, sourceByte, outputSource, diagnostic } from "./platform";
+import { append, size } from "./table";
+
+// Tokens use table 1. Table 2 records the first token of each source file.
+export function tokenKind(token: i32): i32 { return word(1, token, 0); }
+export function tokenFile(token: i32): i32 { return word(1, token, 1); }
+export function tokenStart(token: i32): i32 { return word(1, token, 2); }
+export function tokenEnd(token: i32): i32 { return word(1, token, 3); }
+export function tokenLine(token: i32): i32 { return word(1, token, 4); }
+export function tokenColumn(token: i32): i32 { return word(1, token, 5); }
+export function firstToken(file: i32): i32 { return word(2, file, 0); }
+
+export function tokenError(token: i32, message: string): void {
+    diagnostic(tokenFile(token), tokenStart(token), message);
+}
+
+export function tokenByte(token: i32, index: i32): i32 {
+    return sourceByte(tokenFile(token), tokenStart(token) + index);
+}
+
+export function tokenText(token: i32, expected: string): bool {
+    const length = tokenEnd(token) - tokenStart(token);
+    if ((length as usize) != expected.length) return false;
+    for (let index = 0; index < length; index++) {
+        if (tokenByte(token, index) != (expected[index] as i32)) return false;
+    }
+    return true;
+}
+
+export function stringToken(token: i32, expected: string): bool {
+    if (tokenKind(token) != 4) return false;
+    const length = tokenEnd(token) - tokenStart(token) - 2;
+    if ((length as usize) != expected.length) return false;
+    for (let index = 0; index < length; index++) {
+        if (tokenByte(token, index + 1) != (expected[index] as i32)) return false;
+    }
+    return true;
+}
+
+export function sameToken(a: i32, b: i32): bool {
+    const length = tokenEnd(a) - tokenStart(a);
+    if (length != tokenEnd(b) - tokenStart(b)) return false;
+    for (let i = 0; i < length; i++) {
+        if (tokenByte(a, i) != tokenByte(b, i)) return false;
+    }
+    return true;
+}
+
+export function outputToken(token: i32): void {
+    outputSource(tokenFile(token), tokenStart(token), tokenEnd(token));
+}
+
+function emitToken(kind: i32, file: i32, start: i32, end: i32): i32 {
+    const id = append(1);
+    store(1, id, 0, kind);
+    store(1, id, 1, file);
+    store(1, id, 2, start);
+    store(1, id, 3, end);
+    let p = word(2, file, 1);
+    let line = word(2, file, 2);
+    let column = word(2, file, 3);
+    if (line == 0) { line = 1; column = 1; }
+    while (p < start) {
+        const c = sourceByte(file, p);
+        if (c == 13 || c == 10) {
+            if (c != 10 || p == 0 || sourceByte(file, p - 1) != 13) line++;
+            column = 1;
+        } else {
+            column++;
+        }
+        p++;
+    }
+    store(1, id, 4, line);
+    store(1, id, 5, column);
+    store(2, file, 1, start);
+    store(2, file, 2, line);
+    store(2, file, 3, column);
+    return id;
+}
+
+function alpha(c: i32): bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95; }
+export function digit(c: i32): bool { return c >= 48 && c <= 57; }
+
+function baseDigit(c: i32): bool {
+    return digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) || c == 95;
+}
+
+function numberToken(file: i32, start: i32): i32 {
+    let end = start;
+    let kind = 2;
+    const second = sourceByte(file, start + 1);
+    if (sourceByte(file, start) == 48 &&
+        (second == 120 || second == 88 || second == 98 || second == 66 || second == 111 || second == 79)) {
+        end += 2;
+        while (baseDigit(sourceByte(file, end))) end++;
+    } else {
+        while (digit(sourceByte(file, end)) || sourceByte(file, end) == 95) end++;
+        if (sourceByte(file, end) == 46) {
+            kind = 3;
+            end++;
+            while (digit(sourceByte(file, end)) || sourceByte(file, end) == 95) end++;
+        }
+        const exponent = sourceByte(file, end);
+        if (exponent == 101 || exponent == 69) {
+            kind = 3;
+            end++;
+            const sign = sourceByte(file, end);
+            if (sign == 43 || sign == 45) end++;
+            if (!digit(sourceByte(file, end))) diagnostic(file, end, "expected an exponent digit");
+            while (digit(sourceByte(file, end)) || sourceByte(file, end) == 95) end++;
+        }
+    }
+    emitToken(kind, file, start, end);
+    return end;
+}
+
+function quoted(file: i32, start: i32, quote: i32): i32 {
+    let end = start + 1;
+    while (sourceByte(file, end) != quote) {
+        const c = sourceByte(file, end);
+        if (c == -1 || c == 10 || c == 13) diagnostic(file, end, "unterminated string literal");
+        if (c == 92) {
+            end++;
+            if (sourceByte(file, end) == -1) diagnostic(file, end, "unterminated string escape");
+        }
+        end++;
+    }
+    return end + 1;
+}
+
+function punctuation(c: i32): bool {
+    return c == 33 || c == 37 || c == 38 || c == 40 || c == 41 || c == 42 || c == 43 ||
+        c == 44 || c == 45 || c == 46 || c == 47 || c == 58 || c == 59 || c == 60 ||
+        c == 61 || c == 62 || c == 91 || c == 93 || c == 123 || c == 124 || c == 125;
+}
+
+export function lex(file: i32): void {
+    let p = 0;
+    let first = 0;
+    while (sourceByte(file, p) != -1) {
+        const c = sourceByte(file, p);
+        const next = sourceByte(file, p + 1);
+        if (c == 32 || c == 9 || c == 10 || c == 13) {
+            p++;
+        } else if (c == 47 && next == 47) {
+            while (sourceByte(file, p) >= 0 && sourceByte(file, p) != 10 && sourceByte(file, p) != 13) p++;
+        } else if (c == 47 && next == 42) {
+            p += 2;
+            while (!(sourceByte(file, p) == 42 && sourceByte(file, p + 1) == 47)) {
+                if (sourceByte(file, p) < 0) diagnostic(file, p, "unterminated block comment");
+                p++;
+            }
+            p += 2;
+        } else {
+            const start = p;
+            let kind = 6;
+            if (alpha(c)) {
+                kind = 1;
+                p++;
+                while (alpha(sourceByte(file, p)) || digit(sourceByte(file, p))) p++;
+            } else if (digit(c) || (c == 46 && digit(next))) {
+                p = numberToken(file, p);
+                if (first == 0) first = size(1);
+                continue;
+            } else if (c == 34 || c == 39) {
+                kind = 4;
+                p = quoted(file, p, c);
+            } else if (punctuation(c)) {
+                p++;
+                if ((next == 61 && (c == 33 || c == 37 || c == 42 || c == 43 || c == 45 ||
+                                    c == 47 || c == 60 || c == 61 || c == 62)) ||
+                    (c == next && (c == 38 || c == 43 || c == 45 || c == 124))) {
+                    p++;
+                    if ((c == 33 || c == 61) && next == 61 && sourceByte(file, p) == 61) p++;
+                }
+            } else {
+                diagnostic(file, p, "unexpected source byte");
+            }
+            const token = emitToken(kind, file, start, p);
+            if (first == 0) first = token;
+        }
+    }
+    const last = emitToken(5, file, p, p);
+    if (first == 0) first = last;
+    store(2, file, 0, first);
+}

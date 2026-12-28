@@ -1,0 +1,429 @@
+import { word, store, fileCount, openImport } from "./platform";
+import { append, size } from "./table";
+import { lex, tokenKind, tokenByte, tokenText, stringToken, tokenError, tokenStart, tokenEnd, firstToken, sameToken, digit } from "./lexer";
+import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced } from "./cursor";
+
+// Table 3 holds imports (module, source module, name token, alias token).
+// Table 4 holds functions (name, module, export, signature, result, parameters, arity,
+// body, extern library, extern symbol, flags). Table 5 holds parameter names and types.
+// Table 6 holds interned aggregates. Rows are offset by 14 to leave room for scalar types.
+// Table 7 holds struct fields.
+
+export function builtin(token: i32): i32 {
+    if (tokenText(token, "void")) return 0;
+    if (tokenText(token, "bool")) return 1;
+    if (tokenText(token, "i8")) return 2;
+    if (tokenText(token, "i16")) return 3;
+    if (tokenText(token, "i32")) return 4;
+    if (tokenText(token, "i64")) return 5;
+    if (tokenText(token, "u8")) return 6;
+    if (tokenText(token, "u16")) return 7;
+    if (tokenText(token, "u32")) return 8;
+    if (tokenText(token, "u64")) return 9;
+    if (tokenText(token, "isize")) return 10;
+    if (tokenText(token, "usize")) return 11;
+    if (tokenText(token, "f32")) return 12;
+    if (tokenText(token, "f64")) return 13;
+    if (tokenText(token, "string")) return 14;
+    return -1;
+}
+
+export function instantType(): i32 { return 2000001; }
+export function durationType(): i32 { return 2000002; }
+export function temporal(ty: i32): bool { return ty == instantType() || ty == durationType(); }
+
+export function integer(ty: i32): bool { return ty >= 2 && ty <= 11; }
+export function signedInt(ty: i32): bool { return (ty >= 2 && ty <= 5) || ty == 10; }
+export function numeric(ty: i32): bool { return integer(ty) || ty == 12 || ty == 13; }
+
+export function bitWidth(ty: i32): i32 {
+    if (ty == 2 || ty == 6) return 8;
+    if (ty == 3 || ty == 7) return 16;
+    if (ty == 4 || ty == 8 || ty == 12) return 32;
+    return 64;
+}
+
+export function integerLimit(ty: i32, negative: bool): u64 {
+    const width = bitWidth(ty);
+    if (negative && !signedInt(ty)) return 0;
+    if (ty == 9 || ty == 11) return 18446744073709551615;
+    let limit: u64 = 1;
+    let exponent = width;
+    if (signedInt(ty)) exponent--;
+    for (let n = 0; n < exponent; n++) limit *= 2;
+    if (negative) return limit;
+    return limit - 1;
+}
+
+function radixDigit(byte: i32): i32 {
+    if (digit(byte)) return byte - 48;
+    if (byte >= 65 && byte <= 70) return byte - 55;
+    if (byte >= 97 && byte <= 102) return byte - 87;
+    return -1;
+}
+
+export function magnitude(token: i32): u64 {
+    const length = tokenEnd(token) - tokenStart(token);
+    let base: u64 = 10;
+    let index = 0;
+    if (length > 1 && tokenByte(token, 0) == 48) {
+        const marker = tokenByte(token, 1);
+        if (marker == 120 || marker == 88) base = 16;
+        if (marker == 111 || marker == 79) base = 8;
+        if (marker == 98 || marker == 66) base = 2;
+        if (base != 10) index = 2;
+        if (base == 10) tokenError(token, "use an explicit base prefix or remove leading zeros");
+    }
+    let amount: u64 = 0;
+    let digits = 0;
+    let previousDigit = false;
+    const max: u64 = 18446744073709551615;
+    while (index < length) {
+        const byte = tokenByte(token, index);
+        if (byte == 95) {
+            if (!previousDigit || index + 1 == length) tokenError(token, "invalid numeric separator");
+            previousDigit = false;
+        } else {
+            const value = radixDigit(byte);
+            if (value < 0 || (value as u64) >= base) tokenError(token, "invalid integer literal");
+            const part = value as u64;
+            if (amount > (max - part) / base) tokenError(token, "integer literal is out of range");
+            amount = amount * base + part;
+            digits++;
+            previousDigit = true;
+        }
+        index++;
+    }
+    if (digits == 0) tokenError(token, "expected digits in integer literal");
+    return amount;
+}
+
+export function functionName(id: i32): i32 { return word(4, id, 0); }
+export function functionFile(id: i32): i32 { return word(4, id, 1); }
+export function functionResult(id: i32): i32 { return word(4, id, 4); }
+export function setFunctionResult(id: i32, ty: i32): void { store(4, id, 4, ty); }
+export function inferring(id: i32): bool { return word(4, id, 11) != 0; }
+export function startInference(id: i32): void { store(4, id, 11, 1); }
+export function parameter(id: i32, index: i32): i32 { return word(4, id, 5) + index; }
+export function arity(id: i32): i32 { return word(4, id, 6); }
+export function functionBody(id: i32): i32 { return word(4, id, 7); }
+export function libraryName(id: i32): i32 { return word(4, id, 8); }
+export function foreignName(id: i32): i32 { return word(4, id, 9); }
+export function functionPure(id: i32): bool { return word(4, id, 10) != 0; }
+export function parameterName(id: i32): i32 { return word(5, id, 0); }
+export function parameterType(id: i32): i32 { return word(5, id, 1); }
+
+export function aggregateKind(ty: i32): i32 {
+    if (ty <= 14 || temporal(ty)) return 0;
+    return word(6, ty - 14, 0);
+}
+export function aggregateName(ty: i32): i32 { return word(6, ty - 14, 1); }
+export function element(ty: i32): i32 { return word(6, ty - 14, 3); }
+export function length(ty: i32): i32 { return word(6, ty - 14, 4); }
+export function firstField(ty: i32): i32 { return word(6, ty - 14, 5); }
+export function fieldName(id: i32): i32 { return word(7, id, 0); }
+export function fieldType(id: i32): i32 { return word(7, id, 1); }
+
+export function findField(ty: i32, token: i32): i32 {
+    for (let i = 0; i < length(ty); i++) {
+        const field = firstField(ty) + i;
+        if (sameToken(token, fieldName(field))) return field;
+    }
+    return 0;
+}
+
+function directFunction(file: i32, token: i32, exported: bool): i32 {
+    for (let i = 1; i <= size(4); i++) {
+        if (functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
+    }
+    return 0;
+}
+
+function directType(file: i32, token: i32, exported: bool): i32 {
+    for (let row = 1; row <= size(6); row++) {
+        const ty = row + 14;
+        if (aggregateKind(ty) == 1 && word(6, row, 2) == file &&
+            (!exported || word(6, row, 6) != 0) && sameToken(token, aggregateName(ty))) return ty;
+    }
+    return 0;
+}
+
+function importAlias(file: i32, token: i32): i32 {
+    for (let row = 1; row <= size(3); row++) {
+        if (word(3, row, 0) == file && sameToken(token, word(3, row, 3))) return row;
+    }
+    return 0;
+}
+
+export function findFunction(file: i32, token: i32): i32 {
+    const item = directFunction(file, token, false);
+    if (item != 0) return item;
+    const alias = importAlias(file, token);
+    if (alias == 0 || word(3, alias, 1) < 0) return 0;
+    return directFunction(word(3, alias, 1), word(3, alias, 2), true);
+}
+
+export function standardNamespace(file: i32, token: i32): i32 {
+    const alias = importAlias(file, token);
+    if (alias == 0 || word(3, alias, 1) >= 0) return 0;
+    return word(3, alias, 4);
+}
+
+function findType(file: i32, token: i32): i32 {
+    const item = directType(file, token, false);
+    if (item != 0) return item;
+    const alias = importAlias(file, token);
+    if (alias == 0) return 0;
+    if (word(3, alias, 1) < 0) {
+        const space = word(3, alias, 4);
+        if (space == 4) return instantType();
+        if (space == 5) return durationType();
+        return 0;
+    }
+    return directType(word(3, alias, 1), word(3, alias, 2), true);
+}
+
+function reserved(token: i32): bool {
+    return builtin(token) >= 0 || tokenText(token, "auto") ||
+        tokenText(token, "print") || tokenText(token, "writeByte") || tokenText(token, "zero");
+}
+
+function checkName(file: i32, token: i32, allowImport: bool): void {
+    if (reserved(token) || directFunction(file, token, false) != 0 || directType(file, token, false) != 0 ||
+        (!allowImport && importAlias(file, token) != 0)) tokenError(token, "duplicate or reserved declaration");
+}
+
+function readImport(): void {
+    const begin = size(3) + 1;
+    need("{");
+    while (!at("}")) {
+        const imported = name();
+        let alias = imported;
+        if (accept("as")) alias = name();
+        const file = currentFile();
+        checkName(file, alias, false);
+        const row = append(3);
+        store(3, row, 0, file);
+        store(3, row, 2, imported);
+        store(3, row, 3, alias);
+        if (!accept(",")) break;
+    }
+    need("}");
+    need("from");
+    const path = next();
+    if (tokenKind(path) != 4) tokenError(path, "expected a relative module path string");
+    const both = stringToken(path, "std");
+    const math = stringToken(path, "std:math");
+    const console = stringToken(path, "std:console");
+    const time = stringToken(path, "std:time");
+    if (both || math || console || time) {
+        for (let row = begin; row <= size(3); row++) {
+            const imported = word(3, row, 2);
+            if ((both || math) && tokenText(imported, "Math")) store(3, row, 4, 1);
+            else if ((both || console) && tokenText(imported, "console")) store(3, row, 4, 2);
+            else if ((both || time) && tokenText(imported, "Time")) store(3, row, 4, 3);
+            else if ((both || time) && tokenText(imported, "Instant")) store(3, row, 4, 4);
+            else if ((both || time) && tokenText(imported, "Duration")) store(3, row, 4, 5);
+            else tokenError(imported, "symbol is not available in this standard module");
+            store(3, row, 1, -1);
+        }
+        need(";");
+        return;
+    }
+    if (tokenByte(path, 1) != 46 ||
+        !(tokenByte(path, 2) == 47 || (tokenByte(path, 2) == 46 && tokenByte(path, 3) == 47))) {
+        tokenError(path, "expected a relative Paper module path");
+    }
+    const target = openImport(currentFile(), tokenStart(path) + 1, tokenEnd(path) - 1);
+    for (let row = begin; row <= size(3); row++) store(3, row, 1, target);
+    need(";");
+}
+
+function collect(): void {
+    while (tokenKind(cursor()) != 5) {
+        if (accept("import")) {
+            readImport();
+            continue;
+        }
+        const exported = accept("export");
+        const isPure = accept("pure");
+        const foreign = accept("extern");
+        if (!isPure && !foreign && accept("struct")) {
+            const token = name();
+            checkName(currentFile(), token, false);
+            const row = append(6);
+            store(6, row, 0, 1);
+            store(6, row, 1, token);
+            store(6, row, 2, currentFile());
+            store(6, row, 3, cursor());
+            if (exported) store(6, row, 6, 1);
+            balanced("{", "}");
+        } else if (accept("function")) {
+            const token = name();
+            checkName(currentFile(), token, false);
+            const row = append(4);
+            store(4, row, 0, token);
+            store(4, row, 1, currentFile());
+            if (exported) store(4, row, 2, 1);
+            store(4, row, 3, cursor());
+            if (isPure) store(4, row, 10, 1);
+            balanced("(", ")");
+            if (foreign) {
+                if (isPure) tokenError(token, "extern functions cannot be pure");
+                while (!at(";") && tokenKind(cursor()) != 5) next();
+                need(";");
+                store(4, row, 8, -1);
+            } else {
+                while (!at("{") && tokenKind(cursor()) != 5) next();
+                store(4, row, 7, cursor());
+                balanced("{", "}");
+            }
+        } else {
+            tokenError(cursor(), "expected a supported module declaration");
+        }
+    }
+}
+
+export function collectModules(): void {
+    let file = 0;
+    while (file < fileCount()) {
+        lex(file);
+        seek(firstToken(file));
+        setFile(file);
+        collect();
+        file++;
+    }
+    for (let row = 1; row <= size(3); row++) {
+        const imported = word(3, row, 2);
+        const mod = word(3, row, 1);
+        if (mod < 0) continue;
+        if (directFunction(mod, imported, true) == 0 && directType(mod, imported, true) == 0) {
+            tokenError(imported, "symbol is not exported by the imported module");
+        }
+    }
+}
+
+export function arrayType(item: i32, count: i32, token: i32): i32 {
+    for (let row = 1; row <= size(6); row++) {
+        const ty = row + 14;
+        if (aggregateKind(ty) == 2 && element(ty) == item && length(ty) == count) return ty;
+    }
+    const row = append(6);
+    store(6, row, 0, 2);
+    store(6, row, 1, token);
+    store(6, row, 3, item);
+    store(6, row, 4, count);
+    return row + 14;
+}
+
+export function readType(allowVoid: bool): i32 {
+    const token = name();
+    let ty = builtin(token);
+    if (ty < 0) {
+        ty = findType(currentFile(), token);
+        if (ty == 0) tokenError(token, "unknown or unsupported type");
+    }
+    if (ty == 0 && !allowVoid) tokenError(token, "void is only valid as a function result");
+    while (accept("[")) {
+        if (ty == 0 || ty == 14) tokenError(token, "fixed arrays require copyable elements");
+        const count = next();
+        if (tokenKind(count) != 2) tokenError(count, "expected fixed array length");
+        const value = magnitude(count);
+        if (value < 1 || value > 1048576) tokenError(count, "invalid fixed array length");
+        need("]");
+        ty = arrayType(ty, value as i32, count);
+    }
+    return ty;
+}
+
+function readFields(ty: i32): void {
+    const row = ty - 14;
+    seek(word(6, row, 3));
+    setFile(word(6, row, 2));
+    need("{");
+    const first = size(7) + 1;
+    let count = 0;
+    while (!accept("}")) {
+        const token = name();
+        for (let field = first; field < first + count; field++) {
+            if (sameToken(token, fieldName(field))) tokenError(token, "duplicate field");
+        }
+        need(":");
+        const item = readType(false);
+        if (item == 14) tokenError(token, "value structs require copyable fields");
+        const id = append(7);
+        store(7, id, 0, token);
+        store(7, id, 1, item);
+        count++;
+        need(";");
+    }
+    store(6, row, 4, count);
+    store(6, row, 5, first);
+}
+
+function readSignature(id: i32): void {
+    seek(word(4, id, 3));
+    setFile(functionFile(id));
+    need("(");
+    const start = size(5) + 1;
+    let count = 0;
+    while (!at(")")) {
+        const token = name();
+        for (let i = 0; i < count; i++) {
+            if (sameToken(token, parameterName(start + i))) tokenError(token, "duplicate parameter");
+        }
+        need(":");
+        const param = append(5);
+        store(5, param, 0, token);
+        const ty = readType(false);
+        if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
+        store(5, param, 1, ty);
+        count++;
+        if (!accept(",")) break;
+    }
+    need(")");
+    let result = -1;
+    if (accept(":") && !accept("auto")) result = readType(true);
+    if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
+    store(4, id, 4, result);
+    store(4, id, 5, start);
+    store(4, id, 6, count);
+    if (libraryName(id) != 0) {
+        if (result != 0 && result != 1 && !numeric(result)) tokenError(functionName(id), "extern result requires a C ABI scalar");
+        need("from");
+        const path = next();
+        if (tokenKind(path) != 4) tokenError(path, "expected a shared library path");
+        store(4, id, 8, path);
+        if (accept("as")) {
+            const nativeName = next();
+            if (tokenKind(nativeName) != 4) tokenError(nativeName, "expected a native symbol string");
+            store(4, id, 9, nativeName);
+        } else {
+            store(4, id, 9, functionName(id));
+        }
+        need(";");
+    } else {
+        need("{");
+    }
+}
+
+export function resolveSignatures(): void {
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (aggregateKind(ty) == 1) readFields(ty);
+    }
+    for (let id = 1; id <= size(4); id++) readSignature(id);
+}
+
+export function entryFunction(): i32 {
+    for (let id = 1; id <= size(4); id++) {
+        if (functionFile(id) == 0 && tokenText(functionName(id), "main")) {
+            const result = functionResult(id);
+            if (arity(id) != 0 || (result != 0 && result != 4) || libraryName(id) != 0) {
+                tokenError(functionName(id), "main must take no parameters and return void or i32");
+            }
+            return id;
+        }
+    }
+    tokenError(firstToken(0), "entry module must define main()");
+    return 0;
+}

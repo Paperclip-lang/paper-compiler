@@ -1,0 +1,265 @@
+import { output, muteOutput } from "./platform";
+import { size, resize, state, setState } from "./table";
+import { tokenError, tokenText } from "./lexer";
+import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
+import { functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
+         parameterName, parameterType, numeric, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
+import { localMutable, declareLocal, markInitialized, snapshot, restore, intersect } from "./scope";
+import { expression, nodeKind, nodeType, nodeA, nodeToken, writable } from "./expressions";
+import { emitExpr, assign, slotName, cType, declaration } from "./emitter";
+
+function binding(mutable: bool): void {
+    const token = name();
+    let ty = -1;
+    if (accept(":") && !accept("auto")) ty = readType(false);
+    let init = 0;
+    if (accept("=")) {
+        init = expression(ty);
+        ty = nodeType(init);
+    } else if (!mutable || ty < 0) {
+        tokenError(token, "declaration requires an initializer or a typed let");
+    }
+    if (ty == 0) tokenError(token, "cannot store a void result");
+    const row = declareLocal(token, ty, mutable, false, state(6));
+    cType(ty);
+    output(" ");
+    slotName(row);
+    if (init != 0) {
+        output("=");
+        emitExpr(init);
+        markInitialized(row);
+    }
+}
+
+function simple(allowBinding: bool): void {
+    if (allowBinding && (at("let") || at("const"))) {
+        binding(tokenText(next(), "let"));
+        return;
+    }
+    const lhs = expression(-1);
+    const op = cursor();
+    if (at("=") || at("+=") || at("-=") || at("*=") || at("/=") || at("%=") || at("++") || at("--")) {
+        next();
+        writable(lhs);
+        const ty = nodeType(lhs);
+        const plain = tokenText(op, "=");
+        const durationChange = ty == durationType() && (tokenText(op, "+=") || tokenText(op, "-="));
+        if (!plain && !numeric(ty) && !durationChange) tokenError(op, "invalid compound assignment");
+        const rebind = nodeKind(lhs) == 5;
+        if (rebind && !localMutable(nodeA(lhs))) tokenError(op, "cannot rebind a const");
+        let value = 0;
+        if (!tokenText(op, "++") && !tokenText(op, "--")) value = expression(ty);
+        assign(lhs, op, value);
+        if (rebind) markInitialized(nodeA(lhs));
+    } else {
+        emitExpr(lhs);
+    }
+}
+
+function block(top: bool): bool {
+    need("{");
+    const locals = size(8);
+    const oldFloor = state(6);
+    if (top) setState(6, state(7));
+    else setState(6, locals);
+    output("{\n");
+    let falls = true;
+    while (!accept("}")) {
+        const child = statement();
+        falls = falls && child;
+    }
+    output("}\n");
+    resize(8, locals);
+    setState(6, oldFloor);
+    return falls;
+}
+
+function body(): bool {
+    if (at("{")) return block(false);
+    const locals = size(8);
+    const oldFloor = state(6);
+    setState(6, locals);
+    output("{");
+    const falls = statement();
+    output("}\n");
+    resize(8, locals);
+    setState(6, oldFloor);
+    return falls;
+}
+
+function condition(): void {
+    need("(");
+    emitExpr(expression(1));
+    need(")");
+}
+
+function loopBody(): void {
+    const locals = size(8);
+    const saved = snapshot(locals);
+    setState(3, state(3) + 1);
+    body();
+    setState(3, state(3) - 1);
+    restore(saved, locals);
+    resize(10, saved);
+}
+
+function forLoop(): void {
+    const locals = size(8);
+    const oldFloor = state(6);
+    setState(6, locals);
+    need("(");
+    output("for(");
+    if (!at(";")) simple(true);
+    need(";");
+    output(";");
+    if (!at(";")) emitExpr(expression(1));
+    need(";");
+    output(";");
+    const active = size(8);
+    const saved = snapshot(active);
+    if (!at(")")) simple(false);
+    need(")");
+    restore(saved, active);
+    resize(10, saved);
+    output(")");
+    loopBody();
+    resize(8, locals);
+    setState(6, oldFloor);
+}
+
+function ifStatement(): bool {
+    output("if(");
+    condition();
+    output(")");
+    const locals = size(8);
+    const before = snapshot(locals);
+    const yes = body();
+    const afterYes = snapshot(locals);
+    restore(before, locals);
+    let no = true;
+    if (accept("else")) {
+        output("else ");
+        no = body();
+    }
+    if (yes && no) intersect(afterYes, locals);
+    if (yes && !no) restore(afterYes, locals);
+    resize(10, before);
+    return yes || no;
+}
+
+function statement(): bool {
+    if (at("{")) return block(false);
+    if (accept("unsafe")) {
+        setState(4, state(4) + 1);
+        const falls = block(false);
+        setState(4, state(4) - 1);
+        return falls;
+    }
+    if (accept("if")) return ifStatement();
+    if (accept("while")) {
+        output("while(");
+        condition();
+        output(")");
+        loopBody();
+        return true;
+    }
+    if (accept("for")) {
+        forLoop();
+        return true;
+    }
+    if (at("break") || at("continue")) {
+        const token = next();
+        if (state(3) == 0) tokenError(token, "loop control requires an enclosing loop");
+        if (tokenText(token, "break")) output("break;\n");
+        else output("continue;\n");
+        need(";");
+        return false;
+    }
+    if (accept("return")) {
+        const ty = state(8);
+        if (at(";")) {
+            if (ty > 0) tokenError(cursor(), "expected a return value");
+            if (ty < 0) setState(8, 0);
+            output("return;\n");
+        } else {
+            if (ty == 0) tokenError(cursor(), "void function cannot return a value");
+            const result = expression(ty);
+            if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
+            if (ty < 0) setState(8, nodeType(result));
+            output("return ");
+            emitExpr(result);
+            output(";\n");
+        }
+        need(";");
+        return false;
+    }
+    simple(true);
+    need(";");
+    output(";\n");
+    return true;
+}
+
+function compileFunction(fn: i32, inferResult: bool): void {
+    const priorToken = cursor();
+    const priorFile = currentFile();
+    const priorFunction = state(2);
+    const priorLoop = state(3);
+    const priorUnsafe = state(4);
+    const priorId = state(5);
+    const priorFloor = state(6);
+    const priorBase = state(7);
+    const priorResult = state(8);
+    const locals = size(8);
+    const nodes = size(9);
+    const snapshots = size(10);
+    setState(2, fn);
+    setState(3, 0);
+    setState(4, 0);
+    setState(5, 0);
+    setState(6, locals);
+    setState(7, locals);
+    setState(8, functionResult(fn));
+    for (let i = 0; i < arity(fn); i++) {
+        const param = parameter(fn, i);
+        declareLocal(parameterName(param), parameterType(param), false, true, locals);
+    }
+    seek(functionBody(fn));
+    setFile(functionFile(fn));
+    if (!inferResult) declaration(fn);
+    const falls = block(true);
+    let result = state(8);
+    if (result < 0) result = 0;
+    if (inferResult) setFunctionResult(fn, result);
+    if (falls && result != 0) tokenError(functionName(fn), "function may end without returning a value");
+    resize(8, locals);
+    resize(9, nodes);
+    resize(10, snapshots);
+    seek(priorToken);
+    setFile(priorFile);
+    setState(2, priorFunction);
+    setState(3, priorLoop);
+    setState(4, priorUnsafe);
+    setState(5, priorId);
+    setState(6, priorFloor);
+    setState(7, priorBase);
+    setState(8, priorResult);
+}
+
+export function inferFunction(fn: i32, token: i32): void {
+    if (functionResult(fn) >= 0) return;
+    if (inferring(fn)) tokenError(token, "recursive call needs an explicit return type");
+    startInference(fn);
+    compileFunction(fn, true);
+}
+
+export function inferSignatures(): void {
+    muteOutput(true);
+    for (let fn = 1; fn <= size(4); fn++) inferFunction(fn, functionName(fn));
+    muteOutput(false);
+}
+
+export function compileFunctions(): void {
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (libraryName(fn) == 0) compileFunction(fn, false);
+    }
+}

@@ -110,8 +110,12 @@ export function functionBody(id: i32): i32 { return word(4, id, 7); }
 export function libraryName(id: i32): i32 { return word(4, id, 8); }
 export function foreignName(id: i32): i32 { return word(4, id, 9); }
 export function functionPure(id: i32): bool { return word(4, id, 10) != 0; }
+export function dropReceiver(id: i32): i32 { return word(4, id, 12); }
 export function parameterName(id: i32): i32 { return word(5, id, 0); }
 export function parameterType(id: i32): i32 { return word(5, id, 1); }
+export function parameterConsumes(id: i32): bool { return word(5, id, 2) != 0; }
+export function parameterExclusive(id: i32): bool { return word(5, id, 3) != 0; }
+export function markParameterExclusive(id: i32): void { store(5, id, 3, 1); }
 
 export function aggregateKind(ty: i32): i32 {
     if (ty <= 14 || temporal(ty)) return 0;
@@ -121,6 +125,11 @@ export function aggregateName(ty: i32): i32 { return word(6, ty - 14, 1); }
 export function element(ty: i32): i32 { return word(6, ty - 14, 3); }
 export function length(ty: i32): i32 { return word(6, ty - 14, 4); }
 export function firstField(ty: i32): i32 { return word(6, ty - 14, 5); }
+export function classDrop(ty: i32): i32 { return word(6, ty - 14, 11); }
+export function managed(ty: i32): bool {
+    const kind = aggregateKind(ty);
+    return ty == 14 || kind == 3 || kind == 4;
+}
 export function fieldName(id: i32): i32 { return word(7, id, 0); }
 export function fieldType(id: i32): i32 { return word(7, id, 1); }
 
@@ -134,7 +143,7 @@ export function findField(ty: i32, token: i32): i32 {
 
 function directFunction(file: i32, token: i32, exported: bool): i32 {
     for (let i = 1; i <= size(4); i++) {
-        if (functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
+        if (dropReceiver(i) == 0 && functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
     }
     return 0;
 }
@@ -142,7 +151,7 @@ function directFunction(file: i32, token: i32, exported: bool): i32 {
 function directType(file: i32, token: i32, exported: bool): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
-        if (aggregateKind(ty) == 1 && word(6, row, 2) == file &&
+        if ((aggregateKind(ty) == 1 || aggregateKind(ty) == 3) && word(6, row, 2) == file &&
             (!exported || word(6, row, 6) != 0) && sameToken(token, aggregateName(ty))) return ty;
     }
     return 0;
@@ -248,11 +257,13 @@ function collect(): void {
         const exported = accept("export");
         const isPure = accept("pure");
         const foreign = accept("extern");
-        if (!isPure && !foreign && accept("struct")) {
+        if (!isPure && !foreign && (at("struct") || at("class"))) {
+            const kind = next();
             const token = name();
             checkName(currentFile(), token, false);
             const row = append(6);
-            store(6, row, 0, 1);
+            if (tokenText(kind, "class")) store(6, row, 0, 3);
+            else store(6, row, 0, 1);
             store(6, row, 1, token);
             store(6, row, 2, currentFile());
             store(6, row, 3, cursor());
@@ -304,12 +315,14 @@ export function collectModules(): void {
 }
 
 export function arrayType(item: i32, count: i32, token: i32): i32 {
+    let kind = 2;
+    if (count < 0) kind = 4;
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
-        if (aggregateKind(ty) == 2 && element(ty) == item && length(ty) == count) return ty;
+        if (aggregateKind(ty) == kind && element(ty) == item && length(ty) == count) return ty;
     }
     const row = append(6);
-    store(6, row, 0, 2);
+    store(6, row, 0, kind);
     store(6, row, 1, token);
     store(6, row, 3, item);
     store(6, row, 4, count);
@@ -325,7 +338,12 @@ export function readType(allowVoid: bool): i32 {
     }
     if (ty == 0 && !allowVoid) tokenError(token, "void is only valid as a function result");
     while (accept("[")) {
-        if (ty == 0 || ty == 14) tokenError(token, "fixed arrays require copyable elements");
+        if (ty == 0) tokenError(token, "arrays cannot contain void");
+        if (accept("]")) {
+            ty = arrayType(ty, -1, token);
+            continue;
+        }
+        if (managed(ty)) tokenError(token, "fixed arrays require copyable elements");
         const count = next();
         if (tokenKind(count) != 2) tokenError(count, "expected fixed array length");
         const value = magnitude(count);
@@ -334,6 +352,22 @@ export function readType(allowVoid: bool): i32 {
         ty = arrayType(ty, value as i32, count);
     }
     return ty;
+}
+
+function readDrop(ty: i32, token: i32): void {
+    if (classDrop(ty) != 0) tokenError(token, "duplicate drop method");
+    need("(");
+    need(")");
+    need(":");
+    need("void");
+    const id = append(4);
+    store(4, id, 0, token);
+    store(4, id, 1, currentFile());
+    store(4, id, 4, 0);
+    store(4, id, 7, cursor());
+    store(4, id, 12, ty);
+    store(6, ty - 14, 11, id);
+    balanced("{", "}");
 }
 
 function readFields(ty: i32): void {
@@ -345,12 +379,16 @@ function readFields(ty: i32): void {
     let count = 0;
     while (!accept("}")) {
         const token = name();
+        if (aggregateKind(ty) == 3 && tokenText(token, "drop") && at("(")) {
+            readDrop(ty, token);
+            continue;
+        }
         for (let field = first; field < first + count; field++) {
             if (sameToken(token, fieldName(field))) tokenError(token, "duplicate field");
         }
         need(":");
         const item = readType(false);
-        if (item == 14) tokenError(token, "value structs require copyable fields");
+        if (aggregateKind(ty) == 1 && managed(item)) tokenError(token, "value structs require copyable fields");
         const id = append(7);
         store(7, id, 0, token);
         store(7, id, 1, item);
@@ -362,12 +400,21 @@ function readFields(ty: i32): void {
 }
 
 function readSignature(id: i32): void {
+    const receiver = dropReceiver(id);
+    if (receiver != 0) {
+        const param = append(5);
+        store(5, param, 1, receiver);
+        store(4, id, 5, param);
+        store(4, id, 6, 1);
+        return;
+    }
     seek(word(4, id, 3));
     setFile(functionFile(id));
     need("(");
     const start = size(5) + 1;
     let count = 0;
     while (!at(")")) {
+        const consumes = accept("move");
         const token = name();
         for (let i = 0; i < count; i++) {
             if (sameToken(token, parameterName(start + i))) tokenError(token, "duplicate parameter");
@@ -377,7 +424,9 @@ function readSignature(id: i32): void {
         store(5, param, 0, token);
         const ty = readType(false);
         if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
+        if (functionPure(id) && managed(ty)) tokenError(token, "pure functions cannot access managed parameters");
         store(5, param, 1, ty);
+        if (consumes && managed(ty)) store(5, param, 2, 1);
         count++;
         if (!accept(",")) break;
     }
@@ -385,6 +434,7 @@ function readSignature(id: i32): void {
     let result = -1;
     if (accept(":") && !accept("auto")) result = readType(true);
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
+    if (functionPure(id) && managed(result)) tokenError(functionName(id), "pure functions cannot return managed values");
     store(4, id, 4, result);
     store(4, id, 5, start);
     store(4, id, 6, count);
@@ -409,7 +459,7 @@ function readSignature(id: i32): void {
 
 export function resolveSignatures(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (aggregateKind(ty) == 1) readFields(ty);
+        if (aggregateKind(ty) == 1 || aggregateKind(ty) == 3) readFields(ty);
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);
 }

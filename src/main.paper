@@ -1,6 +1,6 @@
 import { openRoot, selectSection, commitOutput } from "./platform";
 import { collectModules, resolveSignatures, entryFunction } from "./symbols";
-import { compileFunctions, inferSignatures } from "./statements";
+import { compileFunctions, inferSignatures, inferAccess } from "./statements";
 import { preamble } from "./emitter";
 
 function main(): i32 {
@@ -8,6 +8,7 @@ function main(): i32 {
     collectModules();
     resolveSignatures();
     inferSignatures();
+    inferAccess();
     const entry = entryFunction();
     selectSection(1);
     compileFunctions();

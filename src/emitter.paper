@@ -1,11 +1,11 @@
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
-import { size } from "./table";
+import { size, resize, state, append } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
-import { aggregateKind, aggregateName, element, length, firstField, fieldType,
+import { aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes, parameterExclusive,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal } from "./symbols";
-import { localId, initialized } from "./scope";
-import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField } from "./expressions";
+import { localId, initialized, owner, aliasRoot, canWrite, protect, unprotect, markMoved, snapshot, intersect, borrowParameter, exclusiveLoan, setExclusiveLoan, recordWrite } from "./scope";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf } from "./expressions";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -30,6 +30,89 @@ export function variable(prefix: string, id: i32): void {
 }
 
 export function slotName(row: i32): void { variable("p_l", localId(row)); }
+
+export function cleanupAttribute(ty: i32): void {
+    output(" __attribute__((cleanup(");
+    variable("P_cleanup", ty);
+    output(")))");
+}
+
+function loanRoot(node: i32): i32 {
+    const row = rootOf(node);
+    if (row == 0) return 0;
+    const root = aliasRoot(row);
+    if (root != 0) return root;
+    return row;
+}
+
+function temporary(node: i32): void {
+    if (!ownsExpr(node)) return;
+    const ty = nodeType(node);
+    cType(ty);
+    output(" ");
+    variable("p_borrow", node);
+    cleanupAttribute(ty);
+    output("={0};");
+}
+
+function borrowsArgument(node: i32, index: i32, arg: i32): bool {
+    if (!managed(nodeType(arg))) return false;
+    const fn = nodeA(node);
+    if (nodeKind(node) == 9 && fn > 0) return !parameterConsumes(parameter(fn, index));
+    return true;
+}
+
+function collectTemporaries(node: i32): void {
+    const kind = nodeKind(node);
+    if (kind == 6 || kind == 8) collectTemporaries(nodeA(node));
+    if (kind == 7) {
+        collectTemporaries(nodeA(node));
+        collectTemporaries(nodeB(node));
+    }
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18) {
+        let index = 0;
+        for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
+            if (borrowsArgument(node, index, arg)) temporary(arg);
+            collectTemporaries(arg);
+            index++;
+        }
+    }
+    if (kind == 10 || kind == 11 || kind == 12 || kind == 19 || kind == 22) {
+        const base = nodeA(node);
+        temporary(base);
+        collectTemporaries(base);
+        if (kind == 11 || kind == 22) collectTemporaries(nodeB(node));
+    }
+    if (kind == 13 || kind == 20) {
+        for (let item = nodeA(node); item != 0; item = nodeNext(item)) collectTemporaries(item);
+    }
+}
+
+function emitBorrow(node: i32): void {
+    if (ownsExpr(node)) {
+        output("(");
+        variable("p_borrow", node);
+        output("=");
+        emitExpr(node);
+        output(")");
+    } else {
+        emitExpr(node);
+    }
+}
+
+export function fullExpr(node: i32, discard: bool): void {
+    output("({");
+    collectTemporaries(node);
+    if (discard) {
+        temporary(node);
+        emitBorrow(node);
+        output(";(void)0;");
+    } else {
+        emitExpr(node);
+        output(";");
+    }
+    output("})");
+}
 
 function cSite(token: i32): void {
     output("(P_site){p_file");
@@ -196,13 +279,48 @@ function cCall(node: i32): void {
     const fn = nodeA(node);
     const args = nodeB(node);
     output("({");
+    let index = 0;
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        const borrows = borrowsArgument(node, index, arg);
+        const root = loanRoot(arg);
+        let exclusive = false;
+        if (borrows && fn > 0 && nodeKind(node) == 9) {
+            const param = parameter(fn, index);
+            exclusive = parameterExclusive(param);
+            if (state(10) != 0) {
+                const caller = borrowParameter(root);
+                if (caller != 0) {
+                    const edge = append(11);
+                    store(11, edge, 0, caller);
+                    store(11, edge, 1, param);
+                }
+            } else {
+                if (exclusiveLoan(root)) tokenError(nodeToken(arg), "conflicting access to an exclusively borrowed argument");
+                if (exclusive) canWrite(rootOf(arg), nodeToken(arg));
+            }
+        }
         cType(nodeType(arg));
         output(" ");
         variable("p_arg", arg);
         output("=");
-        emitExpr(arg);
+        if (borrows) {
+            emitBorrow(arg);
+            protect(root);
+            if (state(10) == 0 && exclusive) setExclusiveLoan(root, 1);
+        } else emitExpr(arg);
         output(";");
+        index++;
+    }
+    index = 0;
+    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        if (borrowsArgument(node, index, arg)) {
+            const root = loanRoot(arg);
+            unprotect(root);
+            if (state(10) == 0 && nodeKind(node) == 9 && fn > 0 && parameterExclusive(parameter(fn, index))) {
+                setExclusiveLoan(root, -1);
+            }
+        }
+        index++;
     }
     if (nodeKind(node) == 16) {
         let stream = "stdout";
@@ -270,7 +388,11 @@ function binary(node: i32): void {
         output("(");
         emitExpr(lhs);
         outputToken(op);
+        const locals = size(8);
+        const saved = snapshot(locals);
         emitExpr(rhs);
+        intersect(saved, locals);
+        resize(10, saved);
         output(")");
         return;
     }
@@ -325,7 +447,8 @@ function addressable(node: i32): bool {
 function emitArrayIndex(node: i32, place: bool): void {
     const base = nodeA(node);
     const ty = nodeType(base);
-    const useAddress = place || (ty != 14 && addressable(base));
+    const dynamic = aggregateKind(ty) == 4;
+    const useAddress = !dynamic && (place || (ty != 14 && addressable(base)));
     if (place) output("(*");
     output("({");
     cType(ty);
@@ -337,23 +460,27 @@ function emitArrayIndex(node: i32, place: bool): void {
         output("&");
         emitPlace(base, false);
     } else {
-        emitExpr(base);
+        emitBorrow(base);
     }
     output(";__int128 ");
     variable("p_index", node);
     output("=");
+    const root = loanRoot(base);
+    protect(root);
     emitExpr(nodeB(node));
+    unprotect(root);
     output(";");
     if (place) output("&");
     variable("p_base", node);
-    if (useAddress) output("->items[P_index(");
+    if (useAddress || dynamic) output("->items[P_index(");
     else if (ty == 14) output(".data[P_index(");
     else output(".items[P_index(");
     variable("p_index", node);
     output(",");
-    if (ty == 14) {
+    if (dynamic || ty == 14) {
         variable("p_base", node);
-        output(".length");
+        if (dynamic) output("->length");
+        else output(".length");
     } else {
         outputNumber(length(ty));
     }
@@ -367,12 +494,18 @@ export function emitPlace(node: i32, rebind: bool): void {
     const kind = nodeKind(node);
     if (kind == 5) {
         const row = nodeA(node);
-        if (!rebind && !initialized(row)) tokenError(nodeToken(node), "local may be uninitialized");
+        if (!rebind && !initialized(row)) tokenError(nodeToken(node), "local may be uninitialized or already moved");
         slotName(row);
     } else if (kind == 10) {
         output("(");
-        emitPlace(nodeA(node), false);
-        output(").");
+        const base = nodeA(node);
+        if (aggregateKind(nodeType(base)) == 3) {
+            emitBorrow(base);
+            output(")->");
+        } else {
+            emitPlace(base, false);
+            output(").");
+        }
         variable("f", nodeB(node));
     } else {
         emitArrayIndex(node, true);
@@ -426,28 +559,99 @@ export function emitExpr(node: i32): void {
     else if (kind == 17) { output("P_math_"); outputToken(token); }
     else if (kind == 10) {
         output("(");
-        emitExpr(nodeA(node));
-        output(").");
+        const base = nodeA(node);
+        emitBorrow(base);
+        if (aggregateKind(nodeType(base)) == 3) output(")->");
+        else output(").");
         variable("f", nodeB(node));
     } else if (kind == 11) emitArrayIndex(node, false);
     else if (kind == 12) {
         output("(");
-        emitExpr(nodeA(node));
+        emitBorrow(nodeA(node));
         if (nodeType(nodeA(node)) == 14) output(").length");
+        else if (aggregateKind(nodeType(nodeA(node))) == 4) output(")->length");
         else {
             output(",UINT64_C(");
             outputNumber(length(nodeType(nodeA(node))));
             output("))");
         }
-    } else if (kind == 13) {
+    } else if (kind == 19) {
+        variable("P_copy", ty);
+        output("(");
+        emitBorrow(nodeA(node));
+        output(",");
+        cSite(token);
+        output(")");
+    } else if (kind == 21) {
+        const row = rootOf(nodeA(node));
+        if (!owner(row)) tokenError(token, "move requires an owning local");
+        if (!initialized(row)) tokenError(token, "local may be uninitialized or already moved");
+        if (state(3) > 0 && row <= state(9)) tokenError(token, "cannot move a loop-external owner in a repeating region");
+        canWrite(row, token);
+        variable("P_take", ty);
+        output("(&");
+        slotName(row);
+        output(")");
+        markMoved(row);
+    } else if (kind == 22) {
+        const base = nodeA(node);
+        canWrite(rootOf(base), token);
+        recordWrite(rootOf(base));
+        output("({");
+        cType(nodeType(base));
+        output(" ");
+        variable("p_array", node);
+        output("=");
+        emitBorrow(base);
+        output(";");
+        const item = nodeB(node);
+        cType(nodeType(item));
+        output(" ");
+        variable("p_item", node);
+        output("=");
+        const root = loanRoot(base);
+        protect(root);
+        emitExpr(item);
+        unprotect(root);
+        output(";");
+        variable("P_push", nodeType(base));
+        output("(");
+        variable("p_array", node);
+        output(",");
+        variable("p_item", node);
+        output(",");
+        cSite(token);
+        output(");})");
+    } else if (kind == 13 || kind == 20) {
         output("({");
         cType(ty);
         output(" ");
         variable("p_agg", node);
-        output("={0};");
-        for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+        const aggregate = aggregateKind(ty);
+        if (managed(ty)) {
+            output("=P_allocate(sizeof(*");
             variable("p_agg", node);
-            if (aggregateKind(ty) == 1) {
+            output("),");
+            cSite(token);
+            output(");");
+        } else output("={0};");
+        for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+            if (aggregate == 4) {
+                variable("P_push", ty);
+                output("(");
+                variable("p_agg", node);
+                output(",");
+                emitExpr(item);
+                output(",");
+                cSite(nodeToken(item));
+                output(");");
+                continue;
+            }
+            variable("p_agg", node);
+            if (aggregate == 3) {
+                output("->");
+                variable("f", nodeField(item));
+            } else if (aggregate == 1) {
                 output(".");
                 variable("f", nodeField(item));
             } else {
@@ -475,6 +679,8 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
     const simple = tokenText(op, "=");
     const checked = integer(ty) || temporal(ty);
     output("({");
+    collectTemporaries(lhs);
+    if (rhs != 0) collectTemporaries(rhs);
     cType(ty);
     output(" *");
     variable("p_dest", lhs);
@@ -494,8 +700,17 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
         output(" ");
         variable("p_new", lhs);
         output("=");
+        const root = loanRoot(lhs);
+        if (nodeKind(lhs) != 5) protect(root);
         emitExpr(rhs);
+        if (nodeKind(lhs) != 5) unprotect(root);
         output(";");
+    }
+    if (managed(ty)) {
+        variable("P_drop", ty);
+        output("(*");
+        variable("p_dest", lhs);
+        output(");");
     }
     output("*");
     variable("p_dest", lhs);
@@ -529,14 +744,15 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
 
 function sizeOf(ty: i32): i64 {
     if (ty == 1) return 1;
-    if (ty == 14) return 16;
+    if (ty == 14) return 24;
+    if (managed(ty)) return 8;
     if (temporal(ty)) return 8;
     if (ty < 15) return (bitWidth(ty) / 8) as i64;
     return word(6, ty - 14, 8) as i64;
 }
 
 function alignmentOf(ty: i32): i64 {
-    if (ty < 15 || temporal(ty)) return sizeOf(ty);
+    if (ty < 15 || temporal(ty) || managed(ty)) return sizeOf(ty);
     return word(6, ty - 14, 9) as i64;
 }
 
@@ -554,7 +770,8 @@ function emitAggregate(ty: i32, origin: i32): void {
     const token = aggregateName(ty);
     let bytes: i64 = 0;
     let alignment: i64 = 1;
-    if (aggregateKind(ty) == 1) {
+    const kind = aggregateKind(ty);
+    if (kind == 1 || kind == 3) {
         for (let n = 0; n < length(ty); n++) {
             const field = firstField(ty) + n;
             const item = fieldType(field);
@@ -575,23 +792,145 @@ function emitAggregate(ty: i32, origin: i32): void {
         const item = element(ty);
         emitAggregate(item, token);
         alignment = alignmentOf(item);
-        bytes = sizeOf(item) * (length(ty) as i64);
         output("typedef struct {");
-        cType(element(ty));
-        output(" items[");
-        outputNumber(length(ty));
-        output("];");
+        if (kind == 4) {
+            output("uint64_t length,capacity;");
+            cType(item);
+            output(" *items;");
+        } else {
+            bytes = sizeOf(item) * (length(ty) as i64);
+            cType(item);
+            output(" items[");
+            outputNumber(length(ty));
+            output("];");
+        }
     }
     bytes = alignSize(bytes, alignment);
     if (bytes > 1048576) tokenError(token, "aggregate exceeds the 1 MiB value limit");
     store(6, row, 8, bytes as i32);
     store(6, row, 9, alignment as i32);
     output("} ");
+    if (managed(ty)) output("*");
     cType(ty);
     output(";\n_Static_assert(sizeof(");
     cType(ty);
     output(")<=1048576,\"Paper aggregate exceeds 1 MiB\");\n");
     store(6, row, 7, 2);
+}
+
+function ownershipSignature(ty: i32, operation: i32): void {
+    output("static inline ");
+    if (operation == 0 || operation == 3 || operation == 4) output("void");
+    else cType(ty);
+    output(" ");
+    if (operation == 0) variable("P_drop", ty);
+    if (operation == 1) variable("P_copy", ty);
+    if (operation == 2) variable("P_take", ty);
+    if (operation == 3) variable("P_cleanup", ty);
+    if (operation == 4) variable("P_push", ty);
+    output("(");
+    cType(ty);
+    if (operation == 2 || operation == 3) output(" *slot");
+    else output(" value");
+    if (operation == 1) output(",P_site at");
+    if (operation == 4) {
+        output(",");
+        cType(element(ty));
+        output(" item,P_site at");
+    }
+    output(")");
+}
+
+function ownershipDeclarations(ty: i32): void {
+    const count = 4;
+    for (let op = 0; op < count; op++) {
+        ownershipSignature(ty, op);
+        output(";\n");
+    }
+    if (aggregateKind(ty) == 4) {
+        ownershipSignature(ty, 4);
+        output(";\n");
+    }
+}
+
+function ownershipBodies(ty: i32): void {
+    const dynamic = aggregateKind(ty) == 4;
+    ownershipSignature(ty, 0);
+    output("{if(!value)return;");
+    if (dynamic) {
+        const inner = element(ty);
+        if (managed(inner)) {
+            output("for(uint64_t i=value->length;i;i--)");
+            variable("P_drop", inner);
+            output("(value->items[i-1]);");
+        }
+        output("free(value->items);");
+    } else {
+        const drop = classDrop(ty);
+        if (drop != 0) {
+            variable("p_fn", drop);
+            output("(value);");
+        }
+        let count = length(ty);
+        while (count > 0) {
+            count--;
+            const field = firstField(ty) + count;
+            const inner = fieldType(field);
+            if (managed(inner)) {
+                variable("P_drop", inner);
+                output("(value->");
+                variable("f", field);
+                output(");");
+            }
+        }
+    }
+    output("free(value); }\n");
+
+    ownershipSignature(ty, 1);
+    output("{if(!value)return NULL;");
+    cType(ty);
+    output(" result=P_allocate(sizeof(*result),at);");
+    if (dynamic) {
+        output("for(uint64_t i=0;i<value->length;i++){");
+        variable("P_push", ty);
+        output("(result,");
+        if (managed(element(ty))) {
+            variable("P_copy", element(ty));
+            output("(value->items[i],at)");
+        } else output("value->items[i]");
+        output(",at);}");
+    } else {
+        for (let index = 0; index < length(ty); index++) {
+            const field = firstField(ty) + index;
+            output("result->");
+            variable("f", field);
+            output("=");
+            const copyField = managed(fieldType(field));
+            if (copyField) {
+                variable("P_copy", fieldType(field));
+                output("(");
+            }
+            output("value->");
+            variable("f", field);
+            if (copyField) output(",at)");
+            output(";");
+        }
+    }
+    output("return result;}\n");
+
+    ownershipSignature(ty, 2);
+    output("{");
+    cType(ty);
+    output(" value=*slot;*slot=NULL;return value;}\n");
+    ownershipSignature(ty, 3);
+    output("{");
+    variable("P_drop", ty);
+    output("(*slot);}\n");
+    if (dynamic) {
+        ownershipSignature(ty, 4);
+        output("{if(value->length==value->capacity)value->items=P_grow(value->items,&value->capacity,sizeof(*value->items),at);");
+        output("value->items[value->length++]=item;}\n");
+    }
 }
 
 export function declaration(fn: i32): void {
@@ -603,9 +942,11 @@ export function declaration(fn: i32): void {
     if (arity(fn) == 0) output("void");
     for (let i = 0; i < arity(fn); i++) {
         if (i != 0) output(",");
-        cType(parameterType(parameter(fn, i)));
+        const param = parameter(fn, i);
+        cType(parameterType(param));
         output(" ");
-        variable("p_l", i + 1);
+        if (parameterConsumes(param)) variable("p_in", i + 1);
+        else variable("p_l", i + 1);
     }
     output(")");
 }
@@ -650,6 +991,12 @@ export function preamble(entry: i32): void {
     for (let fn = 1; fn <= size(4); fn++) {
         declaration(fn);
         output(";\n");
+    }
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (managed(ty)) ownershipDeclarations(ty);
+    }
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (managed(ty)) ownershipBodies(ty);
     }
     for (let fn = 1; fn <= size(4); fn++) {
         if (libraryName(fn) != 0) foreign(fn);

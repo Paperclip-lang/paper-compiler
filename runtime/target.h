@@ -12,15 +12,51 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 typedef struct { const char *path; int line, column; } P_site;
-typedef struct { const unsigned char *data; uint64_t length; } P_string;
-#define P_TEXT(text) ((P_string){(const unsigned char *)(text), sizeof(text) - 1})
+typedef struct { const unsigned char *data; uint64_t length; bool owned; } P_string;
+#define P_TEXT(text) ((P_string){(const unsigned char *)(text), sizeof(text) - 1, false})
 
 static inline _Noreturn void P_panic(P_site at, const char *message) {
     fprintf(stderr, "%s:%d:%d: runtime error: %s\n", at.path, at.line, at.column, message);
     exit(1);
+}
+
+static inline void *P_allocate(size_t size, P_site at) {
+    void *result = calloc(1, size ? size : 1);
+    if (!result) P_panic(at, "allocation failed");
+    return result;
+}
+
+static inline void *P_grow(void *items, uint64_t *capacity, size_t stride, P_site at) {
+    if (*capacity > UINT64_MAX / 2) P_panic(at, "array capacity overflow");
+    uint64_t count = *capacity ? *capacity * 2 : 4;
+    if (!stride) stride = 1;
+    if (count > SIZE_MAX / stride) P_panic(at, "array exceeds address space");
+    void *larger = realloc(items, (size_t)count * stride);
+    if (!larger) P_panic(at, "allocation failed");
+    *capacity = count;
+    return larger;
+}
+
+static inline void P_drop14(P_string text) {
+    if (text.owned) free((void *)text.data);
+}
+
+static inline void P_cleanup14(P_string *slot) { P_drop14(*slot); }
+
+static inline P_string P_copy14(P_string text, P_site at) {
+    unsigned char *bytes = P_allocate((size_t)text.length, at);
+    if (text.length) memcpy(bytes, text.data, (size_t)text.length);
+    return (P_string){bytes, text.length, true};
+}
+
+static inline P_string P_take14(P_string *slot) {
+    P_string value = *slot;
+    *slot = (P_string){0};
+    return value;
 }
 
 #define P_INT_OPS(T, tag, is_signed, min) \

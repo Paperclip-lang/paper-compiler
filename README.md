@@ -22,9 +22,12 @@ Set `PAPER_CLANG` to use a versioned Clang. The bootstrap builds a first compile
 - Relative modules with named exports and import aliases. Functions and calls, recursion with explicit recursive signatures, and return type inference for nonrecursive functions.
 - Scalar types, value structs, fixed arrays and immutable UTF-8 strings. Local inference, definite initialization checks, and lexical scopes.
 - `if`, `while`, C-style `for`, `break`, `continue` and `return`. Left-to-right expression evaluation, short-circuit Booleans, source-located integer traps, checked casts and checked indexing.
+- Managed classes, dynamic arrays, immutable strings, `move`, and deep `copy`. Consuming parameters and owned returns transfer ownership. Classes can define `drop(): void`; drop order follows reverse declaration order, with the method running before owned fields are released. Read and write access summaries for borrowed parameters are inferred transitively.
 - Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Standard `Math`, `console` and `std:time`. Pure functions have conservative checks that require explicitly pure callees.
 
-The reference compiler still covers a broader language. The next parity milestones are managed classes and dynamic arrays with ownership and drop semantics, memory domains, async channels, OS threads, synchronization, `std:json`, and native Windows bootstrap. Reference HIR and MIR JSON dumps also remain to be implemented.
+The bootstrap compiler currently uses lexical borrows. It conservatively rejects moves of loop-external owners from repeating regions, and rejects owner mutation while a lexical alias is in scope. The reference compiler instead computes last-use borrows and tracks ownership across the full control-flow graph.
+
+The remaining parity work covers that flow-sensitive ownership analysis, memory domains, async channels, OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
 
 ## Source layout
 

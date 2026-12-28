@@ -1,12 +1,12 @@
-import { output, muteOutput } from "./platform";
+import { word, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
-import { functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
-         parameterName, parameterType, numeric, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
-import { localMutable, declareLocal, markInitialized, snapshot, restore, intersect } from "./scope";
-import { expression, nodeKind, nodeType, nodeA, nodeToken, writable } from "./expressions";
-import { emitExpr, assign, slotName, cType, declaration } from "./emitter";
+import { functionBody, functionFile, functionName, functionResult, functionPure, libraryName, arity, parameter,
+         parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
+import { localMutable, declareLocal, markInitialized, snapshot, restore, intersect, markOwner, markAlias, aliasRoot, canWrite, setBorrowParameter, recordWrite } from "./scope";
+import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned } from "./expressions";
+import { fullExpr, assign, slotName, cType, declaration, cleanupAttribute, variable } from "./emitter";
 
 function binding(mutable: bool): void {
     const token = name();
@@ -24,11 +24,25 @@ function binding(mutable: bool): void {
     cType(ty);
     output(" ");
     slotName(row);
+    let own = false;
+    if (managed(ty)) {
+        own = init == 0 || ownsExpr(init);
+        if (own) {
+            markOwner(row);
+            cleanupAttribute(ty);
+        } else {
+            if (mutable) tokenError(token, "borrowed bindings require const");
+            let root = rootOf(init);
+            if (root == 0) tokenError(token, "cannot bind a borrow of a temporary");
+            if (aliasRoot(root) != 0) root = aliasRoot(root);
+            markAlias(row, root);
+        }
+    }
     if (init != 0) {
         output("=");
-        emitExpr(init);
+        fullExpr(init, false);
         markInitialized(row);
-    }
+    } else if (own) output("={0}");
 }
 
 function simple(allowBinding: bool): void {
@@ -41,6 +55,8 @@ function simple(allowBinding: bool): void {
     if (at("=") || at("+=") || at("-=") || at("*=") || at("/=") || at("%=") || at("++") || at("--")) {
         next();
         writable(lhs);
+        canWrite(rootOf(lhs), op);
+        recordWrite(rootOf(lhs));
         const ty = nodeType(lhs);
         const plain = tokenText(op, "=");
         const durationChange = ty == durationType() && (tokenText(op, "+=") || tokenText(op, "-="));
@@ -49,10 +65,29 @@ function simple(allowBinding: bool): void {
         if (rebind && !localMutable(nodeA(lhs))) tokenError(op, "cannot rebind a const");
         let value = 0;
         if (!tokenText(op, "++") && !tokenText(op, "--")) value = expression(ty);
+        if (managed(ty)) requireOwned(value);
         assign(lhs, op, value);
         if (rebind) markInitialized(nodeA(lhs));
     } else {
-        emitExpr(lhs);
+        fullExpr(lhs, true);
+    }
+}
+
+function consumeParameters(): void {
+    const fn = state(2);
+    for (let i = 0; i < arity(fn); i++) {
+        const param = parameter(fn, i);
+        if (!parameterConsumes(param)) continue;
+        const ty = parameterType(param);
+        const row = state(7) + i + 1;
+        markOwner(row);
+        cType(ty);
+        output(" ");
+        slotName(row);
+        cleanupAttribute(ty);
+        output("=");
+        variable("p_in", i + 1);
+        output(";\n");
     }
 }
 
@@ -63,6 +98,7 @@ function block(top: bool): bool {
     if (top) setState(6, state(7));
     else setState(6, locals);
     output("{\n");
+    if (top) consumeParameters();
     let falls = true;
     while (!accept("}")) {
         const child = statement();
@@ -89,16 +125,28 @@ function body(): bool {
 
 function condition(): void {
     need("(");
-    emitExpr(expression(1));
+    fullExpr(expression(1), false);
     need(")");
+}
+
+function repeatingCondition(): void {
+    const previous = state(9);
+    setState(9, size(8));
+    setState(3, state(3) + 1);
+    fullExpr(expression(1), false);
+    setState(3, state(3) - 1);
+    setState(9, previous);
 }
 
 function loopBody(): void {
     const locals = size(8);
     const saved = snapshot(locals);
+    const previous = state(9);
+    setState(9, locals);
     setState(3, state(3) + 1);
     body();
     setState(3, state(3) - 1);
+    setState(9, previous);
     restore(saved, locals);
     resize(10, saved);
 }
@@ -112,12 +160,17 @@ function forLoop(): void {
     if (!at(";")) simple(true);
     need(";");
     output(";");
-    if (!at(";")) emitExpr(expression(1));
+    if (!at(";")) repeatingCondition();
     need(";");
     output(";");
     const active = size(8);
     const saved = snapshot(active);
+    const previous = state(9);
+    setState(9, active);
+    setState(3, state(3) + 1);
     if (!at(")")) simple(false);
+    setState(3, state(3) - 1);
+    setState(9, previous);
     need(")");
     restore(saved, active);
     resize(10, saved);
@@ -158,7 +211,9 @@ function statement(): bool {
     if (accept("if")) return ifStatement();
     if (accept("while")) {
         output("while(");
-        condition();
+        need("(");
+        repeatingCondition();
+        need(")");
         output(")");
         loopBody();
         return true;
@@ -186,8 +241,9 @@ function statement(): bool {
             const result = expression(ty);
             if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
             if (ty < 0) setState(8, nodeType(result));
+            if (managed(nodeType(result))) requireOwned(result);
             output("return ");
-            emitExpr(result);
+            fullExpr(result, false);
             output(";\n");
         }
         need(";");
@@ -209,6 +265,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     const priorFloor = state(6);
     const priorBase = state(7);
     const priorResult = state(8);
+    const priorLoopFloor = state(9);
     const locals = size(8);
     const nodes = size(9);
     const snapshots = size(10);
@@ -219,9 +276,11 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(6, locals);
     setState(7, locals);
     setState(8, functionResult(fn));
+    setState(9, locals);
     for (let i = 0; i < arity(fn); i++) {
         const param = parameter(fn, i);
-        declareLocal(parameterName(param), parameterType(param), false, true, locals);
+        const row = declareLocal(parameterName(param), parameterType(param), false, true, locals);
+        if (managed(parameterType(param)) && !parameterConsumes(param)) setBorrowParameter(row, param);
     }
     seek(functionBody(fn));
     setFile(functionFile(fn));
@@ -229,6 +288,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     const falls = block(true);
     let result = state(8);
     if (result < 0) result = 0;
+    if (functionPure(fn) && managed(result)) tokenError(functionName(fn), "pure functions cannot return managed values");
     if (inferResult) setFunctionResult(fn, result);
     if (falls && result != 0) tokenError(functionName(fn), "function may end without returning a value");
     resize(8, locals);
@@ -243,6 +303,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(6, priorFloor);
     setState(7, priorBase);
     setState(8, priorResult);
+    setState(9, priorLoopFloor);
 }
 
 export function inferFunction(fn: i32, token: i32): void {
@@ -255,6 +316,26 @@ export function inferFunction(fn: i32, token: i32): void {
 export function inferSignatures(): void {
     muteOutput(true);
     for (let fn = 1; fn <= size(4); fn++) inferFunction(fn, functionName(fn));
+    muteOutput(false);
+}
+
+export function inferAccess(): void {
+    muteOutput(true);
+    setState(10, 1);
+    compileFunctions();
+    setState(10, 0);
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let i = 1; i <= size(11); i++) {
+            const caller = word(11, i, 0);
+            const callee = word(11, i, 1);
+            if (!parameterExclusive(caller) && parameterExclusive(callee)) {
+                markParameterExclusive(caller);
+                changed = true;
+            }
+        }
+    }
     muteOutput(false);
 }
 

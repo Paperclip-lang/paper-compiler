@@ -4,7 +4,7 @@ import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError } from "./lexer";
 import { cursor, currentFile, at, next, accept, need, name } from "./cursor";
 import { aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
-         arity, findFunction, functionResult, functionPure, libraryName, integer, signedInt, numeric,
+         arity, findFunction, functionResult, functionPure, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal } from "./symbols";
 import { findLocal, localType } from "./scope";
 
@@ -28,6 +28,23 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
     store(9, node, 6, 0);
     store(9, node, 7, 0);
     return node;
+}
+
+export function ownsExpr(node: i32): bool {
+    if (!managed(nodeType(node))) return false;
+    const kind = nodeKind(node);
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21;
+}
+
+export function rootOf(node: i32): i32 {
+    const kind = nodeKind(node);
+    if (kind == 5) return nodeA(node);
+    if (kind == 10 || kind == 11) return rootOf(nodeA(node));
+    return 0;
+}
+
+export function requireOwned(node: i32): void {
+    if (!ownsExpr(node)) tokenError(nodeToken(node), "ownership transfer requires a fresh value, move or copy");
 }
 
 export function requireType(node: i32, ty: i32): void {
@@ -79,7 +96,9 @@ function argumentsFor(fn: i32): i32 {
     let count = 0;
     while (!at(")")) {
         if (count >= arity(fn)) tokenError(cursor(), "too many function arguments");
-        const item = expression(parameterType(parameter(fn, count)));
+        const param = parameter(fn, count);
+        const item = expression(parameterType(param));
+        if (parameterConsumes(param)) requireOwned(item);
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
         tail = item;
@@ -92,7 +111,7 @@ function argumentsFor(fn: i32): i32 {
 }
 
 function zeroable(ty: i32): bool {
-    if (ty <= 0 || ty == 14 || ty == instantType()) return false;
+    if (ty <= 0 || managed(ty) || ty == instantType()) return false;
     const kind = aggregateKind(ty);
     if (kind == 0) return true;
     const row = ty - 14;
@@ -149,9 +168,11 @@ function call(token: i32, hint: i32): i32 {
 function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     const wanted = aggregateKind(ty);
     const inferItems = isArray && ty < 0;
-    if ((isArray && wanted != 2 && !inferItems) || (!isArray && wanted != 1)) {
+    const dynamic = wanted == 4;
+    if ((isArray && wanted != 2 && !dynamic && !inferItems) || (!isArray && wanted != 1)) {
         tokenError(token, "aggregate literal requires a matching concrete type");
     }
+    if (dynamic && functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
     let itemType = -1;
     if (!inferItems && isArray) itemType = element(ty);
     let end = "}";
@@ -160,7 +181,7 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     let tail = 0;
     let count = 0;
     while (!at(end)) {
-        if (!inferItems && count == length(ty)) tokenError(cursor(), "too many aggregate elements");
+        if (!inferItems && !dynamic && count == length(ty)) tokenError(cursor(), "too many aggregate elements");
         let index = count;
         if (!isArray) {
             const fieldToken = name();
@@ -176,8 +197,9 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
         const item = expression(itemType);
         if (inferItems && count == 0) {
             itemType = nodeType(item);
-            if (itemType == 0 || itemType == 14) tokenError(token, "fixed arrays require copyable elements");
+            if (itemType == 0 || managed(itemType)) tokenError(token, "fixed arrays require copyable elements");
         }
+        if (dynamic && managed(itemType)) requireOwned(item);
         store(9, item, 7, index);
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
@@ -190,7 +212,7 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
         if (count == 0) tokenError(token, "cannot infer an empty fixed array");
         return make(13, arrayType(itemType, count, token), token, head, 0);
     }
-    if (count != length(ty)) tokenError(token, "aggregate initializer is missing elements");
+    if (!dynamic && count != length(ty)) tokenError(token, "aggregate initializer is missing elements");
     return make(13, ty, token, head, 0);
 }
 
@@ -293,11 +315,40 @@ function standardMember(space: i32): i32 {
     return make(16, 0, method, 0, head);
 }
 
+function construct(token: i32): i32 {
+    if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
+    const ty = readType(false);
+    if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
+    need("(");
+    let head = 0;
+    let tail = 0;
+    let count = 0;
+    while (!at(")")) {
+        if (count >= length(ty)) tokenError(cursor(), "too many class initializer arguments");
+        const field = firstField(ty) + count;
+        const item = expression(fieldType(field));
+        if (managed(nodeType(item))) requireOwned(item);
+        store(9, item, 7, field);
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        count++;
+        if (!accept(",")) break;
+    }
+    need(")");
+    if (count != length(ty)) tokenError(token, "class initializer is missing arguments");
+    return make(20, ty, token, head, 0);
+}
+
 function primary(hint: i32): i32 {
     const token = next();
     const kind = tokenKind(token);
     if (kind == 2 || kind == 3) return atom(token, hint);
-    if (kind == 4) return make(4, 14, token, 0, 0);
+    if (kind == 4) {
+        if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
+        return make(4, 14, token, 0, 0);
+    }
+    if (tokenText(token, "new")) return construct(token);
     if (tokenText(token, "true")) return make(3, 1, token, 1, 0);
     if (tokenText(token, "false")) return make(3, 1, token, 0, 0);
     if (tokenText(token, "(")) {
@@ -320,6 +371,17 @@ function primary(hint: i32): i32 {
 }
 
 function prefix(hint: i32): i32 {
+    if (at("move") || at("copy")) {
+        const operator = next();
+        const value = prefix(hint);
+        const ty = nodeType(value);
+        if (ty == 0) tokenError(operator, "cannot transfer void");
+        if (!managed(ty)) return value;
+        if (functionPure(state(2))) tokenError(operator, "ownership transfer is not allowed in a pure function");
+        if (tokenText(operator, "copy")) return make(19, ty, operator, value, 0);
+        if (nodeKind(value) != 5) tokenError(operator, "move requires an owning local");
+        return make(21, ty, operator, value, 0);
+    }
     if (at("!") || at("+") || at("-")) {
         const op = next();
         const kind = tokenKind(cursor());
@@ -344,10 +406,16 @@ function prefix(hint: i32): i32 {
         const ty = nodeType(value);
         if (tokenText(token, ".")) {
             const member = name();
-            if (tokenText(member, "length") && (aggregateKind(ty) == 2 || ty == 14)) {
+            if (tokenText(member, "push") && aggregateKind(ty) == 4) {
+                need("(");
+                const item = expression(element(ty));
+                need(")");
+                if (managed(nodeType(item))) requireOwned(item);
+                value = make(22, 0, member, value, item);
+            } else if (tokenText(member, "length") && (aggregateKind(ty) == 2 || aggregateKind(ty) == 4 || ty == 14)) {
                 value = make(12, 11, member, value, 0);
             } else {
-                if (aggregateKind(ty) != 1) tokenError(member, "expected a struct field");
+                if (aggregateKind(ty) != 1 && aggregateKind(ty) != 3) tokenError(member, "expected a field");
                 const field = findField(ty, member);
                 if (field == 0) tokenError(member, "unknown struct field");
                 value = make(10, fieldType(field), member, value, field);
@@ -358,7 +426,7 @@ function prefix(hint: i32): i32 {
             need("]");
             let itemType = 6;
             if (ty != 14) {
-                if (aggregateKind(ty) != 2) tokenError(token, "cannot index this value");
+                if (aggregateKind(ty) != 2 && aggregateKind(ty) != 4) tokenError(token, "cannot index this value");
                 itemType = element(ty);
             }
             value = make(11, itemType, token, value, index);

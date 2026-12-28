@@ -1,3 +1,4 @@
+import { managerType, managerKind, counterKind } from "./domains";
 import { word, store, fileCount, openImport } from "./platform";
 import { append, size } from "./table";
 import { lex, tokenKind, tokenByte, tokenText, stringToken, tokenError, tokenStart, tokenEnd, firstToken, sameToken, digit } from "./lexer";
@@ -118,7 +119,7 @@ export function parameterExclusive(id: i32): bool { return word(5, id, 3) != 0; 
 export function markParameterExclusive(id: i32): void { store(5, id, 3, 1); }
 
 export function aggregateKind(ty: i32): i32 {
-    if (ty <= 14 || temporal(ty)) return 0;
+    if (ty <= 14 || temporal(ty) || managerType(ty)) return 0;
     return word(6, ty - 14, 0);
 }
 export function aggregateName(ty: i32): i32 { return word(6, ty - 14, 1); }
@@ -193,7 +194,7 @@ function findType(file: i32, token: i32): i32 {
 }
 
 function reserved(token: i32): bool {
-    return builtin(token) >= 0 || tokenText(token, "auto") ||
+    return builtin(token) >= 0 || managerKind(token) >= 0 || counterKind(token) >= 0 || tokenText(token, "auto") ||
         tokenText(token, "print") || tokenText(token, "writeByte") || tokenText(token, "zero");
 }
 

@@ -16,8 +16,10 @@
 #include <time.h>
 
 typedef struct { const char *path; int line, column; } P_site;
+#ifndef P_MEMORY_DOMAINS
 typedef struct { const unsigned char *data; uint64_t length; bool owned; } P_string;
 #define P_TEXT(text) ((P_string){(const unsigned char *)(text), sizeof(text) - 1, false})
+#endif
 
 static inline _Noreturn void P_panic(P_site at, const char *message) {
     fprintf(stderr, "%s:%d:%d: runtime error: %s\n", at.path, at.line, at.column, message);
@@ -41,6 +43,7 @@ static inline void *P_grow(void *items, uint64_t *capacity, size_t stride, P_sit
     return larger;
 }
 
+#ifndef P_MEMORY_DOMAINS
 static inline void P_drop14(P_string text) {
     if (text.owned) free((void *)text.data);
 }
@@ -58,6 +61,8 @@ static inline P_string P_take14(P_string *slot) {
     *slot = (P_string){0};
     return value;
 }
+
+#endif
 
 #define P_INT_OPS(T, tag, is_signed, min) \
     static inline T P_add_##tag(T a, T b, P_site site) { \
@@ -96,15 +101,21 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
     return (uint64_t)index;
 }
 
+#ifdef P_MEMORY_DOMAINS
+#include "domain_target.h"
+#endif
+
 static inline void P_print_signed(int64_t value) { printf("%" PRId64 "\n", value); }
 static inline void P_print_unsigned(uint64_t value) { printf("%" PRIu64 "\n", value); }
 static inline void P_print_bool(bool value) { puts(value ? "true" : "false"); }
 static inline void P_print_f32(float value) { printf("%.9g\n", (double)value); }
 static inline void P_print_f64(double value) { printf("%.17g\n", value); }
+#ifndef P_MEMORY_DOMAINS
 static inline void P_print_string(P_string value) {
     fwrite(value.data, 1, (size_t)value.length, stdout);
     putchar('\n');
 }
+#endif
 static inline void P_write_byte(uint8_t value) { putchar(value); }
 
 static inline void P_console_signed(FILE *stream, int64_t value) { fprintf(stream, "%" PRId64, value); }
@@ -112,7 +123,10 @@ static inline void P_console_unsigned(FILE *stream, uint64_t value) { fprintf(st
 static inline void P_console_bool(FILE *stream, bool value) { fputs(value ? "true" : "false", stream); }
 static inline void P_console_f32(FILE *stream, float value) { fprintf(stream, "%.9g", (double)value); }
 static inline void P_console_f64(FILE *stream, double value) { fprintf(stream, "%.17g", value); }
+#ifndef P_MEMORY_DOMAINS
 static inline void P_console_string(FILE *stream, P_string value) { fwrite(value.data, 1, (size_t)value.length, stream); }
+
+#endif
 
 #define P_math_abs fabs
 #define P_math_acos acos

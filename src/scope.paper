@@ -1,3 +1,4 @@
+import { counterKind } from "./domains";
 import { word, store } from "./platform";
 import { append, size, state, setState } from "./table";
 import { sameToken, tokenText, tokenError } from "./lexer";
@@ -36,6 +37,7 @@ export function findLocal(token: i32): i32 {
 }
 
 export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i32 {
+    if (token != 0 && counterKind(token) >= 0) tokenError(token, "reserved memory counter name");
     for (let row = floor + 1; row <= size(8); row++) {
         if (token != 0 && localName(row) != 0 && sameToken(token, localName(row))) tokenError(token, "duplicate local");
     }
@@ -50,6 +52,7 @@ export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i3
     store(8, row, 6, 0);
     store(8, row, 7, 0);
     store(8, row, 8, 0);
+    store(8, row, 9, 0);
     if (mutable) store(8, row, 2, 1);
     forgetFlow(id, token);
     return row;

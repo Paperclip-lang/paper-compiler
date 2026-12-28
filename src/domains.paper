@@ -1,0 +1,43 @@
+import { word, store } from "./platform";
+import { tokenText, tokenError } from "./lexer";
+import { localType } from "./scope";
+
+// Domain 0 is the calling function's ambient domain. A positive domain is a
+// manager's function-local identity, and -1 denotes a domain borrowed at runtime.
+export function ambientDomain(): i32 { return word(0, 2, 0); }
+export function selectDomain(domain: i32): void { store(0, 2, 0, domain); }
+export function domainsEnabled(): bool { return word(0, 2, 1) != 0; }
+export function enableDomains(): void { store(0, 2, 1, 1); }
+
+export function managerTypeOf(kind: i32): i32 { return 2000010 + kind; }
+export function managerCode(ty: i32): i32 { return ty - managerTypeOf(0); }
+export function managerType(ty: i32): bool { return ty >= managerTypeOf(0) && ty <= managerTypeOf(3); }
+export function managerKind(token: i32): i32 {
+    if (tokenText(token, "HeapMemory")) return 0;
+    if (tokenText(token, "ArenaMemory")) return 1;
+    if (tokenText(token, "OpaqueMemory")) return 2;
+    if (tokenText(token, "TieredMemory")) return 3;
+    return -1;
+}
+
+export function counterKind(token: i32): i32 {
+    if (tokenText(token, "memoryResident")) return 0;
+    if (tokenText(token, "memoryPeak")) return 1;
+    if (tokenText(token, "memoryLogical")) return 2;
+    if (tokenText(token, "memoryFaults")) return 3;
+    if (tokenText(token, "memoryEvictions")) return 4;
+    if (tokenText(token, "memoryReadBytes")) return 5;
+    if (tokenText(token, "memoryWriteBytes")) return 6;
+    if (tokenText(token, "memoryBudget")) return 7;
+    return -1;
+}
+
+export function requireManager(row: i32, token: i32): void {
+    if (row == 0 || !managerType(localType(row))) tokenError(token, "expected a local memory manager");
+}
+
+export function setLocalDomain(row: i32, domain: i32): void { store(8, row, 9, domain); }
+export function localDomain(row: i32): i32 {
+    if (row == 0) return ambientDomain();
+    return word(8, row, 9);
+}

@@ -1,13 +1,14 @@
+import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain } from "./domains";
 import { word, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
 import { functionBody, functionFile, functionName, functionResult, functionPure, libraryName, arity, parameter,
          parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
-import { localMutable, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots } from "./scope";
+import { localId, localMutable, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow } from "./ownership";
-import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned } from "./expressions";
-import { fullExpr, assign, slotName, cType, declaration, cleanupAttribute, variable } from "./emitter";
+import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer } from "./expressions";
+import { fullExpr, returnExpr, assign, slotName, cType, declaration, cleanupAttribute, variable } from "./emitter";
 
 function binding(mutable: bool): void {
     const token = name();
@@ -15,7 +16,10 @@ function binding(mutable: bool): void {
     if (accept(":") && !accept("auto")) ty = readType(false);
     let init = 0;
     if (accept("=")) {
-        init = expression(ty);
+        if (startsManagerInitializer()) {
+            if (mutable || ty >= 0) tokenError(token, "declare a memory manager with an inferred const initializer");
+            init = managerInitializer();
+        } else init = expression(ty);
         ty = nodeType(init);
     } else if (!mutable || ty < 0) {
         tokenError(token, "declaration requires an initializer or a typed let");
@@ -27,14 +31,18 @@ function binding(mutable: bool): void {
     slotName(row);
     let own = false;
     let borrowedFrom = 0;
+    if (managerType(ty)) output(" __attribute__((cleanup(P_close_manager)))");
     if (managed(ty)) {
         own = init == 0 || ownsExpr(init);
         if (own) {
             markOwner(row);
+            setLocalDomain(row, ambientDomain());
+            if (init != 0) requireDomain(init, ambientDomain());
             cleanupAttribute(ty);
         } else {
             borrowedFrom = rootOf(init);
             if (borrowedFrom == 0) tokenError(token, "cannot bind a borrow of a temporary");
+            setLocalDomain(row, localDomain(borrowedFrom));
         }
     }
     if (init != 0) {
@@ -63,7 +71,10 @@ function simple(allowBinding: bool): void {
         if (rebind && !localMutable(nodeA(lhs))) tokenError(op, "cannot rebind a const");
         let value = 0;
         if (!tokenText(op, "++") && !tokenText(op, "--")) value = expression(ty);
-        if (managed(ty)) requireOwned(value);
+        if (managed(ty)) {
+            requireOwned(value);
+            requireDomain(value, localDomain(rootOf(lhs)));
+        }
         assign(lhs, op, value);
         if (rebind) markInitialized(nodeA(lhs), op);
     } else {
@@ -230,6 +241,16 @@ function statement(): bool {
         setState(4, state(4) - 1);
         return falls;
     }
+    if (accept("memory")) {
+        need("(");
+        const row = managerOperand();
+        need(")");
+        const prior = ambientDomain();
+        selectDomain(localId(row));
+        const falls = block(false);
+        selectDomain(prior);
+        return falls;
+    }
     if (accept("if")) return ifStatement();
     if (accept("while")) {
         whileLoop();
@@ -264,9 +285,12 @@ function statement(): bool {
             const result = expression(ty);
             if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
             if (ty < 0) setState(8, nodeType(result));
-            if (managed(nodeType(result))) requireOwned(result);
+            if (managed(nodeType(result))) {
+                requireOwned(result);
+                requireDomain(result, 0);
+            }
             output("return ");
-            fullExpr(result, false);
+            returnExpr(result);
             output(";\n");
         }
         need(";");
@@ -281,6 +305,8 @@ function statement(): bool {
 }
 
 function compileFunction(fn: i32, inferResult: bool): void {
+    const priorDomain = ambientDomain();
+    selectDomain(0);
     const priorToken = cursor();
     const priorFile = currentFile();
     const priorFunction = state(2);
@@ -306,7 +332,10 @@ function compileFunction(fn: i32, inferResult: bool): void {
         const token = parameterName(param);
         const row = declareLocal(token, parameterType(param), false, locals);
         markInitialized(row, token);
-        if (managed(parameterType(param)) && !parameterConsumes(param)) setBorrowParameter(row, param);
+        if (managed(parameterType(param)) && !parameterConsumes(param)) {
+            setBorrowParameter(row, param);
+            setLocalDomain(row, -1);
+        }
     }
     seek(functionBody(fn));
     setFile(functionFile(fn));
@@ -330,6 +359,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(7, priorBase);
     setState(8, priorResult);
     selectFlow(priorFlow);
+    selectDomain(priorDomain);
 }
 
 export function inferFunction(fn: i32, token: i32): void {

@@ -1,3 +1,4 @@
+import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction } from "./statements";
 import { word, store } from "./platform";
 import { append, state } from "./table";
@@ -44,7 +45,16 @@ export function rootOf(node: i32): i32 {
 }
 
 export function requireOwned(node: i32): void {
-    if (!ownsExpr(node)) tokenError(nodeToken(node), "ownership transfer requires a fresh value, move or copy");
+    if (!ownsExpr(node)) tokenError(nodeToken(node), "ownership transfer requires an owned value; use move or copy");
+}
+
+export function requireDomain(node: i32, destination: i32): void {
+    if (!managed(nodeType(node)) || nodeKind(node) == 19) return;
+    let source = ambientDomain();
+    if (nodeKind(node) == 21) source = localDomain(nodeA(nodeA(node)));
+    if (source >= 0 && destination >= 0 && source != destination) {
+        tokenError(nodeToken(node), "owned value crosses memory domains; use copy into the destination");
+    }
 }
 
 export function requireType(node: i32, ty: i32): void {
@@ -98,7 +108,10 @@ function argumentsFor(fn: i32): i32 {
         if (count >= arity(fn)) tokenError(cursor(), "too many function arguments");
         const param = parameter(fn, count);
         const item = expression(parameterType(param));
-        if (parameterConsumes(param)) requireOwned(item);
+        if (parameterConsumes(param)) {
+            requireOwned(item);
+            requireDomain(item, ambientDomain());
+        }
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
         tail = item;
@@ -156,6 +169,12 @@ function builtinCall(token: i32, hint: i32): i32 {
 function call(token: i32, hint: i32): i32 {
     if (findLocal(token) != 0) tokenError(token, "only calls to named functions are supported");
     if (tokenText(token, "zero") || tokenText(token, "print") || tokenText(token, "writeByte")) return builtinCall(token, hint);
+    const counter = counterKind(token);
+    if (counter >= 0) {
+        const row = managerOperand();
+        need(")");
+        return make(24, 11, token, row, counter);
+    }
     const fn = findFunction(currentFile(), token);
     if (fn == 0) tokenError(token, "unknown function");
     if (libraryName(fn) != 0 && state(4) == 0) tokenError(token, "foreign call requires an unsafe block");
@@ -199,7 +218,10 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
             itemType = nodeType(item);
             if (itemType == 0 || managed(itemType)) tokenError(token, "fixed arrays require copyable elements");
         }
-        if (dynamic && managed(itemType)) requireOwned(item);
+        if (dynamic && managed(itemType)) {
+            requireOwned(item);
+            requireDomain(item, ambientDomain());
+        }
         store(9, item, 7, index);
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
@@ -315,7 +337,47 @@ function standardMember(space: i32): i32 {
     return make(16, 0, method, 0, head);
 }
 
+export function managerOperand(): i32 {
+    if (accept("(")) {
+        const row = managerOperand();
+        need(")");
+        return row;
+    }
+    const token = name();
+    const row = findLocal(token);
+    requireManager(row, token);
+    return row;
+}
+
+export function startsManagerInitializer(): bool {
+    let token = cursor();
+    while (tokenText(token, "(")) token++;
+    return tokenText(token, "new") && managerKind(token + 1) >= 0;
+}
+
+export function managerInitializer(): i32 {
+    if (accept("(")) {
+        const init = managerInitializer();
+        need(")");
+        return init;
+    }
+    const token = next();
+    const kind = managerKind(next());
+    if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
+    enableDomains();
+    need("(");
+    let budget = 0;
+    let exportable = 0;
+    if (kind == 3) {
+        budget = expression(11);
+        if (accept(",")) exportable = expression(1);
+    } else if (!at(")")) exportable = expression(1);
+    need(")");
+    return make(23, managerTypeOf(kind), token, budget, exportable);
+}
+
 function construct(token: i32): i32 {
+    if (managerKind(cursor()) >= 0) tokenError(token, "declare a memory manager with an inferred const initializer");
     if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
     const ty = readType(false);
     if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
@@ -327,7 +389,10 @@ function construct(token: i32): i32 {
         if (count >= length(ty)) tokenError(cursor(), "too many class initializer arguments");
         const field = firstField(ty) + count;
         const item = expression(fieldType(field));
-        if (managed(nodeType(item))) requireOwned(item);
+        if (managed(nodeType(item))) {
+            requireOwned(item);
+            requireDomain(item, ambientDomain());
+        }
         store(9, item, 7, field);
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
@@ -364,6 +429,7 @@ function primary(hint: i32): i32 {
         if (accept("(")) return call(token, hint);
         const row = findLocal(token);
         if (row == 0) tokenError(token, "unknown value");
+        if (managerType(localType(row))) tokenError(token, "memory managers can only select a memory block or be read by a memory counter");
         return make(5, localType(row), token, row, 0);
     }
     tokenError(token, "unsupported expression");
@@ -410,7 +476,10 @@ function prefix(hint: i32): i32 {
                 need("(");
                 const item = expression(element(ty));
                 need(")");
-                if (managed(nodeType(item))) requireOwned(item);
+                if (managed(nodeType(item))) {
+                    requireOwned(item);
+                    requireDomain(item, localDomain(rootOf(value)));
+                }
                 value = make(22, 0, member, value, item);
             } else if (tokenText(member, "length") && (aggregateKind(ty) == 2 || aggregateKind(ty) == 4 || ty == 14)) {
                 value = make(12, 11, member, value, 0);

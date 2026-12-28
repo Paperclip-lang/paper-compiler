@@ -1,10 +1,11 @@
+import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } from "./domains";
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
-import { size } from "./table";
+import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
 import { aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal } from "./symbols";
-import { localId, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
+import { localId, localType, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, keepFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf } from "./expressions";
 
@@ -22,6 +23,7 @@ export function cType(ty: i32): void {
     else if (ty == 12) output("float");
     else if (ty == 13) output("double");
     else if (ty == 14) output("P_string");
+    else if (managerType(ty)) output("PaperDomain *");
     else { output("P_t"); outputNumber(ty); }
 }
 
@@ -57,6 +59,10 @@ function borrowsArgument(node: i32, index: i32, arg: i32): bool {
 
 function collectTemporaries(node: i32): void {
     const kind = nodeKind(node);
+    if (kind == 23) {
+        if (nodeA(node) != 0) collectTemporaries(nodeA(node));
+        if (nodeB(node) != 0) collectTemporaries(nodeB(node));
+    }
     if (kind == 6 || kind == 8) collectTemporaries(nodeA(node));
     if (kind == 7) {
         collectTemporaries(nodeA(node));
@@ -93,7 +99,31 @@ function emitBorrow(node: i32): void {
     }
 }
 
-export function fullExpr(node: i32, discard: bool): void {
+function emitHome(domain: i32): void {
+    if (domain == 0) output("p_home");
+    else variable("p_l", domain);
+}
+
+function emitCopy(node: i32, domain: i32, home: string, id: i32): void {
+    variable("P_copy", nodeType(node));
+    output("(");
+    emitBorrow(nodeA(node));
+    output(",");
+    if (domainsEnabled()) {
+        if (id == 0) emitHome(domain);
+        else variable(home, id);
+        output(",");
+    }
+    cSite(nodeToken(node));
+    output(")");
+}
+
+function emitTo(node: i32, domain: i32, destination: string, id: i32): void {
+    if (nodeKind(node) == 19) emitCopy(node, domain, destination, id);
+    else emitExpr(node);
+}
+
+function emitFullExpr(node: i32, discard: bool, domain: i32): void {
     output("({");
     collectTemporaries(node);
     if (discard) {
@@ -101,20 +131,23 @@ export function fullExpr(node: i32, discard: bool): void {
         emitBorrow(node);
         output(";(void)0;");
     } else {
-        emitExpr(node);
+        emitTo(node, domain, "", 0);
         output(";");
     }
     output("})");
 }
 
+export function returnExpr(node: i32): void { emitFullExpr(node, false, 0); }
+export function fullExpr(node: i32, discard: bool): void { emitFullExpr(node, discard, ambientDomain()); }
+
 function cSite(token: i32): void {
-    output("(P_site){p_file");
+    output("((P_site){p_file");
     outputNumber(tokenFile(token));
     output(",");
     outputNumber(tokenLine(token));
     output(",");
     outputNumber(tokenColumn(token));
-    output("}");
+    output("})");
 }
 
 function outputHex(byte: i32): void {
@@ -309,7 +342,16 @@ function cCall(node: i32): void {
             else if (ty == 1) output("P_console_bool(");
             else if (ty == 12) output("P_console_f32(");
             else if (ty == 13) output("P_console_f64(");
-            else output("P_console_string(");
+            else if (domainsEnabled()) {
+                output("paper_sequence_write(");
+                variable("p_arg", arg);
+                output(",");
+                output(stream);
+                output(",P_location(");
+                cSite(nodeToken(node));
+                output("));");
+                continue;
+            } else output("P_console_string(");
             output(stream);
             output(",");
             variable("p_arg", arg);
@@ -337,9 +379,14 @@ function cCall(node: i32): void {
         else if (ty == 1) output("P_print_bool");
         else if (ty == 12) output("P_print_f32");
         else if (ty == 13) output("P_print_f64");
+        else if (domainsEnabled()) output("paper_sequence_print");
         else output("P_print_string");
     }
     output("(");
+    if (domainsEnabled() && nodeKind(node) == 9 && fn > 0) {
+        emitHome(ambientDomain());
+        if (args != 0) output(",");
+    }
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         if (arg != args) output(",");
         variable("p_arg", arg);
@@ -347,6 +394,11 @@ function cCall(node: i32): void {
     if (isClock) {
         if (args != 0) output(",");
         cSite(nodeToken(node));
+    }
+    if (domainsEnabled() && fn == -1 && nodeType(args) == 14) {
+        output(",P_location(");
+        cSite(nodeToken(node));
+        output(")");
     }
     output(");})");
 }
@@ -485,6 +537,99 @@ export function emitPlace(node: i32, rebind: bool): void {
     }
 }
 
+function directBuffer(base: i32): bool {
+    const domain = localDomain(rootOf(base));
+    if (domain <= 0) return false;
+    for (let row = size(8); row > state(7); row--) {
+        if (localId(row) == domain) {
+            const kind = managerCode(localType(row));
+            return kind == 0 || kind == 1;
+        }
+    }
+    return false;
+}
+
+function domainAddressable(node: i32): bool {
+    const kind = nodeKind(node);
+    if (kind == 5) return true;
+    if (kind != 10 && kind != 11) return false;
+    const base = nodeA(node);
+    const ty = nodeType(base);
+    // Class and sequence storage keep their address even if the owner is a
+    // full-expression temporary. Carry offsets through any inline children.
+    return managed(ty) || domainAddressable(base);
+}
+
+function domainPlace(node: i32, rebind: bool): void {
+    const kind = nodeKind(node);
+    if (kind == 5) {
+        output("P_local_place(&");
+        emitPlace(node, rebind);
+        output(")");
+        return;
+    }
+    const base = nodeA(node);
+    const ty = nodeType(base);
+    if (kind == 10) {
+        output("P_project(");
+        if (aggregateKind(ty) == 3) {
+            output("P_class_place(");
+            emitBorrow(base);
+            output("),offsetof(__typeof__(*(");
+            cType(ty);
+            output(")0),");
+        } else {
+            domainPlace(base, false);
+            output(",offsetof(");
+            cType(ty);
+            output(",");
+        }
+        variable("f", nodeB(node));
+        output("))");
+        return;
+    }
+
+    const mapped = ty == 14 || aggregateKind(ty) == 4;
+    output("({");
+    if (mapped) {
+        output("PaperSequence *p_base=");
+        emitBorrow(base);
+    } else {
+        output("P_place p_base=");
+        domainPlace(base, false);
+    }
+    output(";__int128 p_index=");
+    const loan = startBorrow(rootOf(base), nodeToken(node), 0);
+    emitExpr(nodeB(node));
+    keepFlow(loan, nodeToken(node));
+    if (mapped) {
+        output(";P_sequence_place(p_base,p_index,sizeof(");
+        cType(nodeType(node));
+        if (directBuffer(base)) output("),true,");
+        else output("),false,");
+        cSite(nodeToken(node));
+        output(");})");
+    } else {
+        output(";P_project(p_base,sizeof(");
+        cType(nodeType(node));
+        output(")*P_index(p_index,");
+        outputNumber(length(ty));
+        output(",");
+        cSite(nodeToken(node));
+        output("));})");
+    }
+}
+
+function domainRead(node: i32): void {
+    output("P_READ(");
+    cType(nodeType(node));
+    output(",");
+    domainPlace(node, false);
+    output(",");
+    cSite(nodeToken(node));
+    output(")");
+}
+
 export function emitExpr(node: i32): void {
     const kind = nodeKind(node);
     const token = nodeToken(node);
@@ -494,6 +639,12 @@ export function emitExpr(node: i32): void {
     else if (kind == 4) {
         output("P_TEXT(");
         quoted(token);
+        if (domainsEnabled()) {
+            output(",");
+            emitHome(ambientDomain());
+            output(",");
+            cSite(token);
+        }
         output(")");
     } else if (kind == 5) emitPlace(node, false);
     else if (kind == 6) {
@@ -530,6 +681,7 @@ export function emitExpr(node: i32): void {
         output(")");
     } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18) cCall(node);
     else if (kind == 17) { output("P_math_"); outputToken(token); }
+    else if (kind == 10 && domainsEnabled() && domainAddressable(node)) domainRead(node);
     else if (kind == 10) {
         output("(");
         const base = nodeA(node);
@@ -537,11 +689,15 @@ export function emitExpr(node: i32): void {
         if (aggregateKind(nodeType(base)) == 3) output(")->");
         else output(").");
         variable("f", nodeB(node));
-    } else if (kind == 11) emitArrayIndex(node, false);
+    } else if (kind == 11) {
+        if (domainsEnabled() && domainAddressable(node)) domainRead(node);
+        else emitArrayIndex(node, false);
+    }
     else if (kind == 12) {
         output("(");
         emitBorrow(nodeA(node));
-        if (nodeType(nodeA(node)) == 14) output(").length");
+        if (nodeType(nodeA(node)) == 14 && !domainsEnabled()) output(").length");
+        else if (nodeType(nodeA(node)) == 14) output(")->length");
         else if (aggregateKind(nodeType(nodeA(node))) == 4) output(")->length");
         else {
             output(",UINT64_C(");
@@ -549,12 +705,7 @@ export function emitExpr(node: i32): void {
             output("))");
         }
     } else if (kind == 19) {
-        variable("P_copy", ty);
-        output("(");
-        emitBorrow(nodeA(node));
-        output(",");
-        cSite(token);
-        output(")");
+        emitCopy(node, ambientDomain(), "", 0);
     } else if (kind == 21) {
         const row = rootOf(nodeA(node));
         moveSlot(row, token);
@@ -572,13 +723,20 @@ export function emitExpr(node: i32): void {
         emitBorrow(base);
         output(";");
         const item = nodeB(node);
+        if (domainsEnabled() && nodeKind(item) == 19) {
+            output("PaperDomain *");
+            variable("p_push_home", node);
+            output("=paper_domain_of(");
+            variable("p_array", node);
+            output(");");
+        }
         cType(nodeType(item));
         output(" ");
         variable("p_item", node);
         output("=");
         const root = rootOf(base);
         const loan = startBorrow(root, token, 0);
-        emitExpr(item);
+        emitTo(item, ambientDomain(), "p_push_home", node);
         keepFlow(loan, token);
         writeSlot(root, token);
         output(";");
@@ -596,7 +754,28 @@ export function emitExpr(node: i32): void {
         output(" ");
         variable("p_agg", node);
         const aggregate = aggregateKind(ty);
-        if (managed(ty)) {
+        if (managed(ty) && domainsEnabled()) {
+            if (aggregate == 4) {
+                output("=paper_sequence_new(");
+                emitHome(ambientDomain());
+                let count = 0;
+                for (let item = nodeA(node); item != 0; item = nodeNext(item)) count++;
+                output(",");
+                outputNumber(count);
+                output(",sizeof(");
+                cType(element(ty));
+                output("),");
+            } else {
+                output("=paper_domain_alloc(");
+                emitHome(ambientDomain());
+                output(",sizeof(*");
+                variable("p_agg", node);
+                output("),");
+            }
+            output("P_location(");
+            cSite(token);
+            output("));");
+        } else if (managed(ty)) {
             output("=P_allocate(sizeof(*");
             variable("p_agg", node);
             output("),");
@@ -633,6 +812,26 @@ export function emitExpr(node: i32): void {
         }
         variable("p_agg", node);
         output(";})");
+    } else if (kind == 23) {
+        output("({uint64_t p_budget=");
+        if (nodeA(node) == 0) output("0");
+        else emitExpr(nodeA(node));
+        output(";bool p_export=");
+        if (nodeB(node) == 0) output("true");
+        else emitExpr(nodeB(node));
+        output(";paper_domain_open(PAPER_MEMORY_ABI,");
+        outputNumber(managerCode(ty));
+        output(",p_budget,p_export,P_location(");
+        cSite(token);
+        output("));})");
+    } else if (kind == 24) {
+        output("paper_domain_counter(");
+        slotName(nodeA(node));
+        output(",");
+        outputNumber(nodeB(node));
+        output(",P_location(");
+        cSite(token);
+        output("))");
     } else if (kind == 14) {
         output("((");
         cType(ty);
@@ -642,6 +841,33 @@ export function emitExpr(node: i32): void {
     }
 }
 
+function readDestination(lhs: i32, op: i32): void {
+    if (!domainsEnabled()) {
+        output("*");
+        variable("p_dest", lhs);
+        return;
+    }
+    output("P_READ(");
+    cType(nodeType(lhs));
+    output(",");
+    variable("p_dest", lhs);
+    output(",");
+    cSite(op);
+    output(")");
+}
+
+function writeDestination(lhs: i32, op: i32, value: string): void {
+    output("P_write(");
+    variable("p_dest", lhs);
+    output(",&");
+    variable(value, lhs);
+    output(",sizeof(");
+    cType(nodeType(lhs));
+    output("),");
+    cSite(op);
+    output(");");
+}
+
 export function assign(lhs: i32, op: i32, rhs: i32): void {
     const ty = nodeType(lhs);
     const simple = tokenText(op, "=");
@@ -649,18 +875,37 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
     output("({");
     collectTemporaries(lhs);
     if (rhs != 0) collectTemporaries(rhs);
-    cType(ty);
-    output(" *");
-    variable("p_dest", lhs);
-    output("=&");
-    emitPlace(lhs, simple);
+    const mapped = domainsEnabled();
+    if (mapped) {
+        output("P_place ");
+        variable("p_dest", lhs);
+        output("=");
+        domainPlace(lhs, simple);
+    } else {
+        cType(ty);
+        output(" *");
+        variable("p_dest", lhs);
+        output("=&");
+        emitPlace(lhs, simple);
+    }
     output(";");
+    if (mapped && managed(ty)) {
+        output("PaperDomain *");
+        variable("p_assign_home", lhs);
+        output("=");
+        if (nodeKind(lhs) == 5) emitHome(localDomain(nodeA(lhs)));
+        else {
+            variable("p_dest", lhs);
+            output(".home");
+        }
+        output(";");
+    }
     if (!simple) {
         cType(ty);
         output(" ");
         variable("p_old", lhs);
-        output("=*");
-        variable("p_dest", lhs);
+        output("=");
+        readDestination(lhs, op);
         output(";");
     }
     if (rhs != 0) {
@@ -670,50 +915,73 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
         output("=");
         let loan = 0;
         if (nodeKind(lhs) != 5) loan = startBorrow(rootOf(lhs), op, 0);
-        emitExpr(rhs);
+        emitTo(rhs, ambientDomain(), "p_assign_home", lhs);
         keepFlow(loan, op);
         output(";");
     }
     writeSlot(rootOf(lhs), op);
     if (managed(ty)) {
+        if (mapped && nodeKind(lhs) != 5 && localDomain(rootOf(lhs)) < 0 && nodeKind(rhs) != 19) {
+            output("paper_domain_require(");
+            variable("p_new", lhs);
+            output(",");
+            variable("p_assign_home", lhs);
+            output(",P_location(");
+            cSite(op);
+            output("));");
+        }
         variable("P_drop", ty);
-        output("(*");
-        variable("p_dest", lhs);
+        output("(");
+        readDestination(lhs, op);
         output(");");
     }
-    output("*");
-    variable("p_dest", lhs);
-    output("=");
-    if (simple) {
-        variable("p_new", lhs);
+    if (mapped && simple) {
+        writeDestination(lhs, op, "p_new");
     } else {
-        if (checked) {
-            if (temporal(ty)) checkedOperator(op, 9);
-            else checkedOperator(op, ty);
-            output("(");
-        } else if (tokenByte(op, 0) == 37) {
-            if (ty == 12) output("fmodf(");
-            else output("fmod(");
+        if (mapped) {
+            cType(ty);
+            output(" ");
+            variable("p_changed", lhs);
         } else {
-            output("(");
+            output("*");
+            variable("p_dest", lhs);
         }
-        variable("p_old", lhs);
-        if (checked || tokenByte(op, 0) == 37) output(",");
-        else directOperator(op);
-        if (rhs == 0) output("1");
-        else variable("p_new", lhs);
-        if (checked) {
-            output(",");
-            cSite(op);
-        }
-        output(")");
+        output("=");
+        if (simple) variable("p_new", lhs);
+        else compound(lhs, op, rhs, checked);
+        output(";");
+        if (mapped) writeDestination(lhs, op, "p_changed");
     }
-    output(";})");
+    output("(void)0;})");
+}
+
+function compound(lhs: i32, op: i32, rhs: i32, checked: bool): void {
+    const ty = nodeType(lhs);
+    if (checked) {
+        if (temporal(ty)) checkedOperator(op, 9);
+        else checkedOperator(op, ty);
+        output("(");
+    } else if (tokenByte(op, 0) == 37) {
+        if (ty == 12) output("fmodf(");
+        else output("fmod(");
+    } else {
+        output("(");
+    }
+    variable("p_old", lhs);
+    if (checked || tokenByte(op, 0) == 37) output(",");
+    else directOperator(op);
+    if (rhs == 0) output("1");
+    else variable("p_new", lhs);
+    if (checked) {
+        output(",");
+        cSite(op);
+    }
+    output(")");
 }
 
 function sizeOf(ty: i32): i64 {
     if (ty == 1) return 1;
-    if (ty == 14) return 24;
+    if (ty == 14 && !domainsEnabled()) return 24;
     if (managed(ty)) return 8;
     if (temporal(ty)) return 8;
     if (ty < 15) return (bitWidth(ty) / 8) as i64;
@@ -737,6 +1005,13 @@ function emitAggregate(ty: i32, origin: i32): void {
     if (status == 1) tokenError(origin, "recursive aggregate layout");
     store(6, row, 7, 1);
     const token = aggregateName(ty);
+    if (domainsEnabled() && aggregateKind(ty) == 4) {
+        output("typedef PaperSequence *");
+        cType(ty);
+        output(";\n");
+        store(6, row, 7, 2);
+        return;
+    }
     let bytes: i64 = 0;
     let alignment: i64 = 1;
     const kind = aggregateKind(ty);
@@ -801,7 +1076,10 @@ function ownershipSignature(ty: i32, operation: i32): void {
     cType(ty);
     if (operation == 2 || operation == 3) output(" *slot");
     else output(" value");
-    if (operation == 1) output(",P_site at");
+    if (operation == 1) {
+        if (domainsEnabled()) output(",PaperDomain *home");
+        output(",P_site at");
+    }
     if (operation == 4) {
         output(",");
         cType(element(ty));
@@ -822,6 +1100,22 @@ function ownershipDeclarations(ty: i32): void {
     }
 }
 
+function domainSequenceCopy(ty: i32): void {
+    const inner = element(ty);
+    output("result->length=value->length;PaperDomain *source=paper_domain_of(value);");
+    if (managed(inner)) {
+        output("for(uint64_t i=0;i<value->length;i++){");
+        cType(inner);
+        output(" item;paper_buffer_read(value->buffer,source,i*sizeof(item),&item,sizeof(item),site);item=");
+        variable("P_copy", inner);
+        output("(item,home,at);paper_buffer_write(result->buffer,home,i*sizeof(item),&item,sizeof(item),site);}");
+    } else {
+        output("paper_buffer_copy(value->buffer,source,result->buffer,home,value->length*sizeof(");
+        cType(inner);
+        output("),site);");
+    }
+}
+
 function ownershipBodies(ty: i32): void {
     const dynamic = aggregateKind(ty) == 4;
     ownershipSignature(ty, 0);
@@ -829,16 +1123,23 @@ function ownershipBodies(ty: i32): void {
     if (dynamic) {
         const inner = element(ty);
         if (managed(inner)) {
-            output("for(uint64_t i=value->length;i;i--)");
+            output("for(uint64_t i=value->length;i;i--){");
+            if (domainsEnabled()) {
+                cType(inner);
+                output(" item;paper_buffer_read(value->buffer,paper_domain_of(value),(i-1)*sizeof(item),&item,sizeof(item),P_cleanup_location);");
+            }
             variable("P_drop", inner);
-            output("(value->items[i-1]);");
+            if (domainsEnabled()) output("(item);}");
+            else output("(value->items[i-1]);}");
         }
-        output("free(value->items);");
+        if (!domainsEnabled()) output("free(value->items);");
     } else {
         const drop = classDrop(ty);
         if (drop != 0) {
             variable("p_fn", drop);
-            output("(value);");
+            output("(");
+            if (domainsEnabled()) output("paper_domain_of(value),");
+            output("value);");
         }
         let count = length(ty);
         while (count > 0) {
@@ -853,13 +1154,22 @@ function ownershipBodies(ty: i32): void {
             }
         }
     }
-    output("free(value); }\n");
+    if (!domainsEnabled()) output("free(value); }\n");
+    else if (dynamic) output("P_drop_sequence(value); }\n");
+    else output("paper_domain_free(value); }\n");
 
     ownershipSignature(ty, 1);
     output("{if(!value)return NULL;");
+    if (domainsEnabled()) output("const char *site=P_location(at);paper_domain_export(value,home,site);");
     cType(ty);
-    output(" result=P_allocate(sizeof(*result),at);");
-    if (dynamic) {
+    if (domainsEnabled() && dynamic) {
+        output(" result=paper_sequence_new(home,value->length,sizeof(");
+        cType(element(ty));
+        output("),site);");
+        domainSequenceCopy(ty);
+    } else if (domainsEnabled()) output(" result=paper_domain_alloc(home,sizeof(*result),site);");
+    else output(" result=P_allocate(sizeof(*result),at);");
+    if (dynamic && !domainsEnabled()) {
         output("for(uint64_t i=0;i<value->length;i++){");
         variable("P_push", ty);
         output("(result,");
@@ -868,7 +1178,7 @@ function ownershipBodies(ty: i32): void {
             output("(value->items[i],at)");
         } else output("value->items[i]");
         output(",at);}");
-    } else {
+    } else if (!dynamic) {
         for (let index = 0; index < length(ty); index++) {
             const field = firstField(ty) + index;
             output("result->");
@@ -881,7 +1191,10 @@ function ownershipBodies(ty: i32): void {
             }
             output("value->");
             variable("f", field);
-            if (copyField) output(",at)");
+            if (copyField) {
+                if (domainsEnabled()) output(",home");
+                output(",at)");
+            }
             output(";");
         }
     }
@@ -897,8 +1210,15 @@ function ownershipBodies(ty: i32): void {
     output("(*slot);}\n");
     if (dynamic) {
         ownershipSignature(ty, 4);
-        output("{if(value->length==value->capacity)value->items=P_grow(value->items,&value->capacity,sizeof(*value->items),at);");
-        output("value->items[value->length++]=item;}\n");
+        if (domainsEnabled()) {
+            output("{const char *site=P_location(at);PaperDomain *home=paper_domain_of(value);");
+            if (managed(element(ty))) output("paper_domain_require(item,home,site);");
+            output("uint64_t index=paper_sequence_push(value,sizeof(item),site);");
+            output("paper_buffer_write(value->buffer,home,index*sizeof(item),&item,sizeof(item),site);}\n");
+        } else {
+            output("{if(value->length==value->capacity)value->items=P_grow(value->items,&value->capacity,sizeof(*value->items),at);");
+            output("value->items[value->length++]=item;}\n");
+        }
     }
 }
 
@@ -908,9 +1228,10 @@ export function declaration(fn: i32): void {
     output(" ");
     variable("p_fn", fn);
     output("(");
-    if (arity(fn) == 0) output("void");
+    if (domainsEnabled()) output("PaperDomain *p_home");
+    else if (arity(fn) == 0) output("void");
     for (let i = 0; i < arity(fn); i++) {
-        if (i != 0) output(",");
+        if (i != 0 || domainsEnabled()) output(",");
         const param = parameter(fn, i);
         cType(parameterType(param));
         output(" ");
@@ -948,6 +1269,7 @@ function foreign(fn: i32): void {
 
 export function preamble(entry: i32): void {
     selectSection(0);
+    if (domainsEnabled()) output("#define P_MEMORY_DOMAINS 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");
@@ -973,7 +1295,8 @@ export function preamble(entry: i32): void {
     output("int main(void){");
     if (functionResult(entry) != 0) output("return ");
     variable("p_fn", entry);
-    output("();");
+    if (domainsEnabled()) output("(NULL);");
+    else output("();");
     if (functionResult(entry) == 0) output("return 0;");
     output("}\n");
 }

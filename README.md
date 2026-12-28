@@ -27,7 +27,15 @@ Set `PAPER_CLANG` to use a versioned Clang. The bootstrap builds a first compile
 
 Ownership is checked on a control-flow graph. A backward analysis keeps borrows live until their last possible use. A forward analysis requires a value to be initialized on every incoming path before a read or move. Both analyses include loop back edges, short-circuit expressions, and early exits. Access checks currently use whole owners, including their projections.
 
-The remaining parity work covers memory domains, async channels, OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
+### Memory domains
+
+Bind `new HeapMemory()`, `new ArenaMemory()`, `new OpaqueMemory()` or `new TieredMemory(budget)` to an inferred `const` and select it with `memory (manager) { ... }`. The selection applies to allocations in called functions. Managers close at the end of their binding scope. Tiered memory takes a byte budget and backs collection buffers with a temporary file. Each manager accepts an optional final Boolean to allow cross-domain copies. The default is `true`.
+
+Owned values stay within one domain. Each manager instance has its own identity. The compiler rejects cross-domain ownership transfers when it knows both domains, and the runtime checks transfers into borrowed objects. Deep `copy` uses the destination's domain, including field and array assignments and calls to `push`. `return copy` uses the caller's domain. Borrows and scalar reads can cross domains.
+
+The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`, `memoryEvictions`, `memoryReadBytes`, `memoryWriteBytes` and `memoryBudget`. Run the reference example with `./bin/paper run ../paper-lang/examples/domains.paper -O2`. Native builds link the memory runtime automatically. For manual LLVM bitcode linking, use `clang domains.bc runtime/memory.c -lm -o domains`. For generated C, also include `-I runtime`. The [memory ABI](runtime/memory.h) and implementation are vendored from `paper-lang` at `28c398f`.
+
+The remaining parity work covers async channels, OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
 
 ## Source layout
 

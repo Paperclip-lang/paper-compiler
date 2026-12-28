@@ -1,0 +1,43 @@
+import { word, store } from "./platform";
+import { size } from "./table";
+import { tokenError } from "./lexer";
+import { functionName, functionThread, functionAsync, functionLocal } from "./symbols";
+
+// Table 16 stores thread portability flags per function. Table 17 is the
+// call graph collected from reachable blocks, including calls across modules.
+export function markMemoryEffect(fn: i32): void { store(16, fn, 2, 1); }
+
+export function recordThreadCall(caller: i32, callee: i32): void {
+    const row = word(0, 4, 1) + 1;
+    store(0, 4, 1, row);
+    store(17, row, 0, caller);
+    store(17, row, 1, callee);
+}
+
+export function verifyThreadEffects(): void {
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (functionAsync(fn)) store(16, fn, 3, 1);
+        if (functionLocal(fn)) store(16, fn, 4, 1);
+    }
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let edge = 1; edge <= word(0, 4, 1); edge++) {
+            const caller = word(17, edge, 0);
+            const callee = word(17, edge, 1);
+            for (let effect = 2; effect <= 4; effect++) {
+                if (word(16, callee, effect) != 0 && word(16, caller, effect) == 0) {
+                    store(16, caller, effect, 1);
+                    changed = true;
+                }
+            }
+        }
+    }
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (!functionThread(fn)) continue;
+        const token = functionName(fn);
+        if (word(16, fn, 2) != 0) tokenError(token, "thread function uses thread-local effects: memory");
+        if (word(16, fn, 3) != 0) tokenError(token, "thread function uses thread-local effects: async");
+        if (word(16, fn, 4) != 0) tokenError(token, "thread function uses thread-local effects: local");
+    }
+}

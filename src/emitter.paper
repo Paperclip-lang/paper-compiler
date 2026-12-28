@@ -1,3 +1,4 @@
+import { threadScaffold, emitJoin, emitShared, emitAtomic } from "./sync_emit";
 import { inAsyncBody, emitChannel, awaitResult, asyncDropCallback, asyncScaffold, asyncMain } from "./async_emit";
 import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } from "./domains";
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
@@ -5,9 +6,9 @@ import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
 import { aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
-         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, promiseType, channelType, asyncHandle } from "./symbols";
-import { localId, localType, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
-import { flowBlock, selectFlow, flowBranch, flowJump, keepFlow } from "./ownership";
+         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
+import { localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
+import { flowBlock, selectFlow, flowBranch, flowJump, keepFlow, callFlow, memoryFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
 
 export function cType(ty: i32): void {
@@ -27,6 +28,8 @@ export function cType(ty: i32): void {
     else if (managerType(ty)) output("PaperDomain *");
     else if (promiseType(ty)) output("Task *");
     else if (channelType(ty)) output("Channel *");
+    else if (threadType(ty)) output("Thread *");
+    else if (sharedType(ty)) output("Shared *");
     else { output("P_t"); outputNumber(ty); }
 }
 
@@ -36,6 +39,14 @@ export function variable(prefix: string, id: i32): void {
 }
 
 export function slotName(row: i32): void {
+    if (guardMode(row) != 0) {
+        output("(*(");
+        cType(localType(row));
+        output(" *)");
+        variable("p_guard", localId(row));
+        output(".value)");
+        return;
+    }
     if (inAsyncBody()) output("p_f->");
     variable("p_l", localId(row));
 }
@@ -43,6 +54,8 @@ export function slotName(row: i32): void {
 export function cleanupAttribute(ty: i32): void {
     output(" __attribute__((cleanup(");
     if (promiseType(ty)) output("P_cleanup_task");
+    else if (threadType(ty)) output("P_cleanup_thread");
+    else if (sharedType(ty)) output("P_cleanup_shared");
     else variable("P_cleanup", ty);
     output(")))");
 }
@@ -60,7 +73,7 @@ function temporary(node: i32): void {
 function borrowsArgument(node: i32, index: i32, arg: i32): bool {
     if (!managed(nodeType(arg))) return false;
     const fn = nodeA(node);
-    if (nodeKind(node) == 9 && fn > 0) return !parameterConsumes(parameter(fn, index));
+    if ((nodeKind(node) == 9 || nodeKind(node) == 34) && fn > 0) return !parameterConsumes(parameter(fn, index));
     return true;
 }
 
@@ -75,7 +88,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34) {
         let index = 0;
         for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
             if (borrowsArgument(node, index, arg)) temporary(arg);
@@ -160,6 +173,16 @@ function cSite(token: i32): void {
     output(",");
     outputNumber(tokenColumn(token));
     output("})");
+}
+
+export function runtimeSite(token: i32): void {
+    // The runtime may retain this diagnostic location after the call returns.
+    outputPath(tokenFile(token));
+    output("\":");
+    outputNumber(tokenLine(token));
+    output(":");
+    outputNumber(tokenColumn(token));
+    output("\"");
 }
 
 function outputHex(byte: i32): void {
@@ -375,6 +398,8 @@ function cCall(node: i32): void {
         return;
     }
     const isClock = nodeKind(node) == 18;
+    const spawns = nodeKind(node) == 34;
+    if ((nodeKind(node) == 9 || spawns) && fn > 0) callFlow(fn, nodeToken(node));
     if (isClock) {
         if (fn == 3) output("P_time_");
         else output("P_duration_");
@@ -382,7 +407,8 @@ function cCall(node: i32): void {
     } else if (nodeKind(node) == 15) {
         output("P_math_");
         outputToken(nodeToken(node));
-    } else if (fn > 0) variable("p_fn", fn);
+    } else if (spawns) variable("p_spawn", fn);
+    else if (fn > 0) variable("p_fn", fn);
     else if (fn == -2) output("P_write_byte");
     else {
         const ty = nodeType(args);
@@ -395,7 +421,10 @@ function cCall(node: i32): void {
         else output("P_print_string");
     }
     output("(");
-    if (domainsEnabled() && nodeKind(node) == 9 && fn > 0) {
+    if (spawns) {
+        runtimeSite(nodeToken(node));
+        if (args != 0) output(",");
+    } else if (domainsEnabled() && nodeKind(node) == 9 && fn > 0) {
         emitHome(ambientDomain());
         if (args != 0) output(",");
     }
@@ -646,6 +675,7 @@ export function emitExpr(node: i32): void {
     const kind = nodeKind(node);
     const token = nodeToken(node);
     const ty = nodeType(node);
+    if (managed(ty) || kind == 23 || kind == 24) memoryFlow(token);
     if (kind == 1 || kind == 2) numericLiteral(node, kind == 1);
     else if (kind == 3) outputToken(token);
     else if (kind == 4) {
@@ -691,7 +721,7 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34) cCall(node);
     else if (kind == 17) { output("P_math_"); outputToken(token); }
     else if (kind == 10 && domainsEnabled() && domainAddressable(node)) domainRead(node);
     else if (kind == 10) {
@@ -722,6 +752,7 @@ export function emitExpr(node: i32): void {
         const row = rootOf(nodeA(node));
         moveSlot(row, token);
         if (promiseType(ty)) output("P_take_task");
+        else if (threadType(ty)) output("P_take_thread");
         else variable("P_take", ty);
         output("(&");
         slotName(row);
@@ -851,6 +882,10 @@ export function emitExpr(node: i32): void {
         emitExpr(nodeA(node));
         output(")");
     } else if (kind == 29) emitChannel(node, element(ty));
+    else if (kind == 35) emitJoin(node);
+    else if (kind == 36) output("paper_thread_yield()");
+    else if (kind == 37) emitShared(node);
+    else if (kind == 38) emitAtomic(node);
     else if (awaited(node)) {
         if (word(9, node, 10) == 0) tokenError(token, "bind the await result in a separate statement before using it here");
         awaitResult(node);
@@ -942,6 +977,13 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
         output(";");
     }
     writeSlot(rootOf(lhs), op);
+    if (threadType(ty)) {
+        output("paper_thread_join(");
+        readDestination(lhs, op);
+        output(",NULL,");
+        runtimeSite(op);
+        output(");");
+    }
     if (promiseType(ty)) {
         output("paper_task_drop(");
         readDestination(lhs, op);
@@ -1025,7 +1067,7 @@ function alignSize(bytes: i64, alignment: i64): i64 {
 }
 
 function emitAggregate(ty: i32, origin: i32): void {
-    if (ty <= 14 || temporal(ty) || asyncHandle(ty)) return;
+    if (ty <= 14 || temporal(ty) || handleType(ty)) return;
     const row = ty - 14;
     const status = word(6, row, 7);
     if (status == 2) return;
@@ -1279,13 +1321,16 @@ function foreign(fn: i32): void {
         if (i != 0) output(",");
         cType(parameterType(parameter(fn, i)));
     }
-    output(");if(!p_native)p_native=P_resolve(");
+    output(");");
+    if (synchronizationEnabled()) output("P_native_lock();");
+    output("if(!p_native)p_native=P_resolve(");
     quoted(libraryName(fn));
     output(",");
     quoted(foreignName(fn));
     output(",");
     cSite(functionName(fn));
     output(");");
+    if (synchronizationEnabled()) output("P_native_unlock();");
     if (functionResult(fn) != 0) output("return ");
     output("p_native(");
     for (let i = 0; i < arity(fn); i++) {
@@ -1299,6 +1344,7 @@ export function preamble(entry: i32): void {
     selectSection(0);
     if (domainsEnabled()) output("#define P_MEMORY_DOMAINS 1\n");
     if (asyncEnabled()) output("#define P_ASYNC 1\n");
+    if (synchronizationEnabled()) output("#define P_SYNCHRONIZATION 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");
@@ -1329,6 +1375,9 @@ export function preamble(entry: i32): void {
         for (let fn = 1; fn <= size(4); fn++) {
             if (functionAsync(fn)) asyncScaffold(fn);
         }
+    }
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (functionThread(fn)) threadScaffold(fn);
     }
     output("int main(void){");
     if (functionAsync(entry)) asyncMain(entry);

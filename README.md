@@ -43,7 +43,15 @@ Bind `new Channel<T>(capacity)` to a `const` inside an async function. Channel p
 
 Native builds automatically link the scheduler. When manually linking emitted C or LLVM artifacts, add `runtime/async.c` and add `runtime/memory.c` if the program uses explicit memory managers. The scheduler is vendored from `paper-lang` at `28c398f`. Run the reference pipeline with `./bin/paper run ../paper-lang/examples/pipeline.paper -O2`.
 
-The remaining parity work covers OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
+### OS threads and synchronization
+
+Use `spawn(worker(args))` to run a `thread function` on an OS thread. `join(thread)` consumes the resulting `Thread<T>`, and scope exit joins any remaining threads. `yieldThread()` yields the current OS thread. Thread entry points exchange copyable data and shared handles. The compiler checks reachable calls across functions and modules for thread-local memory, `local function` and cooperative-executor effects.
+
+Declare `Mutex<T>`, `RwLock<T>` and `Atomic<T>` with `const` constructor bindings. `lock (handle) as value { ... }` grants exclusive access. `lock read (handle) as value { ... }` grants shared access to an `RwLock<T>`. Guards release on scope exit and cannot cross `await`. `Atomic<T>` supports integers and `bool` with sequentially consistent `load`, `store`, `swap` and `compareExchange` operations.
+
+Native builds automatically link the synchronization runtime from `paper-lang` at `28c398f`. For manual linking, include `runtime/synchronization.c` and pass `-pthread` on Linux. Windows uses CRT threads and SRW locks.
+
+The remaining parity work covers `std:json`, full effect summaries and HIR/MIR dumps, and native Windows bootstrap.
 
 ## Source layout
 

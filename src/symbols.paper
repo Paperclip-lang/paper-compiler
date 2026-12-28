@@ -111,6 +111,10 @@ export function functionBody(id: i32): i32 { return word(4, id, 7); }
 export function libraryName(id: i32): i32 { return word(4, id, 8); }
 export function foreignName(id: i32): i32 { return word(4, id, 9); }
 export function functionAsync(id: i32): bool { return word(4, id, 13) != 0; }
+export function functionThread(id: i32): bool { return word(16, id, 0) != 0; }
+export function functionLocal(id: i32): bool { return word(16, id, 1) != 0; }
+export function synchronizationEnabled(): bool { return word(0, 4, 0) != 0; }
+export function enableSynchronization(): void { store(0, 4, 0, 1); }
 export function functionPure(id: i32): bool { return word(4, id, 10) != 0; }
 export function dropReceiver(id: i32): i32 { return word(4, id, 12); }
 export function parameterName(id: i32): i32 { return word(5, id, 0); }
@@ -125,7 +129,25 @@ export function aggregateKind(ty: i32): i32 {
 }
 export function promiseType(ty: i32): bool { return aggregateKind(ty) == 5; }
 export function channelType(ty: i32): bool { return aggregateKind(ty) == 6; }
-export function asyncHandle(ty: i32): bool { return promiseType(ty) || channelType(ty); }
+export function threadType(ty: i32): bool { return aggregateKind(ty) == 10; }
+export function linearHandle(ty: i32): bool { return promiseType(ty) || threadType(ty); }
+export function sharedType(ty: i32): bool {
+    const kind = aggregateKind(ty);
+    return kind >= 7 && kind <= 9;
+}
+export function handleType(ty: i32): bool { return linearHandle(ty) || channelType(ty) || sharedType(ty); }
+
+export function sharedKind(token: i32): i32 {
+    if (tokenText(token, "Mutex")) return 7;
+    if (tokenText(token, "RwLock")) return 8;
+    if (tokenText(token, "Atomic")) return 9;
+    return 0;
+}
+
+export function concurrencyName(token: i32): bool {
+    return sharedKind(token) != 0 || tokenText(token, "Thread") ||
+        tokenText(token, "spawn") || tokenText(token, "join") || tokenText(token, "yieldThread") || asyncName(token);
+}
 export function asyncName(token: i32): bool {
     return tokenText(token, "Promise") || tokenText(token, "Channel") ||
         tokenText(token, "cancel") || tokenText(token, "yieldNow") || tokenText(token, "await") || tokenText(token, "async");
@@ -204,7 +226,7 @@ function findType(file: i32, token: i32): i32 {
 }
 
 function reserved(token: i32): bool {
-    return builtin(token) >= 0 || asyncName(token) || managerKind(token) >= 0 || counterKind(token) >= 0 || tokenText(token, "auto") ||
+    return builtin(token) >= 0 || concurrencyName(token) || managerKind(token) >= 0 || counterKind(token) >= 0 || tokenText(token, "auto") ||
         tokenText(token, "print") || tokenText(token, "writeByte") || tokenText(token, "zero");
 }
 
@@ -267,9 +289,16 @@ function collect(): void {
         }
         const exported = accept("export");
         const isPure = accept("pure");
-        const isAsync = accept("async");
+        let isAsync = false;
+        let isThread = false;
+        let isLocal = false;
+        while (at("async") || at("thread") || at("local")) {
+            if (accept("async")) isAsync = true;
+            else if (accept("thread")) isThread = true;
+            else { need("local"); isLocal = true; }
+        }
         const foreign = accept("extern");
-        if (!isPure && !isAsync && !foreign && (at("struct") || at("class"))) {
+        if (!isPure && !isAsync && !isThread && !isLocal && !foreign && (at("struct") || at("class"))) {
             const kind = next();
             const token = name();
             checkName(currentFile(), token, false);
@@ -290,6 +319,15 @@ function collect(): void {
             if (exported) store(4, row, 2, 1);
             store(4, row, 3, cursor());
             if (isPure) store(4, row, 10, 1);
+            if (isThread) {
+                if (isAsync || foreign) tokenError(token, "thread functions must be synchronous Paper functions");
+                store(16, row, 0, 1);
+                enableSynchronization();
+            }
+            if (isLocal) {
+                if (isPure || foreign) tokenError(token, "local functions have a local effect");
+                store(16, row, 1, 1);
+            }
             if (isAsync) {
                 if (isPure || foreign) tokenError(token, "async functions cannot be pure or extern");
                 store(4, row, 13, 1);
@@ -353,14 +391,19 @@ export function containerType(kind: i32, item: i32, count: i32, token: i32): i32
 export function readType(allowVoid: bool): i32 {
     const token = name();
     let ty = builtin(token);
-    if (tokenText(token, "Promise") || tokenText(token, "Channel")) {
-        const channel = tokenText(token, "Channel");
+    let kind = sharedKind(token);
+    if (tokenText(token, "Promise")) kind = 5;
+    else if (tokenText(token, "Channel")) kind = 6;
+    else if (tokenText(token, "Thread")) kind = 10;
+    if (kind != 0) {
         need("<");
-        const item = readType(!channel);
+        const item = readType(kind == 5 || kind == 10);
         need(">");
-        if (asyncHandle(item)) tokenError(token, "async handles cannot be nested");
-        let kind = 5;
-        if (channel) kind = 6;
+        if (handleType(item)) tokenError(token, "handles cannot be nested");
+        if (kind >= 7 && kind <= 9 && managed(item)) tokenError(token, "synchronization requires a copyable payload");
+        if (kind == 9 && item != 1 && !integer(item)) tokenError(token, "Atomic requires an integer or bool");
+        if (kind == 10 && managed(item)) tokenError(token, "thread results require copyable data");
+        if (kind >= 7) enableSynchronization();
         ty = containerType(kind, item, 0, token);
     } else if (ty < 0) {
         ty = findType(currentFile(), token);
@@ -368,7 +411,7 @@ export function readType(allowVoid: bool): i32 {
     }
     if (ty == 0 && !allowVoid) tokenError(token, "void is only valid as a function result");
     while (accept("[")) {
-        if (ty == 0 || asyncHandle(ty)) tokenError(token, "arrays cannot contain void or async handles");
+        if (ty == 0 || handleType(ty)) tokenError(token, "arrays cannot contain void or handles");
         if (accept("]")) {
             ty = arrayType(ty, -1, token);
             continue;
@@ -418,7 +461,7 @@ function readFields(ty: i32): void {
         }
         need(":");
         const item = readType(false);
-        if (asyncHandle(item)) tokenError(token, "async handles cannot be stored in fields");
+        if (handleType(item)) tokenError(token, "handles cannot be stored in fields");
         if (aggregateKind(ty) == 1 && managed(item)) tokenError(token, "value structs require copyable fields");
         const id = append(7);
         store(7, id, 0, token);
@@ -455,7 +498,9 @@ function readSignature(id: i32): void {
         store(5, param, 0, token);
         const ty = readType(false);
         if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
-        if (promiseType(ty)) tokenError(token, "task handles cannot be passed as arguments");
+        if (linearHandle(ty)) tokenError(token, "linear handles cannot be passed as arguments");
+        if (sharedType(ty) && consumes) tokenError(token, "synchronization parameters share their handle");
+        if (functionThread(id) && (managed(ty) || channelType(ty))) tokenError(token, "thread parameters require copyable data or synchronization handles");
         if (channelType(ty) && (!functionAsync(id) || consumes)) tokenError(token, "channel parameters require an async function and retain their own endpoint");
         if (functionAsync(id) && managed(ty) && !consumes) tokenError(token, "async functions cannot capture borrowed parameters; use a move parameter");
         if (functionPure(id) && managed(ty)) tokenError(token, "pure functions cannot access managed parameters");
@@ -468,7 +513,8 @@ function readSignature(id: i32): void {
     let result = -1;
     if (accept(":") && !accept("auto")) result = readType(true);
     if (functionAsync(id) && promiseType(result)) result = element(result);
-    if (asyncHandle(result)) tokenError(functionName(id), "async handles cannot be returned");
+    if (handleType(result)) tokenError(functionName(id), "handles cannot be returned");
+    if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     if (functionPure(id) && managed(result)) tokenError(functionName(id), "pure functions cannot return managed values");
     store(4, id, 4, result);

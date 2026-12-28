@@ -15,6 +15,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef P_SYNCHRONIZATION
+#include "synchronization.h"
+#endif
+
 #ifdef P_ASYNC
 #include "async.h"
 #endif

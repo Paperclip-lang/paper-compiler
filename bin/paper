@@ -58,12 +58,16 @@ trap 'rm -rf -- "$work"' EXIT
 
 cc=("$clang" --target="$target" -std=gnu11 -Werror=literal-range "$opt" -I "$root/runtime" "$work/program.c")
 link=(-lm)
-features=$(head -n 2 "$work/program.c")
+features=$(head -n 3 "$work/program.c")
 if grep -Fxq "#define P_MEMORY_DOMAINS 1" <<< "$features"; then
     link+=("$root/runtime/memory.c")
 fi
 if grep -Fxq "#define P_ASYNC 1" <<< "$features"; then
     link+=("$root/runtime/async.c")
+fi
+if grep -Fxq "#define P_SYNCHRONIZATION 1" <<< "$features"; then
+    link+=("$root/runtime/synchronization.c")
+    if [[ "$target" == x86_64-unknown-linux-gnu ]]; then link+=(-pthread); fi
 fi
 native_suffix=""
 if [[ "$target" == x86_64-w64-windows-gnu ]]; then native_suffix=.exe

@@ -1,12 +1,11 @@
-import { word, store, output, outputNumber, outputPath } from "./platform";
+import { word, store, output, outputNumber } from "./platform";
 import { size, append, state } from "./table";
-import { tokenFile, tokenLine, tokenColumn } from "./lexer";
-import { functionAsync, functionName, functionResult, arity, parameter, parameterType, channelType, promiseType, managed } from "./symbols";
+import { functionAsync, functionName, functionResult, arity, parameter, parameterType, channelType, promiseType, threadType, sharedType, managed } from "./symbols";
 import { domainsEnabled } from "./domains";
 import { localId, localType, readSlot } from "./scope";
 import { suspendFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB } from "./expressions";
-import { cType, variable, slotName, fullExpr, declaration } from "./emitter";
+import { cType, variable, slotName, fullExpr, declaration, runtimeSite } from "./emitter";
 
 export function inAsyncBody(): bool { return functionAsync(state(2)); }
 
@@ -67,6 +66,8 @@ function cleanupMember(kind: i32, id: i32, ty: i32): void {
     }
     if (channelType(ty)) output("P_cleanup_channel(&");
     else if (promiseType(ty)) output("P_cleanup_task(&");
+    else if (threadType(ty)) output("P_cleanup_thread(&");
+    else if (sharedType(ty)) output("P_cleanup_shared(&");
     else {
         output("if(");
         frameAddress(kind, id);
@@ -83,16 +84,6 @@ function cleanupMember(kind: i32, id: i32, ty: i32): void {
 
 export function cleanupFrameLocal(row: i32): void {
     cleanupMember(0, localId(row), localType(row));
-}
-
-export function asyncSite(token: i32): void {
-    // The scheduler may report this location after the step has returned.
-    outputPath(tokenFile(token));
-    output("\":");
-    outputNumber(tokenLine(token));
-    output(":");
-    outputNumber(tokenColumn(token));
-    output("\"");
 }
 
 function dropCallback(ty: i32): void {
@@ -118,7 +109,7 @@ export function emitChannel(node: i32, item: i32): void {
     output("),");
     dropCallback(item);
     output(",");
-    asyncSite(nodeToken(node));
+    runtimeSite(nodeToken(node));
     output(")");
 }
 
@@ -185,7 +176,7 @@ export function emitAwait(node: i32): void {
         }
         if (kind == 32) {
             output(",");
-            asyncSite(nodeToken(node));
+            runtimeSite(nodeToken(node));
         }
         output("))return 0;\n");
     }
@@ -245,13 +236,15 @@ export function asyncScaffold(fn: i32): void {
     output(",");
     dropCallback(result);
     output(",");
-    asyncSite(functionName(fn));
+    runtimeSite(functionName(fn));
     output(");");
     variable("P_frame", fn);
     output(" *p_f=paper_task_frame(task);");
     for (let i = 0; i < arity(fn); i++) {
-        if (channelType(parameterType(parameter(fn, i)))) {
-            output("paper_channel_retain(");
+        const ty = parameterType(parameter(fn, i));
+        if (channelType(ty) || sharedType(ty)) {
+            if (channelType(ty)) output("paper_channel_retain(");
+            else output("paper_shared_retain(");
             variable("p_l", i + 1);
             output(");");
         }
@@ -272,7 +265,7 @@ export function asyncMain(entry: i32): void {
     else output("();");
     if (result != 0) output("int failed=paper_task_run(root,&result,");
     else output("return paper_task_run(root,NULL,");
-    asyncSite(functionName(entry));
+    runtimeSite(functionName(entry));
     output(");");
     if (result != 0) output("return failed?failed:result;");
 }

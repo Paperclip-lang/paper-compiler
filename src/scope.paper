@@ -2,7 +2,7 @@ import { counterKind } from "./domains";
 import { word, store } from "./platform";
 import { append, size, state, setState } from "./table";
 import { sameToken, tokenText, tokenError } from "./lexer";
-import { managed, asyncName } from "./symbols";
+import { managed, concurrencyName } from "./symbols";
 import { initializeFlow, forgetFlow, useFlow, accessFlow, beginFlow, keepFlow } from "./ownership";
 
 // Table 8 stores active lexical locals. Row numbers can be reused after scope exit;
@@ -22,6 +22,9 @@ function ownerRoot(row: i32): i32 {
     return row;
 }
 
+export function guardMode(row: i32): i32 { return word(8, row, 10); }
+export function markGuard(row: i32, mode: i32): void { store(8, row, 10, mode); }
+
 export function markOwner(row: i32): void { store(8, row, 5, 1); }
 export function setBorrowParameter(row: i32, param: i32): void { store(8, row, 8, param); }
 
@@ -37,7 +40,7 @@ export function findLocal(token: i32): i32 {
 }
 
 export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i32 {
-    if (token != 0 && (counterKind(token) >= 0 || asyncName(token))) tokenError(token, "reserved local name");
+    if (token != 0 && (counterKind(token) >= 0 || concurrencyName(token))) tokenError(token, "reserved local name");
     for (let row = floor + 1; row <= size(8); row++) {
         if (token != 0 && localName(row) != 0 && sameToken(token, localName(row))) tokenError(token, "duplicate local");
     }
@@ -53,6 +56,7 @@ export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i3
     store(8, row, 7, 0);
     store(8, row, 8, 0);
     store(8, row, 9, 0);
+    store(8, row, 10, 0);
     if (mutable) store(8, row, 2, 1);
     forgetFlow(id, token);
     return row;

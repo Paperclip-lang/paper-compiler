@@ -1,6 +1,7 @@
 import { openRoot, selectSection, commitOutput } from "./platform";
 import { collectModules, resolveSignatures, entryFunction } from "./symbols";
 import { compileFunctions, inferSignatures, inferAccess } from "./statements";
+import { verifyThreadEffects } from "./thread_effects";
 import { preamble } from "./emitter";
 
 function main(): i32 {
@@ -9,6 +10,7 @@ function main(): i32 {
     resolveSignatures();
     inferSignatures();
     inferAccess();
+    verifyThreadEffects();
     const entry = entryFunction();
     selectSection(1);
     compileFunctions();

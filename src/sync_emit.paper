@@ -1,0 +1,136 @@
+import { output, outputNumber } from "./platform";
+import { outputToken } from "./lexer";
+import { functionResult, arity, parameter, parameterType, sharedType, element, aggregateKind } from "./symbols";
+import { domainsEnabled } from "./domains";
+import { nodeA, nodeB, nodeType, nodeToken, atomicReplacement } from "./expressions";
+import { cType, variable, fullExpr, runtimeSite } from "./emitter";
+
+export function threadScaffold(fn: i32): void {
+    const result = functionResult(fn);
+    output("typedef struct {");
+    if (result != 0) {
+        cType(result);
+        output(" result;");
+    }
+    output("unsigned char present;");
+    for (let i = 0; i < arity(fn); i++) {
+        cType(parameterType(parameter(fn, i)));
+        output(" ");
+        variable("p_arg", i);
+        output(";");
+    }
+    output("} ");
+    variable("P_worker", fn);
+    output(";\nstatic void ");
+    variable("p_worker", fn);
+    output("(void *frame){");
+    variable("P_worker", fn);
+    output(" *p_f=frame;");
+    if (result != 0) output("p_f->result=");
+    variable("p_fn", fn);
+    output("(");
+    if (domainsEnabled()) output("NULL");
+    for (let i = 0; i < arity(fn); i++) {
+        if (i != 0 || domainsEnabled()) output(",");
+        variable("p_f->p_arg", i);
+    }
+    output(");");
+    for (let i = 0; i < arity(fn); i++) {
+        if (!sharedType(parameterType(parameter(fn, i)))) continue;
+        output("paper_shared_release(");
+        variable("p_f->p_arg", i);
+        output(");");
+    }
+    output("}\nstatic Thread *");
+    variable("p_spawn", fn);
+    output("(const char *p_at");
+    for (let i = 0; i < arity(fn); i++) {
+        output(",");
+        cType(parameterType(parameter(fn, i)));
+        output(" ");
+        variable("p_arg", i);
+    }
+    output("){");
+    variable("P_worker", fn);
+    output(" *frame=paper_thread_frame_new(sizeof(*frame),p_at);");
+    for (let i = 0; i < arity(fn); i++) {
+        if (sharedType(parameterType(parameter(fn, i)))) {
+            output("paper_shared_retain(");
+            variable("p_arg", i);
+            output(");");
+        }
+        variable("frame->p_arg", i);
+        output("=");
+        variable("p_arg", i);
+        output(";");
+    }
+    output("return paper_thread_start(frame,");
+    variable("p_worker", fn);
+    if (result == 0) output(",0,p_at);}\n");
+    else output(",sizeof(frame->result),p_at);}\n");
+}
+
+export function emitJoin(node: i32): void {
+    const ty = nodeType(node);
+    output("({Thread *p_thread=");
+    fullExpr(nodeA(node), false);
+    output(";");
+    if (ty != 0) {
+        cType(ty);
+        output(" p_result;");
+    }
+    output("paper_thread_join(p_thread,");
+    if (ty == 0) output("NULL,");
+    else output("&p_result,");
+    runtimeSite(nodeToken(node));
+    output(");");
+    if (ty != 0) output("p_result;");
+    output("})");
+}
+
+export function emitShared(node: i32): void {
+    const ty = nodeType(node);
+    const kind = aggregateKind(ty);
+    output("({");
+    cType(element(ty));
+    output(" p_initial=");
+    fullExpr(nodeA(node), false);
+    if (kind == 9) output(";paper_atomic_new((uint64_t)p_initial,");
+    else {
+        output(";paper_lock_new(");
+        outputNumber(kind - 7);
+        output(",sizeof(p_initial),&p_initial,");
+    }
+    runtimeSite(nodeToken(node));
+    output(");})");
+}
+
+export function emitAtomic(node: i32): void {
+    const ty = nodeType(node);
+    const first = nodeB(node);
+    const second = atomicReplacement(node);
+    output("({Shared *p_atomic=");
+    fullExpr(nodeA(node), false);
+    output(";");
+    if (first != 0) {
+        output("uint64_t p_first=(uint64_t)");
+        fullExpr(first, false);
+        output(";");
+    }
+    if (second != 0) {
+        output("uint64_t p_second=(uint64_t)");
+        fullExpr(second, false);
+        output(";");
+    }
+    if (ty != 0) {
+        output("(");
+        cType(ty);
+        output(")");
+    }
+    output("paper_atomic_");
+    outputToken(nodeToken(node));
+    output("(p_atomic");
+    if (first != 0) output(",p_first");
+    if (second != 0) output(",p_second");
+    output(");})");
+}

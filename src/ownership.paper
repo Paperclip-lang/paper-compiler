@@ -1,3 +1,4 @@
+import { markMemoryEffect, recordThreadCall } from "./thread_effects";
 import { word, store } from "./platform";
 import { size, resize, state, setState, append } from "./table";
 import { tokenError } from "./lexer";
@@ -32,7 +33,7 @@ export function startFlow(): void {
     selectFlow(flowBlock());
 }
 
-// Event kinds: initialize, forget, use, access, begin loan, keep loan, suspend.
+// Event kinds: initialize, forget, use, access, begin loan, keep loan, suspend, call, memory.
 function event(kind: i32, subject: i32, token: i32): i32 {
     const block = state(9);
     if (block == 0) return 0;
@@ -52,6 +53,8 @@ function event(kind: i32, subject: i32, token: i32): i32 {
 export function initializeFlow(slot: i32, token: i32): void { event(1, slot, token); }
 export function forgetFlow(slot: i32, token: i32): void { event(2, slot, token); }
 export function useFlow(slot: i32, token: i32): void { event(3, slot, token); }
+export function callFlow(callee: i32, token: i32): void { event(8, callee, token); }
+export function memoryFlow(token: i32): void { event(9, 0, token); }
 export function suspendFlow(token: i32): void { event(7, 0, token); }
 
 function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, param: i32): i32 {
@@ -112,6 +115,8 @@ function collectAccess(): void {
         if (!reachable(block)) continue;
         for (let op = word(10, block, 0); op != 0; op = word(12, op, 7)) {
             const kind = word(12, op, 0);
+            if (kind == 8) recordThreadCall(state(2), word(12, op, 1));
+            if (kind == 9) markMemoryEffect(state(2));
             if (kind != 4 && kind != 5) continue;
             const caller = word(12, op, 5);
             if (caller == 0) continue;

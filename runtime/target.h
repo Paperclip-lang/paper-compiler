@@ -15,6 +15,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef P_ASYNC
+#include "async.h"
+#endif
+
 typedef struct { const char *path; int line, column; } P_site;
 #ifndef P_MEMORY_DOMAINS
 typedef struct { const unsigned char *data; uint64_t length; bool owned; } P_string;

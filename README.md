@@ -35,10 +35,18 @@ Owned values stay within one domain. Each manager instance has its own identity.
 
 The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`, `memoryEvictions`, `memoryReadBytes`, `memoryWriteBytes` and `memoryBudget`. Run the reference example with `./bin/paper run ../paper-lang/examples/domains.paper -O2`. Native builds link the memory runtime automatically. For manual LLVM bitcode linking, use `clang domains.bc runtime/memory.c -lm -o domains`. For generated C, also include `-I runtime`. The [memory ABI](runtime/memory.h) and implementation are vendored from `paper-lang` at `28c398f`.
 
-The remaining parity work covers async channels, OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
+### Async functions and typed channels
+
+An `async function` schedules a task when called from another async function. The caller owns a `Promise<T>` and consumes it with `await`, `cancel(task)` or scope exit. Async functions can return `T` or annotate the result as `Promise<T>`. An await can stand alone or be the entire initializer, simple local assignment value or return value. The executor runs cooperatively on one OS thread. Use `await yieldNow()` to give other tasks a turn. Live borrows and explicit memory selections cannot cross suspension.
+
+Bind `new Channel<T>(capacity)` to a `const` inside an async function. Channel parameters retain an endpoint. `await channel.send(value)` waits for space and returns whether the message was accepted. Managed messages transfer ownership. `await channel.receive()` waits for a message and takes ownership on delivery. `channel.close()` lets receivers drain queued values. Receiving from a closed, empty channel or reaching deadlock cancels the task tree and reports a runtime error.
+
+Native builds automatically link the scheduler. When manually linking emitted C or LLVM artifacts, add `runtime/async.c` and add `runtime/memory.c` if the program uses explicit memory managers. The scheduler is vendored from `paper-lang` at `28c398f`. Run the reference pipeline with `./bin/paper run ../paper-lang/examples/pipeline.paper -O2`.
+
+The remaining parity work covers OS threads, synchronization, `std:json`, native Windows bootstrap, and the reference HIR/MIR dumps.
 
 ## Source layout
 
 - `src/lexer.paper` tokenizes source. `src/symbols.paper` resolves imports, signatures and aggregate types.
-- `src/expressions.paper` and `src/statements.paper` check types and build control flow. `src/ownership.paper` verifies initialization and borrow liveness. `src/emitter.paper` emits C.
+- `src/expressions.paper` and `src/statements.paper` check types and build control flow. `src/ownership.paper` verifies initialization and borrow liveness. `src/emitter.paper` emits C and `src/async_emit.paper` generates resumable frames.
 - `runtime/bootstrap.c` handles file I/O, output and generic scratch storage. `runtime/target.h` provides checked arithmetic, OS calls and native ABI support to generated programs.

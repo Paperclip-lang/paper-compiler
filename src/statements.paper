@@ -1,16 +1,30 @@
+import { inAsyncBody, recordFrameLocal, cleanupFrameLocal, beginAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
 import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain } from "./domains";
-import { word, output, muteOutput } from "./platform";
+import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
 import { functionBody, functionFile, functionName, functionResult, functionPure, libraryName, arity, parameter,
-         parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
-import { localId, localMutable, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots } from "./scope";
+         functionAsync, asyncHandle, promiseType, channelType, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
+import { localId, localMutable, owner, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow } from "./ownership";
-import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer } from "./expressions";
+import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited } from "./expressions";
 import { fullExpr, returnExpr, assign, slotName, cType, declaration, cleanupAttribute, variable } from "./emitter";
 
-function binding(mutable: bool): void {
+function rightHand(ty: i32, canAwait: bool): i32 {
+    if (canAwait && startsAwait()) return awaitExpression(ty);
+    return expression(ty);
+}
+
+function dropScope(floor: i32): void {
+    dropSlots(floor);
+    if (!inAsyncBody()) return;
+    for (let row = size(8); row > floor; row--) {
+        if (owner(row)) cleanupFrameLocal(row);
+    }
+}
+
+function binding(mutable: bool, canAwait: bool): void {
     const token = name();
     let ty = -1;
     if (accept(":") && !accept("auto")) ty = readType(false);
@@ -19,43 +33,65 @@ function binding(mutable: bool): void {
         if (startsManagerInitializer()) {
             if (mutable || ty >= 0) tokenError(token, "declare a memory manager with an inferred const initializer");
             init = managerInitializer();
-        } else init = expression(ty);
+        } else if (startsChannelInitializer()) {
+            if (mutable) tokenError(token, "declare a channel with a const and a new Channel<T>(capacity) initializer");
+            init = channelInitializer(ty);
+        } else init = rightHand(ty, canAwait);
         ty = nodeType(init);
     } else if (!mutable || ty < 0) {
         tokenError(token, "declaration requires an initializer or a typed let");
     }
     if (ty == 0) tokenError(token, "cannot store a void result");
     const row = declareLocal(token, ty, mutable, state(6));
-    cType(ty);
-    output(" ");
-    slotName(row);
-    let own = false;
+    let owned = managerType(ty);
     let borrowedFrom = 0;
-    if (managerType(ty)) output(" __attribute__((cleanup(P_close_manager)))");
-    if (managed(ty)) {
-        own = init == 0 || ownsExpr(init);
-        if (own) {
-            markOwner(row);
+    if (channelType(ty)) {
+        if (init == 0 || nodeKind(init) != 29) tokenError(token, "declare a channel with a const and a new Channel<T>(capacity) initializer");
+        owned = true;
+    } else if (promiseType(ty)) {
+        if (!inAsyncBody()) tokenError(token, "task bindings require an async function");
+        if (init != 0) requireOwned(init);
+        owned = true;
+    } else if (managed(ty)) {
+        owned = init == 0 || ownsExpr(init);
+        if (owned) {
             setLocalDomain(row, ambientDomain());
             if (init != 0) requireDomain(init, ambientDomain());
-            cleanupAttribute(ty);
         } else {
             borrowedFrom = rootOf(init);
             if (borrowedFrom == 0) tokenError(token, "cannot bind a borrow of a temporary");
             setLocalDomain(row, localDomain(borrowedFrom));
         }
     }
+    if (owned) markOwner(row);
+    if (inAsyncBody()) {
+        recordFrameLocal(row, owned);
+        if (init != 0 && awaited(init)) emitAwait(init);
+    } else {
+        cType(ty);
+        output(" ");
+        slotName(row);
+        if (managerType(ty)) output(" __attribute__((cleanup(P_close_manager)))");
+        else if (owned) cleanupAttribute(ty);
+    }
     if (init != 0) {
+        if (inAsyncBody()) slotName(row);
         output("=");
         fullExpr(init, false);
         if (borrowedFrom != 0) bindAlias(row, borrowedFrom, token);
         markInitialized(row, token);
-    } else if (own) output("={0}");
+    } else if (owned && !inAsyncBody()) output("={0}");
 }
 
-function simple(allowBinding: bool): void {
+function simple(allowBinding: bool, canAwait: bool): void {
     if (allowBinding && (at("let") || at("const"))) {
-        binding(tokenText(next(), "let"));
+        binding(tokenText(next(), "let"), canAwait);
+        return;
+    }
+    if (canAwait && startsAwait()) {
+        const node = awaitExpression(-1);
+        emitAwait(node);
+        if (managed(nodeType(node))) fullExpr(node, true);
         return;
     }
     const lhs = expression(-1);
@@ -70,11 +106,14 @@ function simple(allowBinding: bool): void {
         const rebind = nodeKind(lhs) == 5;
         if (rebind && !localMutable(nodeA(lhs))) tokenError(op, "cannot rebind a const");
         let value = 0;
-        if (!tokenText(op, "++") && !tokenText(op, "--")) value = expression(ty);
+        if (channelType(ty)) tokenError(op, "channel bindings cannot be assigned");
+        if (!tokenText(op, "++") && !tokenText(op, "--")) value = rightHand(ty, canAwait && plain && rebind);
         if (managed(ty)) {
             requireOwned(value);
             requireDomain(value, localDomain(rootOf(lhs)));
         }
+        if (promiseType(ty)) requireOwned(value);
+        if (value != 0 && awaited(value)) emitAwait(value);
         assign(lhs, op, value);
         if (rebind) markInitialized(nodeA(lhs), op);
     } else {
@@ -107,15 +146,15 @@ function block(top: bool): bool {
     if (top) setState(6, state(7));
     else setState(6, locals);
     output("{\n");
-    if (top) consumeParameters();
+    if (top && !inAsyncBody()) consumeParameters();
     let falls = true;
     while (!accept("}")) {
         const child = statement();
         falls = falls && child;
     }
+    if (top) dropScope(state(7));
+    else dropScope(locals);
     output("}\n");
-    if (top) dropSlots(state(7));
-    else dropSlots(locals);
     resize(8, locals);
     setState(6, oldFloor);
     return falls;
@@ -128,8 +167,8 @@ function body(): bool {
     setState(6, locals);
     output("{");
     const falls = statement();
+    dropScope(locals);
     output("}\n");
-    dropSlots(locals);
     resize(8, locals);
     setState(6, oldFloor);
     return falls;
@@ -141,7 +180,9 @@ function condition(): void {
     need(")");
 }
 
-function loopBody(breakTo: i32, continueTo: i32): void {
+function loopBody(breakTo: i32, continueTo: i32, stepLabel: i32): void {
+    const previousLabel = word(0, 3, 2);
+    store(0, 3, 2, stepLabel);
     const priorBreak = state(11);
     const priorContinue = state(12);
     const priorFloor = state(13);
@@ -154,17 +195,21 @@ function loopBody(breakTo: i32, continueTo: i32): void {
     setState(11, priorBreak);
     setState(12, priorContinue);
     setState(13, priorFloor);
+    store(0, 3, 2, previousLabel);
 }
 
 function forLoop(): void {
     const locals = size(8);
     const oldFloor = state(6);
     setState(6, locals);
-    need("(");
-    output("for(");
-    if (!at(";")) simple(true);
+    const resumable = inAsyncBody();
+    const label = need("(");
+    if (resumable) output("{");
+    else output("for(");
+    if (!at(";")) simple(true, resumable);
     need(";");
     output(";");
+    if (resumable) output("for(;;){");
 
     const testBlock = flowBlock();
     const bodyBlock = flowBlock();
@@ -173,24 +218,44 @@ function forLoop(): void {
     flowJump(testBlock);
     selectFlow(testBlock);
     if (!at(";")) {
+        if (resumable) output("if(!");
         fullExpr(expression(1), false);
+        if (resumable) output(")break;");
         flowBranch(bodyBlock, endBlock);
     } else flowJump(bodyBlock);
     need(";");
-    output(";");
+    if (resumable) {
+        output("goto ");
+        variable("p_loop_body", label);
+        output(";");
+        variable("p_loop_step", label);
+        output(":;");
+    } else output(";");
 
-    // C prints the step before the body, while the graph follows execution order.
+    // Parse the step before the body. The graph follows execution order.
     selectFlow(stepBlock);
-    if (!at(")")) simple(false);
+    if (!at(")")) simple(false, resumable);
     flowJump(testBlock);
     need(")");
-    output(")");
+    if (resumable) {
+        output(";continue;");
+        variable("p_loop_body", label);
+        output(":;");
+    } else output(")");
 
     selectFlow(bodyBlock);
-    loopBody(endBlock, stepBlock);
+    let stepLabel = 0;
+    if (resumable) stepLabel = label;
+    loopBody(endBlock, stepBlock, stepLabel);
     flowJump(stepBlock);
     selectFlow(endBlock);
-    dropSlots(locals);
+    if (resumable) {
+        output("goto ");
+        variable("p_loop_step", label);
+        output(";}");
+    }
+    dropScope(locals);
+    if (resumable) output("}");
     resize(8, locals);
     setState(6, oldFloor);
 }
@@ -206,7 +271,7 @@ function whileLoop(): void {
     output(")");
     flowBranch(bodyBlock, endBlock);
     selectFlow(bodyBlock);
-    loopBody(endBlock, testBlock);
+    loopBody(endBlock, testBlock, 0);
     flowJump(testBlock);
     selectFlow(endBlock);
 }
@@ -263,12 +328,18 @@ function statement(): bool {
     if (at("break") || at("continue")) {
         const token = next();
         if (state(3) == 0) tokenError(token, "loop control requires an enclosing loop");
-        dropSlots(state(13));
+        dropScope(state(13));
         if (tokenText(token, "break")) {
             output("break;\n");
             flowJump(state(11));
         } else {
-            output("continue;\n");
+            const label = word(0, 3, 2);
+            if (label == 0) output("continue;\n");
+            else {
+                output("goto ");
+                variable("p_loop_step", label);
+                output(";\n");
+            }
             flowJump(state(12));
         }
         need(";");
@@ -279,26 +350,30 @@ function statement(): bool {
         if (at(";")) {
             if (ty > 0) tokenError(cursor(), "expected a return value");
             if (ty < 0) setState(8, 0);
-            output("return;\n");
+            if (!inAsyncBody()) output("return;\n");
         } else {
             if (ty == 0) tokenError(cursor(), "void function cannot return a value");
-            const result = expression(ty);
+            const result = rightHand(ty, true);
+            if (asyncHandle(nodeType(result))) tokenError(nodeToken(result), "async handles cannot be returned");
             if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
             if (ty < 0) setState(8, nodeType(result));
             if (managed(nodeType(result))) {
                 requireOwned(result);
                 requireDomain(result, 0);
             }
-            output("return ");
+            if (awaited(result)) emitAwait(result);
+            if (inAsyncBody()) output("p_f->result=");
+            else output("return ");
             returnExpr(result);
             output(";\n");
         }
         need(";");
-        dropSlots(state(7));
+        dropScope(state(7));
+        if (inAsyncBody()) output("return 1;\n");
         selectFlow(0);
         return false;
     }
-    simple(true);
+    simple(true, true);
     need(";");
     output(";\n");
     return true;
@@ -306,6 +381,10 @@ function statement(): bool {
 
 function compileFunction(fn: i32, inferResult: bool): void {
     const priorDomain = ambientDomain();
+    const priorAwait = word(0, 3, 1);
+    const priorLabel = word(0, 3, 2);
+    store(0, 3, 1, 0);
+    store(0, 3, 2, 0);
     selectDomain(0);
     const priorToken = cursor();
     const priorFile = currentFile();
@@ -327,11 +406,17 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(7, locals);
     setState(8, functionResult(fn));
     startFlow();
+    if (functionAsync(fn)) beginAsyncBody(fn);
     for (let i = 0; i < arity(fn); i++) {
         const param = parameter(fn, i);
         const token = parameterName(param);
         const row = declareLocal(token, parameterType(param), false, locals);
         markInitialized(row, token);
+        if (functionAsync(fn)) {
+            const owned = parameterConsumes(param) || channelType(parameterType(param));
+            if (owned) markOwner(row);
+            recordFrameLocal(row, owned);
+        }
         if (managed(parameterType(param)) && !parameterConsumes(param)) {
             setBorrowParameter(row, param);
             setLocalDomain(row, -1);
@@ -339,8 +424,9 @@ function compileFunction(fn: i32, inferResult: bool): void {
     }
     seek(functionBody(fn));
     setFile(functionFile(fn));
-    if (!inferResult) declaration(fn);
+    if (!inferResult && !functionAsync(fn)) declaration(fn);
     const falls = block(true);
+    if (functionAsync(fn)) endAsyncBody(fn);
     let result = state(8);
     if (result < 0) result = 0;
     if (functionPure(fn) && managed(result)) tokenError(functionName(fn), "pure functions cannot return managed values");
@@ -360,6 +446,8 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(8, priorResult);
     selectFlow(priorFlow);
     selectDomain(priorDomain);
+    store(0, 3, 1, priorAwait);
+    store(0, 3, 2, priorLabel);
 }
 
 export function inferFunction(fn: i32, token: i32): void {

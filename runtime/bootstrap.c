@@ -189,6 +189,7 @@ void paper_commit_output(void) {
 }
 
 void paper_write_path(int32_t file) {
+    if (muted && !reporting) return;
     const unsigned char *path = (const unsigned char *)find_source(file)->path;
     FILE *stream = output();
     if (fputc('"', stream) == EOF) io_error("compiler output");

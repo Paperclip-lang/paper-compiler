@@ -32,7 +32,7 @@ export function startFlow(): void {
     selectFlow(flowBlock());
 }
 
-// Event kinds: initialize, forget, use, access, begin loan, keep loan.
+// Event kinds: initialize, forget, use, access, begin loan, keep loan, suspend.
 function event(kind: i32, subject: i32, token: i32): i32 {
     const block = state(9);
     if (block == 0) return 0;
@@ -52,6 +52,7 @@ function event(kind: i32, subject: i32, token: i32): i32 {
 export function initializeFlow(slot: i32, token: i32): void { event(1, slot, token); }
 export function forgetFlow(slot: i32, token: i32): void { event(2, slot, token); }
 export function useFlow(slot: i32, token: i32): void { event(3, slot, token); }
+export function suspendFlow(token: i32): void { event(7, 0, token); }
 
 function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, param: i32): i32 {
     const row = event(kind, root, token);
@@ -219,6 +220,7 @@ function verifyLoan(loan: i32): void {
             const kind = word(12, op, 0);
             if (op == origin) live = false;
             if (kind == 6 && word(12, op, 1) == loan) live = true;
+            if (live && kind == 7) tokenError(word(12, op, 2), "a live borrow cannot cross await");
             if (live && (kind == 4 || kind == 5) && word(12, op, 1) == root &&
                 (exclusive || accessWrites(op))) {
                 tokenError(word(12, op, 2), "conflicting access while a borrow is live");

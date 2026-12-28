@@ -110,6 +110,7 @@ export function arity(id: i32): i32 { return word(4, id, 6); }
 export function functionBody(id: i32): i32 { return word(4, id, 7); }
 export function libraryName(id: i32): i32 { return word(4, id, 8); }
 export function foreignName(id: i32): i32 { return word(4, id, 9); }
+export function functionAsync(id: i32): bool { return word(4, id, 13) != 0; }
 export function functionPure(id: i32): bool { return word(4, id, 10) != 0; }
 export function dropReceiver(id: i32): i32 { return word(4, id, 12); }
 export function parameterName(id: i32): i32 { return word(5, id, 0); }
@@ -122,6 +123,15 @@ export function aggregateKind(ty: i32): i32 {
     if (ty <= 14 || temporal(ty) || managerType(ty)) return 0;
     return word(6, ty - 14, 0);
 }
+export function promiseType(ty: i32): bool { return aggregateKind(ty) == 5; }
+export function channelType(ty: i32): bool { return aggregateKind(ty) == 6; }
+export function asyncHandle(ty: i32): bool { return promiseType(ty) || channelType(ty); }
+export function asyncName(token: i32): bool {
+    return tokenText(token, "Promise") || tokenText(token, "Channel") ||
+        tokenText(token, "cancel") || tokenText(token, "yieldNow") || tokenText(token, "await") || tokenText(token, "async");
+}
+export function asyncEnabled(): bool { return word(0, 3, 0) != 0; }
+
 export function aggregateName(ty: i32): i32 { return word(6, ty - 14, 1); }
 export function element(ty: i32): i32 { return word(6, ty - 14, 3); }
 export function length(ty: i32): i32 { return word(6, ty - 14, 4); }
@@ -194,7 +204,7 @@ function findType(file: i32, token: i32): i32 {
 }
 
 function reserved(token: i32): bool {
-    return builtin(token) >= 0 || managerKind(token) >= 0 || counterKind(token) >= 0 || tokenText(token, "auto") ||
+    return builtin(token) >= 0 || asyncName(token) || managerKind(token) >= 0 || counterKind(token) >= 0 || tokenText(token, "auto") ||
         tokenText(token, "print") || tokenText(token, "writeByte") || tokenText(token, "zero");
 }
 
@@ -257,8 +267,9 @@ function collect(): void {
         }
         const exported = accept("export");
         const isPure = accept("pure");
+        const isAsync = accept("async");
         const foreign = accept("extern");
-        if (!isPure && !foreign && (at("struct") || at("class"))) {
+        if (!isPure && !isAsync && !foreign && (at("struct") || at("class"))) {
             const kind = next();
             const token = name();
             checkName(currentFile(), token, false);
@@ -279,6 +290,11 @@ function collect(): void {
             if (exported) store(4, row, 2, 1);
             store(4, row, 3, cursor());
             if (isPure) store(4, row, 10, 1);
+            if (isAsync) {
+                if (isPure || foreign) tokenError(token, "async functions cannot be pure or extern");
+                store(4, row, 13, 1);
+                store(0, 3, 0, 1);
+            }
             balanced("(", ")");
             if (foreign) {
                 if (isPure) tokenError(token, "extern functions cannot be pure");
@@ -318,6 +334,10 @@ export function collectModules(): void {
 export function arrayType(item: i32, count: i32, token: i32): i32 {
     let kind = 2;
     if (count < 0) kind = 4;
+    return containerType(kind, item, count, token);
+}
+
+export function containerType(kind: i32, item: i32, count: i32, token: i32): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
         if (aggregateKind(ty) == kind && element(ty) == item && length(ty) == count) return ty;
@@ -333,13 +353,22 @@ export function arrayType(item: i32, count: i32, token: i32): i32 {
 export function readType(allowVoid: bool): i32 {
     const token = name();
     let ty = builtin(token);
-    if (ty < 0) {
+    if (tokenText(token, "Promise") || tokenText(token, "Channel")) {
+        const channel = tokenText(token, "Channel");
+        need("<");
+        const item = readType(!channel);
+        need(">");
+        if (asyncHandle(item)) tokenError(token, "async handles cannot be nested");
+        let kind = 5;
+        if (channel) kind = 6;
+        ty = containerType(kind, item, 0, token);
+    } else if (ty < 0) {
         ty = findType(currentFile(), token);
         if (ty == 0) tokenError(token, "unknown or unsupported type");
     }
     if (ty == 0 && !allowVoid) tokenError(token, "void is only valid as a function result");
     while (accept("[")) {
-        if (ty == 0) tokenError(token, "arrays cannot contain void");
+        if (ty == 0 || asyncHandle(ty)) tokenError(token, "arrays cannot contain void or async handles");
         if (accept("]")) {
             ty = arrayType(ty, -1, token);
             continue;
@@ -389,6 +418,7 @@ function readFields(ty: i32): void {
         }
         need(":");
         const item = readType(false);
+        if (asyncHandle(item)) tokenError(token, "async handles cannot be stored in fields");
         if (aggregateKind(ty) == 1 && managed(item)) tokenError(token, "value structs require copyable fields");
         const id = append(7);
         store(7, id, 0, token);
@@ -425,6 +455,9 @@ function readSignature(id: i32): void {
         store(5, param, 0, token);
         const ty = readType(false);
         if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
+        if (promiseType(ty)) tokenError(token, "task handles cannot be passed as arguments");
+        if (channelType(ty) && (!functionAsync(id) || consumes)) tokenError(token, "channel parameters require an async function and retain their own endpoint");
+        if (functionAsync(id) && managed(ty) && !consumes) tokenError(token, "async functions cannot capture borrowed parameters; use a move parameter");
         if (functionPure(id) && managed(ty)) tokenError(token, "pure functions cannot access managed parameters");
         store(5, param, 1, ty);
         if (consumes && managed(ty)) store(5, param, 2, 1);
@@ -434,6 +467,8 @@ function readSignature(id: i32): void {
     need(")");
     let result = -1;
     if (accept(":") && !accept("auto")) result = readType(true);
+    if (functionAsync(id) && promiseType(result)) result = element(result);
+    if (asyncHandle(result)) tokenError(functionName(id), "async handles cannot be returned");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     if (functionPure(id) && managed(result)) tokenError(functionName(id), "pure functions cannot return managed values");
     store(4, id, 4, result);

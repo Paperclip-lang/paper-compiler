@@ -1,0 +1,278 @@
+import { word, store, output, outputNumber, outputPath } from "./platform";
+import { size, append, state } from "./table";
+import { tokenFile, tokenLine, tokenColumn } from "./lexer";
+import { functionAsync, functionName, functionResult, arity, parameter, parameterType, channelType, promiseType, managed } from "./symbols";
+import { domainsEnabled } from "./domains";
+import { localId, localType, readSlot } from "./scope";
+import { suspendFlow } from "./ownership";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB } from "./expressions";
+import { cType, variable, slotName, fullExpr, declaration } from "./emitter";
+
+export function inAsyncBody(): bool { return functionAsync(state(2)); }
+
+// Table 15 lists the C frame members in lexical order. The frame is zeroed
+// on entry, and scope exits clear dropped members so cancellation can walk
+// the same layout in reverse without visiting the original scope structure.
+function frameMember(kind: i32, id: i32, ty: i32, owned: bool): void {
+    if (state(14) == 0 || state(10) != 0) return;
+    const row = append(15);
+    store(15, row, 0, kind);
+    store(15, row, 1, id);
+    store(15, row, 2, ty);
+    if (owned) store(15, row, 3, 1);
+}
+
+export function recordFrameLocal(row: i32, owned: bool): void {
+    frameMember(0, localId(row), localType(row), owned);
+}
+
+export function beginAsyncBody(fn: i32): void {
+    store(4, fn, 14, size(15) + 1);
+    output("static int ");
+    variable("p_step", fn);
+    output("(void *frame,int cancel){");
+    variable("P_frame", fn);
+    output(" *p_f=frame;if(cancel){");
+    variable("p_cancel", fn);
+    output("(p_f);return 1;}switch(p_f->pc){case 0:;\n");
+}
+
+export function endAsyncBody(fn: i32): void {
+    store(4, fn, 15, size(15));
+    output("return 1;default:abort();}}\n");
+}
+
+function memberName(kind: i32, id: i32): void {
+    if (kind == 0) variable("p_l", id);
+    else if (kind == 1) variable("p_pending", id);
+    else variable("p_awaited", id);
+}
+
+function frameAddress(kind: i32, id: i32): void {
+    output("p_f->");
+    memberName(kind, id);
+}
+
+function cleanupMember(kind: i32, id: i32, ty: i32): void {
+    if (managed(ty)) {
+        variable("P_drop", ty);
+        output("(");
+        frameAddress(kind, id);
+        output(");");
+        frameAddress(kind, id);
+        output("=(");
+        cType(ty);
+        output("){0};\n");
+        return;
+    }
+    if (channelType(ty)) output("P_cleanup_channel(&");
+    else if (promiseType(ty)) output("P_cleanup_task(&");
+    else {
+        output("if(");
+        frameAddress(kind, id);
+        output("){P_close_manager(&");
+        frameAddress(kind, id);
+        output(");");
+        frameAddress(kind, id);
+        output("=NULL;}\n");
+        return;
+    }
+    frameAddress(kind, id);
+    output(");\n");
+}
+
+export function cleanupFrameLocal(row: i32): void {
+    cleanupMember(0, localId(row), localType(row));
+}
+
+export function asyncSite(token: i32): void {
+    // The scheduler may report this location after the step has returned.
+    outputPath(tokenFile(token));
+    output("\":");
+    outputNumber(tokenLine(token));
+    output(":");
+    outputNumber(tokenColumn(token));
+    output("\"");
+}
+
+function dropCallback(ty: i32): void {
+    if (managed(ty)) variable("p_async_drop", ty);
+    else output("NULL");
+}
+
+export function asyncDropCallback(ty: i32): void {
+    output("static void ");
+    dropCallback(ty);
+    output("(void *slot){");
+    variable("P_drop", ty);
+    output("(*(");
+    cType(ty);
+    output(" *)slot);}\n");
+}
+
+export function emitChannel(node: i32, item: i32): void {
+    output("paper_channel_new(");
+    fullExpr(nodeA(node), false);
+    output(",sizeof(");
+    cType(item);
+    output("),");
+    dropCallback(item);
+    output(",");
+    asyncSite(nodeToken(node));
+    output(")");
+}
+
+// These labels live in the enclosing step's switch. An await must be
+// emitted before its surrounding full expression so no temporary C scope
+// is entered from the switch on resume.
+function resumeLabel(node: i32, yields: bool): void {
+    output("p_f->pc=");
+    outputNumber(node);
+    if (yields) output(";return 2");
+    output(";case ");
+    outputNumber(node);
+    output(":;\n");
+}
+
+export function emitAwait(node: i32): void {
+    const kind = nodeKind(node);
+    const ty = nodeType(node);
+    const operand = nodeA(node);
+    const message = nodeB(node);
+    if (kind == 31 || kind == 32) readSlot(nodeA(operand), nodeToken(operand));
+    if (kind == 30 || kind == 31) {
+        let pending = operand;
+        if (kind == 31) pending = message;
+        const pendingType = nodeType(pending);
+        frameMember(1, node, pendingType, promiseType(pendingType) || managed(pendingType));
+        frameAddress(1, node);
+        output("=");
+        fullExpr(pending, false);
+        output(";\n");
+    }
+    if (ty != 0) frameMember(2, node, ty, false);
+    suspendFlow(nodeToken(node));
+    resumeLabel(node, kind == 33);
+    store(9, node, 10, 1);
+    if (kind == 33) return;
+    if (kind == 31) {
+        output("{int sent=paper_channel_send(");
+        slotName(nodeA(operand));
+        output(",&");
+        frameAddress(1, node);
+        output(");if(!sent)return 0;");
+        // A closed channel destroys the message itself. The pending slot
+        // must be cleared on both successful delivery and rejection.
+        frameAddress(1, node);
+        output("=(");
+        cType(nodeType(message));
+        output("){0};");
+        frameAddress(2, node);
+        output("=sent==1;}\n");
+    } else {
+        if (kind == 30) {
+            output("if(!paper_task_take(&");
+            frameAddress(1, node);
+        } else {
+            output("if(!paper_channel_receive(");
+            slotName(nodeA(operand));
+        }
+        output(",");
+        if (ty == 0) output("NULL");
+        else {
+            output("&");
+            frameAddress(2, node);
+        }
+        if (kind == 32) {
+            output(",");
+            asyncSite(nodeToken(node));
+        }
+        output("))return 0;\n");
+    }
+}
+
+export function awaitResult(node: i32): void {
+    const ty = nodeType(node);
+    if (ty == 0) output("(void)0");
+    else if (managed(ty)) {
+        variable("P_take", ty);
+        output("(&");
+        frameAddress(2, node);
+        output(")");
+    } else frameAddress(2, node);
+}
+
+export function asyncScaffold(fn: i32): void {
+    const result = functionResult(fn);
+    const first = word(4, fn, 14);
+    const last = word(4, fn, 15);
+    output("typedef struct {int pc;");
+    if (result != 0) {
+        cType(result);
+        output(" result;");
+    }
+    for (let row = first; row <= last; row++) {
+        cType(word(15, row, 2));
+        output(" ");
+        memberName(word(15, row, 0), word(15, row, 1));
+        output(";");
+    }
+    output("} ");
+    variable("P_frame", fn);
+    output(";\nstatic int ");
+    variable("p_step", fn);
+    output("(void *,int);\nstatic void ");
+    variable("p_cancel", fn);
+    output("(");
+    variable("P_frame", fn);
+    output(" *p_f){");
+    for (let row = last; row >= first; row--) {
+        if (word(15, row, 3) != 0) cleanupMember(word(15, row, 0), word(15, row, 1), word(15, row, 2));
+    }
+    output("}\n");
+    declaration(fn);
+    output("{Task *task=paper_task_start(sizeof(");
+    variable("P_frame", fn);
+    if (result == 0) output("),0,0,");
+    else {
+        output("),offsetof(");
+        variable("P_frame", fn);
+        output(",result),sizeof(");
+        cType(result);
+        output("),");
+    }
+    variable("p_step", fn);
+    output(",");
+    dropCallback(result);
+    output(",");
+    asyncSite(functionName(fn));
+    output(");");
+    variable("P_frame", fn);
+    output(" *p_f=paper_task_frame(task);");
+    for (let i = 0; i < arity(fn); i++) {
+        if (channelType(parameterType(parameter(fn, i)))) {
+            output("paper_channel_retain(");
+            variable("p_l", i + 1);
+            output(");");
+        }
+        frameAddress(0, i + 1);
+        output("=");
+        variable("p_l", i + 1);
+        output(";");
+    }
+    output("return task;}\n");
+}
+
+export function asyncMain(entry: i32): void {
+    const result = functionResult(entry);
+    if (result != 0) output("int32_t result;");
+    output("Task *root=");
+    variable("p_fn", entry);
+    if (domainsEnabled()) output("(NULL);");
+    else output("();");
+    if (result != 0) output("int failed=paper_task_run(root,&result,");
+    else output("return paper_task_run(root,NULL,");
+    asyncSite(functionName(entry));
+    output(");");
+    if (result != 0) output("return failed?failed:result;");
+}

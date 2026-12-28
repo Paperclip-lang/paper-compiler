@@ -139,7 +139,7 @@ test("reports invalid source before native compilation", () => {
     ["function main(): void { let x: i64[200000] = zero(); }", /aggregate exceeds the 1 MiB value limit/],
     ["function main(): void { break; }", /enclosing loop/],
     ['import { nope } from "./missing.paper"; function main(): void {}', /cannot resolve source file/],
-    ["async function main(): void {}", /supported module declaration/],
+    ["thread function main(): void {}", /supported module declaration/],
     ['import { Instant } from "std:time"; struct Snapshot { stamp: Instant; } ' +
       'function main(): void { const sample: Snapshot = zero(); }', /zero-initializable type/],
   ];

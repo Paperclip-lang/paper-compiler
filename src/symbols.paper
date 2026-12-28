@@ -340,11 +340,11 @@ function collect(): void {
                 enableSynchronization();
             }
             if (isLocal) {
-                if (isPure || foreign) tokenError(token, "local functions have a local effect");
+                if (foreign) tokenError(token, "local functions need a Paper body");
                 store(16, row, 1, 1);
             }
             if (isAsync) {
-                if (isPure || foreign) tokenError(token, "async functions cannot be pure or extern");
+                if (foreign) tokenError(token, "async functions need a Paper body");
                 store(4, row, 13, 1);
                 store(0, 3, 0, 1);
             }
@@ -518,7 +518,6 @@ function readSignature(id: i32): void {
         if (functionThread(id) && (managed(ty) || channelType(ty))) tokenError(token, "thread parameters require copyable data or synchronization handles");
         if (channelType(ty) && (!functionAsync(id) || consumes)) tokenError(token, "channel parameters require an async function and retain their own endpoint");
         if (functionAsync(id) && managed(ty) && !consumes) tokenError(token, "async functions cannot capture borrowed parameters; use a move parameter");
-        if (functionPure(id) && managed(ty)) tokenError(token, "pure functions cannot access managed parameters");
         store(5, param, 1, ty);
         if (consumes && managed(ty)) store(5, param, 2, 1);
         count++;
@@ -531,7 +530,6 @@ function readSignature(id: i32): void {
     if (handleType(result)) tokenError(functionName(id), "handles cannot be returned");
     if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
-    if (functionPure(id) && managed(result)) tokenError(functionName(id), "pure functions cannot return managed values");
     store(4, id, 4, result);
     store(4, id, 5, start);
     store(4, id, 6, count);

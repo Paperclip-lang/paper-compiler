@@ -198,3 +198,26 @@ void paper_write_path(int32_t file) {
     }
     if (fputc('"', stream) == EOF) io_error("compiler output");
 }
+
+int32_t paper_ir_stage(void) {
+    const char *stage = getenv("PAPER_BOOT_IR");
+    if (stage && !strcmp(stage, "hir")) return 1;
+    if (stage && !strcmp(stage, "mir")) return 2;
+    return 0;
+}
+
+void paper_write_json_path(int32_t file) {
+    if (muted && !reporting) return;
+    const unsigned char *path = (const unsigned char *)find_source(file)->path;
+    FILE *stream = output();
+    if (fputc('"', stream) == EOF) io_error("compiler output");
+    for (; *path; path++) {
+        if (*path < 32) {
+            if (fprintf(stream, "\\u%04x", (unsigned)*path) < 0) io_error("compiler output");
+        } else {
+            if ((*path == '"' || *path == '\\') && fputc('\\', stream) == EOF) io_error("compiler output");
+            if (fputc(*path, stream) == EOF) io_error("compiler output");
+        }
+    }
+    if (fputc('"', stream) == EOF) io_error("compiler output");
+}

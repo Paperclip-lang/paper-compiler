@@ -1,0 +1,56 @@
+import { word, store } from "./platform";
+
+// The current function's statement tree uses table 21. Local declarations
+// use their stable function-local identities in table 22.
+export function irStage(): i32 { return word(0, 7, 0); }
+export function selectIrStage(stage: i32): void { store(0, 7, 0, stage); }
+
+export function resetIrRecords(): void {
+    store(0, 7, 1, 0);
+    store(0, 7, 2, 0);
+}
+
+export function beginStatement(kind: i32, token: i32): i32 {
+    if (irStage() != 1) return 0;
+    const parent = word(0, 7, 1);
+    const row = word(0, 7, 2) + 1;
+    store(0, 7, 1, row);
+    store(0, 7, 2, row);
+    for (let col = 2; col <= 7; col++) store(21, row, col, 0);
+    store(21, row, 0, kind);
+    store(21, row, 1, token);
+    if (parent != 0) {
+        const previous = word(21, parent, 3);
+        if (previous == 0) store(21, parent, 2, row);
+        else store(21, previous, 4, row);
+        store(21, parent, 3, row);
+    }
+    return parent;
+}
+
+export function statementData(first: i32, second: i32, detail: i32): void {
+    if (irStage() != 1) return;
+    const row = word(0, 7, 1);
+    store(21, row, 5, first);
+    store(21, row, 6, second);
+    store(21, row, 7, detail);
+}
+
+export function endStatement(parent: i32): void {
+    if (irStage() == 1) store(0, 7, 1, parent);
+}
+
+export function recordIrLocal(row: i32): void {
+    if (irStage() == 0) return;
+    const id = word(8, row, 4);
+    store(22, id, 0, word(8, row, 0));
+    store(22, id, 1, word(8, row, 1));
+    store(22, id, 2, word(8, row, 2));
+    store(22, id, 3, word(8, row, 5));
+    const alias = word(8, row, 6);
+    let root = id;
+    if (alias != 0) root = word(8, alias, 4);
+    store(22, id, 4, root);
+    store(22, id, 5, word(8, row, 9));
+    store(22, id, 6, word(8, row, 10));
+}

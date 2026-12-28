@@ -6,9 +6,9 @@ import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError } from "./lexer";
 import { cursor, currentFile, at, next, accept, need, name } from "./cursor";
 import { aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
-         arity, findFunction, functionResult, functionPure, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
+         arity, findFunction, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
-import { findLocal, localType, guardMode } from "./scope";
+import { findLocal, localType, localId, guardMode } from "./scope";
 
 // Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
 // as an item in an argument or aggregate list.
@@ -30,6 +30,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
     store(9, node, 6, 0);
     store(9, node, 7, 0);
     store(9, node, 10, 0);
+    if (kind == 5 || kind == 24) store(9, node, 12, localId(a));
     return node;
 }
 
@@ -155,7 +156,6 @@ function builtinCall(token: i32, hint: i32): i32 {
         if (!zeroable(hint)) tokenError(token, "zero() requires a zero-initializable type");
         return make(14, hint, token, 0, 0);
     }
-    if (functionPure(state(2))) tokenError(token, "output is not allowed in a pure function");
     if (tokenText(token, "writeByte")) {
         const item = expression(6);
         need(")");
@@ -180,11 +180,6 @@ function takeTask(item: i32, token: i32): i32 {
     return item;
 }
 
-export function requireSynchronization(token: i32, effect: string): void {
-    if (functionPure(state(2))) tokenError(token, effect);
-    enableSynchronization();
-}
-
 function spawnCall(token: i32): i32 {
     if (accept("(")) {
         const node = spawnCall(token);
@@ -205,13 +200,13 @@ function call(token: i32, hint: i32): i32 {
     if (findLocal(token) != 0) tokenError(token, "only calls to named functions are supported");
     if (tokenText(token, "zero") || tokenText(token, "print") || tokenText(token, "writeByte")) return builtinCall(token, hint);
     if (tokenText(token, "spawn")) {
-        requireSynchronization(token, "pure function has effects: thread");
+        enableSynchronization();
         const worker = spawnCall(token);
         need(")");
         return worker;
     }
     if (tokenText(token, "join")) {
-        requireSynchronization(token, "pure function has effects: thread");
+        enableSynchronization();
         let value = expression(-1);
         need(")");
         const ty = nodeType(value);
@@ -221,7 +216,7 @@ function call(token: i32, hint: i32): i32 {
         return make(35, element(ty), token, value, 0);
     }
     if (tokenText(token, "yieldThread")) {
-        requireSynchronization(token, "pure function has effects: thread");
+        enableSynchronization();
         need(")");
         return make(36, 0, token, 0, 0);
     }
@@ -240,7 +235,6 @@ function call(token: i32, hint: i32): i32 {
     const fn = findFunction(currentFile(), token);
     if (fn == 0) tokenError(token, "unknown function");
     if (libraryName(fn) != 0 && state(4) == 0) tokenError(token, "foreign call requires an unsafe block");
-    if (functionPure(state(2)) && !functionPure(fn)) tokenError(token, "pure functions require pure callees");
     if (functionAsync(fn)) requireAsync(token, "async call requires an async function");
     const args = argumentsFor(fn);
     if (functionResult(fn) < 0) inferFunction(fn, token);
@@ -256,7 +250,6 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     if ((isArray && wanted != 2 && !dynamic && !inferItems) || (!isArray && wanted != 1)) {
         tokenError(token, "aggregate literal requires a matching concrete type");
     }
-    if (dynamic && functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
     let itemType = -1;
     if (!inferItems && isArray) itemType = element(ty);
     let end = "}";
@@ -333,7 +326,6 @@ function clockMember(space: i32, method: i32): i32 {
         } else if (!tokenText(method, "elapsed")) {
             tokenError(method, "unknown Time function");
         }
-        if (count < 2 && functionPure(state(2))) tokenError(method, "clock reads are not allowed in a pure function");
     } else {
         hint = 9;
         if (tokenText(method, "toNanoseconds") || tokenText(method, "toMilliseconds") || tokenText(method, "toSeconds")) {
@@ -366,7 +358,6 @@ function jsonMember(method: i32): i32 {
     }
     const operation = jsonMethod(method);
     if (operation == 0) tokenError(method, "unknown JSON function");
-    if (functionPure(state(2))) tokenError(method, "JSON operations have memory effects");
     ensureJsonTypes(method);
     let hint = jsonValueType();
     if (operation == 1) hint = 14;
@@ -406,7 +397,6 @@ function standardMember(space: i32): i32 {
     } else {
         if (!(tokenText(method, "log") || tokenText(method, "info") || tokenText(method, "warn") ||
             tokenText(method, "error"))) tokenError(method, "unknown console function");
-        if (functionPure(state(2))) tokenError(method, "console output is not allowed in a pure function");
     }
     let head = 0;
     let tail = 0;
@@ -471,7 +461,6 @@ export function sharedInitializer(ty: i32): i32 {
         return node;
     }
     const token = need("new");
-    requireSynchronization(token, "pure function has effects: sync");
     const shared = readType(false);
     if (!sharedType(shared)) tokenError(token, "expected a synchronization handle");
     need("(");
@@ -508,7 +497,6 @@ export function managerInitializer(): i32 {
     }
     const token = next();
     const kind = managerKind(next());
-    if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
     enableDomains();
     need("(");
     let budget = 0;
@@ -525,7 +513,6 @@ function construct(token: i32): i32 {
     if (sharedKind(cursor()) != 0) tokenError(token, "declare a synchronization handle with a const constructor initializer");
     if (at("Channel")) tokenError(token, "declare a channel with a const and a new Channel<T>(capacity) initializer");
     if (managerKind(cursor()) >= 0) tokenError(token, "declare a memory manager with an inferred const initializer");
-    if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
     const ty = readType(false);
     if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
     if (jsonRecord(ty) != 0) tokenError(token, "JSON records cannot be constructed directly");
@@ -558,7 +545,6 @@ function primary(hint: i32): i32 {
     const kind = tokenKind(token);
     if (kind == 2 || kind == 3) return atom(token, hint);
     if (kind == 4) {
-        if (functionPure(state(2))) tokenError(token, "allocation is not allowed in a pure function");
         return make(4, 14, token, 0, 0);
     }
     if (tokenText(token, "new")) return construct(token);
@@ -618,7 +604,6 @@ function channelMember(channel: i32, member: i32): i32 {
 }
 
 function atomicMember(handle: i32, member: i32): i32 {
-    requireSynchronization(member, "pure function has effects: sync");
     if (aggregateKind(nodeType(handle)) != 9) tokenError(member, "use a lock block to access this handle");
     const payload = element(nodeType(handle));
     let result = payload;
@@ -652,7 +637,6 @@ function prefix(hint: i32): i32 {
         if (promiseType(ty) && tokenText(operator, "copy")) tokenError(operator, "cannot copy a task");
         if (threadType(ty) && tokenText(operator, "copy")) tokenError(operator, "cannot copy a thread");
         if (!managed(ty) && !linearHandle(ty)) return value;
-        if (functionPure(state(2))) tokenError(operator, "ownership transfer is not allowed in a pure function");
         if (tokenText(operator, "copy")) return make(19, ty, operator, value, 0);
         if (nodeKind(value) != 5) tokenError(operator, "move requires an owning local");
         return make(21, ty, operator, value, 0);

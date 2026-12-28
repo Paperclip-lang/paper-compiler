@@ -1,8 +1,9 @@
-import { markMemoryEffect, recordThreadCall } from "./thread_effects";
+import { irStage } from "./ir_records";
+import { markEffect, recordEffectCall, recordEffectAccess, recordDropEffects, memoryEffect } from "./effects";
 import { word, store } from "./platform";
 import { size, resize, state, setState, append } from "./table";
 import { tokenError } from "./lexer";
-import { parameterExclusive, markParameterExclusive } from "./symbols";
+import { parameterExclusive, markParameterExclusive, managed } from "./symbols";
 
 // The ownership graph is rebuilt for each function after its signature is known.
 // Table 10 holds basic blocks, table 12 lifetime events and table 13 loans.
@@ -10,7 +11,7 @@ import { parameterExclusive, markParameterExclusive } from "./symbols";
 export function flowBlock(): i32 {
     if (state(14) == 0) return 0;
     const block = append(10);
-    for (let column = 0; column < 7; column++) store(10, block, column, 0);
+    for (let column = 0; column < 11; column++) store(10, block, column, 0);
     return block;
 }
 
@@ -33,7 +34,7 @@ export function startFlow(): void {
     selectFlow(flowBlock());
 }
 
-// Event kinds: initialize, forget, use, access, begin loan, keep loan, suspend, call, memory.
+// Event kinds 1..10 cover lifetime, suspension, calls, effects and drops.
 function event(kind: i32, subject: i32, token: i32): i32 {
     const block = state(9);
     if (block == 0) return 0;
@@ -53,27 +54,69 @@ function event(kind: i32, subject: i32, token: i32): i32 {
 export function initializeFlow(slot: i32, token: i32): void { event(1, slot, token); }
 export function forgetFlow(slot: i32, token: i32): void { event(2, slot, token); }
 export function useFlow(slot: i32, token: i32): void { event(3, slot, token); }
-export function callFlow(callee: i32, token: i32): void { event(8, callee, token); }
-export function memoryFlow(token: i32): void { event(9, 0, token); }
-export function suspendFlow(token: i32): void { event(7, 0, token); }
+export function callFlow(callee: i32, context: i32, token: i32): void {
+    const row = event(8, callee, token);
+    if (row != 0) store(12, row, 3, context);
+}
+export function effectFlow(effect: i32, token: i32): void { event(9, effect, token); }
+export function dropFlow(ty: i32, slot: i32, token: i32): void {
+    const row = event(10, ty, token);
+    if (row != 0) store(12, row, 3, slot);
+}
+export function cancelDropFlow(ty: i32, slot: i32, context: i32, token: i32): void {
+    const row = event(12, ty, token);
+    if (row != 0) {
+        store(12, row, 3, slot);
+        store(12, row, 4, context);
+    }
+}
+export function flowCondition(node: i32): void {
+    if (state(9) != 0) store(10, state(9), 7, node);
+}
 
-function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, param: i32): i32 {
+export function flowReturn(node: i32): void {
+    if (state(9) != 0) {
+        store(10, state(9), 8, 1);
+        store(10, state(9), 9, node);
+    }
+    selectFlow(0);
+}
+
+export function suspendFlow(node: i32, token: i32): void {
+    if (event(7, node, token) == 0) return;
+    store(10, state(9), 10, node);
+    const resumed = flowBlock();
+    flowJump(resumed);
+    selectFlow(resumed);
+}
+
+export function statementFlow(kind: i32, first: i32, second: i32, token: i32): void {
+    if (irStage() != 2) return;
+    const row = event(11, kind, token);
+    if (row != 0) {
+        store(12, row, 3, first);
+        store(12, row, 4, second);
+    }
+}
+
+function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32): i32 {
     const row = event(kind, root, token);
     if (row == 0) return 0;
     store(12, row, 3, mode);
     store(12, row, 4, 0);
     if (alias) store(12, row, 4, 1);
     store(12, row, 5, param);
+    store(12, row, 9, context);
     return row;
 }
 
 // Modes are zero for reads, -1 for writes and a parameter ID for call-dependent access.
-export function accessFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32): void {
-    accessEvent(4, root, token, mode, alias, param);
+export function accessFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32): void {
+    accessEvent(4, root, token, mode, alias, param, context);
 }
 
-export function beginFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32): i32 {
-    const row = accessEvent(5, root, token, mode, alias, param);
+export function beginFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32): i32 {
+    const row = accessEvent(5, root, token, mode, alias, param, context);
     if (row == 0) return 0;
     const loan = append(13);
     store(13, loan, 0, row);
@@ -115,9 +158,18 @@ function collectAccess(): void {
         if (!reachable(block)) continue;
         for (let op = word(10, block, 0); op != 0; op = word(12, op, 7)) {
             const kind = word(12, op, 0);
-            if (kind == 8) recordThreadCall(state(2), word(12, op, 1));
-            if (kind == 9) markMemoryEffect(state(2));
+            const fn = state(2);
+            if (kind == 8) recordEffectCall(fn, word(12, op, 1), word(12, op, 3));
+            if (kind == 9) markEffect(fn, word(12, op, 1));
+            if (kind == 10 || kind == 12) {
+                const ty = word(12, op, 1);
+                recordDropEffects(fn, ty);
+                if (kind == 12 && word(12, op, 3) != 0 && managed(ty)) {
+                    markEffect(fn, memoryEffect(2, word(12, op, 4)));
+                }
+            }
             if (kind != 4 && kind != 5) continue;
+            recordEffectAccess(fn, word(12, op, 3), word(12, op, 9));
             const caller = word(12, op, 5);
             if (caller == 0) continue;
             const mode = word(12, op, 3);

@@ -2,8 +2,8 @@ import { word, store, output, outputNumber } from "./platform";
 import { size, append, state } from "./table";
 import { functionAsync, functionName, functionResult, arity, parameter, parameterType, channelType, promiseType, threadType, sharedType, managed } from "./symbols";
 import { domainsEnabled } from "./domains";
-import { localId, localType, readSlot } from "./scope";
-import { suspendFlow } from "./ownership";
+import { localId, localType, readSlot, cancelScope } from "./scope";
+import { suspendFlow, effectFlow, cancelDropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB } from "./expressions";
 import { cType, variable, slotName, fullExpr, declaration, runtimeSite } from "./emitter";
 
@@ -142,7 +142,11 @@ export function emitAwait(node: i32): void {
         output(";\n");
     }
     if (ty != 0) frameMember(2, node, ty, false);
-    suspendFlow(nodeToken(node));
+    if (kind == 31 || kind == 32) effectFlow(1, nodeToken(node));
+    if (kind == 30) cancelDropFlow(nodeType(operand), 0, 0, nodeToken(node));
+    if (kind == 31) cancelDropFlow(nodeType(message), 0, 0, nodeToken(node));
+    cancelScope(state(7));
+    suspendFlow(node, nodeToken(node));
     resumeLabel(node, kind == 33);
     store(9, node, 10, 1);
     if (kind == 33) return;

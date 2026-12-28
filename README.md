@@ -23,7 +23,7 @@ Set `PAPER_CLANG` to use a versioned Clang. The bootstrap builds a first compile
 - Scalar types, value structs, fixed arrays and immutable UTF-8 strings. Local inference, definite initialization checks, and lexical scopes.
 - `if`, `while`, C-style `for`, `break`, `continue` and `return`. Left-to-right expression evaluation, short-circuit Booleans, source-located integer traps, checked casts and checked indexing.
 - Managed classes, dynamic arrays, immutable strings, `move`, and deep `copy`. Consuming parameters and owned returns transfer ownership. Classes can define `drop(): void`; drop order follows reverse declaration order, with the method running before owned fields are released. Read and write access summaries for borrowed parameters are inferred transitively.
-- Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Standard `Math`, `console` and `std:time`. Pure functions have conservative checks that require explicitly pure callees.
+- Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Standard `Math`, `console` and `std:time`. Pure functions are checked against inferred effects.
 
 Ownership is checked on a control-flow graph. A backward analysis keeps borrows live until their last possible use. A forward analysis requires a value to be initialized on every incoming path before a read or move. Both analyses include loop back edges, short-circuit expressions, and early exits. Access checks currently use whole owners, including their projections.
 
@@ -59,7 +59,13 @@ Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a parsed value. Mis
 
 JSON values own their text in the active memory domain and follow its export policy. Native builds link the JSON runtime from `paper-lang` at `28c398f` automatically. When manually linking IR or bitcode, include `runtime/json.c` and `runtime/memory.c`.
 
-The remaining parity work covers full effect summaries and HIR/MIR dumps, and native Windows bootstrap.
+### Effect analysis and IR
+
+The compiler infers effects from reachable control flow, call dependencies and implicit destruction. Effects propagate through recursive calls and project ambient memory effects into the caller's memory context. A `pure function` requires an empty inferred effect set. `local function` adds a local effect, and thread entry points reject thread-local effects.
+
+Run `./bin/paper emit-ir source.paper --stage hir` to see function signatures, effect summaries, typed expressions and lexical statement trees. Use `--stage mir` for the same typed expression table plus basic blocks with control transfers, resumption points, ownership operations and source locations. Both commands emit JSON using the self-hosted compiler's representation. Expression, local and block IDs are scoped to a function. The reference compiler has its own MIR instruction format.
+
+The remaining bootstrap work is to run the compiler itself natively on Windows.
 
 ## Source layout
 

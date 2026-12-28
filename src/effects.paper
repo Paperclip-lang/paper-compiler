@@ -1,0 +1,150 @@
+import { word, store, output, startDiagnostic, endDiagnostic } from "./platform";
+import { size } from "./table";
+import { tokenFile, tokenStart, outputToken } from "./lexer";
+import { functionName, functionResult, functionThread, functionAsync, functionLocal, functionPure, libraryName,
+         parameterExclusive, managed, promiseType, channelType, threadType, sharedType, aggregateKind,
+         classDrop, element, length, firstField, fieldType } from "./symbols";
+import { managerType } from "./domains";
+
+// Scalar effects 0..7 are followed by allocation, read and write effects,
+// each with four domain contexts. Two rows per function hold the effect set.
+export function effectDomain(domain: i32): i32 {
+    if (domain < 0) return 1; // borrowed
+    if (domain > 0) return 3; // selected
+    return 0; // ambient
+}
+
+export function memoryEffect(operation: i32, context: i32): i32 { return 8 + operation * 4 + context; }
+export function hasEffect(fn: i32, effect: i32): bool { return word(19, fn * 2 + effect / 16, effect % 16) != 0; }
+export function markEffect(fn: i32, effect: i32): void { store(19, fn * 2 + effect / 16, effect % 16, 1); }
+
+export function recordEffectCall(caller: i32, callee: i32, context: i32): void {
+    const row = word(0, 4, 1) + 1;
+    store(0, 4, 1, row);
+    store(17, row, 0, caller);
+    store(17, row, 1, callee);
+    store(17, row, 2, context);
+}
+
+export function recordEffectAccess(fn: i32, mode: i32, context: i32): void {
+    const row = word(0, 4, 3) + 1;
+    store(0, 4, 3, row);
+    store(20, row, 0, fn);
+    store(20, row, 1, mode);
+    store(20, row, 2, context);
+}
+
+// Each payload is visited at most once per function, including recursively
+// nested owners. Destructors execute in the destroyed object's domain.
+export function recordDropEffects(fn: i32, ty: i32): void {
+    if (managed(ty)) markEffect(fn, memoryEffect(2, 2));
+    else if (managerType(ty)) markEffect(fn, memoryEffect(2, 3));
+    else if (promiseType(ty)) markEffect(fn, 0);
+    else if (channelType(ty)) markEffect(fn, 1);
+    else if (threadType(ty)) markEffect(fn, 5);
+    else if (sharedType(ty)) markEffect(fn, 4);
+    const kind = aggregateKind(ty);
+    if (kind == 0) return;
+    if (word(23, ty, 0) == fn) return;
+    store(23, ty, 0, fn);
+    if (kind == 3) {
+        const destructor = classDrop(ty);
+        if (destructor != 0) recordEffectCall(fn, destructor, 2);
+        for (let i = 0; i < length(ty); i++) recordDropEffects(fn, fieldType(firstField(ty) + i));
+    } else if (kind == 4 || kind == 5 || kind == 6) {
+        recordDropEffects(fn, element(ty));
+    }
+}
+
+export function outputEffect(effect: i32): void {
+    if (effect == 0) output("async");
+    else if (effect == 1) output("channel");
+    else if (effect == 2) output("io");
+    else if (effect == 3) output("local");
+    else if (effect == 4) output("sync");
+    else if (effect == 5) output("thread");
+    else if (effect == 6) output("time");
+    else if (effect == 7) output("unsafe");
+    else {
+        const operation = (effect - 8) / 4;
+        if (operation == 0) output("memory.allocate(");
+        else if (operation == 1) output("memory.read(");
+        else output("memory.write(");
+        const context = (effect - 8) % 4;
+        if (context == 0) output("ambient)");
+        else if (context == 1) output("borrowed)");
+        else if (context == 2) output("owner)");
+        else output("selected)");
+    }
+}
+
+export function orderedEffect(position: i32): i32 {
+    if (position < 4) return position;
+    if (position < 16) return position + 4;
+    return position - 12;
+}
+
+function threadLocal(effect: i32): bool { return effect < 2 || effect == 3 || effect >= 8; }
+
+function validateEffects(fn: i32, onlyThreadLocal: bool): void {
+    let count = 0;
+    for (let i = 0; i < 20; i++) {
+        const effect = orderedEffect(i);
+        if (!hasEffect(fn, effect) || (onlyThreadLocal && !threadLocal(effect))) continue;
+        if (count == 0) {
+            const token = functionName(fn);
+            startDiagnostic(tokenFile(token), tokenStart(token));
+            if (onlyThreadLocal) output("thread function uses thread-local effects: ");
+            else {
+                output("pure function '");
+                outputToken(token);
+                output("' has effects: ");
+            }
+        } else output(", ");
+        outputEffect(effect);
+        count++;
+    }
+    if (count != 0) endDiagnostic();
+}
+
+export function inferEffects(): void {
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (functionAsync(fn)) {
+            markEffect(fn, 0);
+            recordDropEffects(fn, functionResult(fn));
+        }
+        if (functionLocal(fn)) markEffect(fn, 3);
+        if (libraryName(fn) != 0) {
+            markEffect(fn, 2);
+            markEffect(fn, 7);
+        }
+    }
+    for (let row = 1; row <= word(0, 4, 3); row++) {
+        const mode = word(20, row, 1);
+        let operation = 1;
+        if (mode < 0 || (mode > 0 && parameterExclusive(mode))) operation = 2;
+        markEffect(word(20, row, 0), memoryEffect(operation, word(20, row, 2)));
+    }
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let edge = 1; edge <= word(0, 4, 1); edge++) {
+            const caller = word(17, edge, 0);
+            const callee = word(17, edge, 1);
+            const context = word(17, edge, 2);
+            for (let effect = 0; effect < 20; effect++) {
+                if (!hasEffect(callee, effect)) continue;
+                let mapped = effect;
+                if (effect >= 8 && (effect - 8) % 4 == 0) mapped += context;
+                if (!hasEffect(caller, mapped)) {
+                    markEffect(caller, mapped);
+                    changed = true;
+                }
+            }
+        }
+    }
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (functionThread(fn)) validateEffects(fn, true);
+        if (functionPure(fn)) validateEffects(fn, false);
+    }
+}

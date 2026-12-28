@@ -9,7 +9,7 @@ usage() {
     printf '%s\n' 'Usage' '  paper check <source.paper>' \
         '  paper run <source.paper> [-O0|-O2]' \
         '  paper build <source.paper> [-O0|-O2] [--emit native|c|llvm-ir|llvm-bc] [-o output]' \
-        '  paper emit-ir <source.paper> [--stage c|llvm] [-O0|-O2]'
+        '  paper emit-ir <source.paper> [--stage hir|mir|c|llvm] [-O0|-O2]'
 }
 
 die() { printf 'paper: %s\n' "$*" >&2; exit 1; }
@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
             [[ "$command" == build && $# -ge 2 ]] || die '--emit requires a build format'
             format=$2; shift 2 ;;
         --stage)
-            [[ "$command" == emit-ir && $# -ge 2 ]] || die '--stage requires c or llvm'
+            [[ "$command" == emit-ir && $# -ge 2 ]] || die '--stage requires hir, mir, c or llvm'
             stage=$2; shift 2 ;;
         --target)
             [[ ("$command" == build || "$command" == emit-ir) && $# -ge 2 ]] || die '--target requires a build target'
@@ -50,11 +50,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$format" in native|c|llvm-ir|llvm-bc) ;; *) die "unsupported format $format";; esac
-case "$stage" in c|llvm) ;; *) die "unsupported IR stage $stage";; esac
+case "$stage" in hir|mir|c|llvm) ;; *) die "unsupported IR stage $stage";; esac
 [[ -x "$compiler" ]] || die "run $root/bootstrap.sh before using the Paper compiler"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-(cd -- "$root/build" && PAPER_BOOT_SOURCE="$input" "$compiler") > "$work/program.c"
+if [[ "$stage" == hir || "$stage" == mir ]]; then
+    (cd -- "$root/build" && PAPER_BOOT_SOURCE="$input" PAPER_BOOT_IR="$stage" "$compiler")
+    exit
+fi
+(cd -- "$root/build" && PAPER_BOOT_SOURCE="$input" PAPER_BOOT_IR= "$compiler") > "$work/program.c"
 
 cc=("$clang" --target="$target" -std=gnu11 -Werror=literal-range "$opt" -I "$root/runtime" "$work/program.c")
 link=(-lm)

@@ -1,8 +1,10 @@
-import { openRoot, selectSection, commitOutput } from "./platform";
+import { openRoot, selectSection, commitOutput, requestedIrStage, muteOutput } from "./platform";
 import { collectModules, resolveSignatures, entryFunction } from "./symbols";
 import { compileFunctions, inferSignatures, inferAccess } from "./statements";
-import { verifyThreadEffects } from "./thread_effects";
+import { inferEffects } from "./effects";
 import { preamble } from "./emitter";
+import { selectIrStage } from "./ir_records";
+import { startIr, endIr } from "./ir_dump";
 
 function main(): i32 {
     openRoot();
@@ -10,11 +12,22 @@ function main(): i32 {
     resolveSignatures();
     inferSignatures();
     inferAccess();
-    verifyThreadEffects();
+    inferEffects();
     const entry = entryFunction();
+    const stage = requestedIrStage();
     selectSection(1);
+    selectIrStage(stage);
+    if (stage != 0) {
+        startIr(entry);
+        muteOutput(true);
+    }
     compileFunctions();
     preamble(entry);
+    if (stage != 0) {
+        selectSection(1);
+        muteOutput(false);
+        endIr();
+    }
     commitOutput();
     return 0;
 }

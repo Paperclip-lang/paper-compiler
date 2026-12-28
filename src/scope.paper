@@ -1,9 +1,10 @@
-import { counterKind } from "./domains";
+import { effectDomain } from "./effects";
+import { counterKind, localDomain } from "./domains";
 import { word, store } from "./platform";
 import { append, size, state, setState } from "./table";
 import { sameToken, tokenText, tokenError } from "./lexer";
 import { managed, concurrencyName } from "./symbols";
-import { initializeFlow, forgetFlow, useFlow, accessFlow, beginFlow, keepFlow } from "./ownership";
+import { initializeFlow, forgetFlow, useFlow, accessFlow, beginFlow, keepFlow, cancelDropFlow } from "./ownership";
 
 // Table 8 stores active lexical locals. Row numbers can be reused after scope exit;
 // the ownership graph and emitted C use a function-wide identity instead.
@@ -69,7 +70,7 @@ export function markInitialized(row: i32, token: i32): void {
 export function startBorrow(row: i32, token: i32, mode: i32): i32 {
     if (row == 0 || !managed(localType(row))) return 0;
     const root = ownerRoot(row);
-    return beginFlow(localId(root), token, mode, root != row, borrowParameter(root));
+    return beginFlow(localId(root), token, mode, root != row, borrowParameter(root), effectDomain(localDomain(root)));
 }
 
 export function bindAlias(row: i32, origin: i32, token: i32): void {
@@ -80,7 +81,7 @@ export function bindAlias(row: i32, origin: i32, token: i32): void {
 function access(row: i32, token: i32, mode: i32): void {
     if (row == 0 || !managed(localType(row))) return;
     const root = ownerRoot(row);
-    accessFlow(localId(root), token, mode, root != row, borrowParameter(root));
+    accessFlow(localId(root), token, mode, root != row, borrowParameter(root), effectDomain(localDomain(root)));
 }
 
 export function readSlot(row: i32, token: i32): void {
@@ -101,5 +102,11 @@ export function moveSlot(row: i32, token: i32): void {
 export function dropSlots(floor: i32): void {
     for (let row = size(8); row > floor; row--) {
         if (owner(row)) writeSlot(row, localName(row));
+    }
+}
+
+export function cancelScope(floor: i32): void {
+    for (let row = size(8); row > floor; row--) {
+        if (owner(row)) cancelDropFlow(localType(row), localId(row), effectDomain(localDomain(row)), localName(row));
     }
 }

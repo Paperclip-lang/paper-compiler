@@ -1,0 +1,572 @@
+import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
+import { size } from "./table";
+import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
+import { functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
+         foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
+         dropReceiver, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
+         firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr } from "./expressions";
+import { jsonRecord, jsonFieldName } from "./json";
+import { managerType, managerCode } from "./domains";
+import { hasEffect, orderedEffect, outputEffect } from "./effects";
+import { irStage } from "./ir_records";
+
+function jsonBool(value: bool): void {
+    if (value) output("true");
+    else output("false");
+}
+
+function hexDigit(digit: i32): void {
+    if (digit < 10) outputByte(48 + digit);
+    else outputByte(87 + digit);
+}
+
+function quotedToken(token: i32): void {
+    output("\"");
+    for (let i = 0; i < tokenEnd(token) - tokenStart(token); i++) {
+        const byte = tokenByte(token, i);
+        if (byte < 32) {
+            output("\\u00");
+            hexDigit(byte / 16);
+            hexDigit(byte % 16);
+        } else {
+            if (byte == 34 || byte == 92) outputByte(92);
+            outputByte(byte);
+        }
+    }
+    output("\"");
+}
+
+function location(token: i32): void {
+    if (token == 0) {
+        output("null");
+        return;
+    }
+    output("{\"file\":");
+    outputJsonPath(tokenFile(token));
+    output(",\"line\":");
+    outputNumber(tokenLine(token));
+    output(",\"column\":");
+    outputNumber(tokenColumn(token));
+    output("}");
+}
+
+function scalarName(ty: i32): string {
+    if (ty == 0) return "void";
+    if (ty == 1) return "bool";
+    if (ty == 2) return "i8";
+    if (ty == 3) return "i16";
+    if (ty == 4) return "i32";
+    if (ty == 5) return "i64";
+    if (ty == 6) return "u8";
+    if (ty == 7) return "u16";
+    if (ty == 8) return "u32";
+    if (ty == 9) return "u64";
+    if (ty == 10) return "isize";
+    if (ty == 11) return "usize";
+    if (ty == 12) return "f32";
+    if (ty == 13) return "f64";
+    if (ty == 14) return "string";
+    if (ty == instantType()) return "instant";
+    return "duration";
+}
+
+function compositeName(kind: i32): string {
+    if (kind == 1) return "struct";
+    if (kind == 2) return "array";
+    if (kind == 3) return "class";
+    if (kind == 4) return "dynamic";
+    if (kind == 5) return "promise";
+    if (kind == 6) return "channel";
+    if (kind == 7) return "mutex";
+    if (kind == 8) return "rwlock";
+    if (kind == 9) return "atomic";
+    return "thread";
+}
+
+function dumpType(ty: i32): void {
+    const kind = aggregateKind(ty);
+    output("{\"kind\":\"");
+    if (managerType(ty)) {
+        output("manager\",\"manager\":");
+        outputNumber(managerCode(ty));
+    } else if (kind == 0) {
+        if (integer(ty) || ty == 12 || ty == 13) {
+            if (integer(ty)) output("int");
+            else output("float");
+            output("\",\"name\":\"");
+            output(scalarName(ty));
+            output("\",\"bits\":");
+            outputNumber(bitWidth(ty));
+            if (integer(ty)) {
+                output(",\"signed\":");
+                jsonBool(signedInt(ty));
+            }
+        } else {
+            output(scalarName(ty));
+            output("\"");
+        }
+    } else {
+        output(compositeName(kind));
+        output("\"");
+        if (kind == 1 || kind == 3) {
+            output(",\"id\":");
+            outputNumber(ty);
+            output(",\"name\":");
+            if (jsonRecord(ty) == 1) output("\"JsonValue\"");
+            else if (jsonRecord(ty) == 2) output("\"JsonParseResult\"");
+            else quotedToken(aggregateName(ty));
+        } else {
+            output(",\"element\":");
+            dumpType(element(ty));
+            if (kind == 2) {
+                output(",\"length\":");
+                outputNumber(length(ty));
+            }
+        }
+    }
+    output("}");
+}
+
+function recordType(ty: i32): void {
+    output("{\"type\":");
+    dumpType(ty);
+    output(",\"at\":");
+    location(aggregateName(ty));
+    output(",\"fields\":[");
+    for (let i = 0; i < length(ty); i++) {
+        if (i != 0) output(",");
+        const field = firstField(ty) + i;
+        output("{\"id\":");
+        outputNumber(field);
+        output(",\"name\":");
+        if (jsonRecord(ty) != 0) {
+            output("\"");
+            output(jsonFieldName(word(7, field, 2)));
+            output("\"");
+        } else quotedToken(fieldName(field));
+        output(",\"type\":");
+        dumpType(fieldType(field));
+        output(",\"at\":");
+        location(fieldName(field));
+        output("}");
+    }
+    output("]");
+    if (classDrop(ty) != 0) {
+        output(",\"drop\":");
+        outputNumber(classDrop(ty));
+    }
+    output("}");
+}
+
+function statementKind(kind: i32): string {
+    if (kind == 1) return "block";
+    if (kind == 2) return "local";
+    if (kind == 3) return "assign";
+    if (kind == 4) return "expr";
+    if (kind == 5) return "if";
+    if (kind == 6) return "while";
+    if (kind == 7) return "for";
+    if (kind == 8) return "break";
+    if (kind == 9) return "continue";
+    if (kind == 10) return "return";
+    if (kind == 11) return "unsafe";
+    if (kind == 12) return "memory";
+    if (kind == 13) return "lock";
+    if (kind == 14) return "then";
+    if (kind == 15) return "else";
+    if (kind == 16) return "init";
+    return "step";
+}
+
+function expressionKind(kind: i32): string {
+    if (kind <= 3 || kind == 17 || kind == 40) return "literal";
+    if (kind == 4) return "text";
+    if (kind == 5) return "local";
+    if (kind == 6) return "unary";
+    if (kind == 7) return "binary";
+    if (kind == 8) return "cast";
+    if (kind == 9) return "call";
+    if (kind == 10 || kind == 11) return "projection";
+    if (kind == 12) return "length";
+    if (kind == 13 || kind == 20) return "aggregate";
+    if (kind == 14) return "zero";
+    if (kind == 15) return "math";
+    if (kind == 16) return "console";
+    if (kind == 18) return "time";
+    if (kind == 19) return "copy";
+    if (kind == 21) return "move";
+    if (kind == 22) return "push";
+    if (kind == 23) return "manager";
+    if (kind == 24) return "counter";
+    if (kind == 27) return "channel.close";
+    if (kind == 28) return "cancel";
+    if (kind == 29) return "channel.new";
+    if (kind <= 33) return "await";
+    if (kind == 34) return "spawn";
+    if (kind == 35) return "join";
+    if (kind == 36) return "thread.yield";
+    if (kind == 37) return "shared.new";
+    if (kind == 38) return "atomic";
+    return "json";
+}
+
+function optionalId(key: string, id: i32): void {
+    if (id == 0) return;
+    output(",\"");
+    output(key);
+    output("\":");
+    outputNumber(id);
+}
+
+function nodeList(key: string, head: i32, aggregate: bool): void {
+    output(",\"");
+    output(key);
+    output("\":[");
+    for (let item = head; item != 0; item = nodeNext(item)) {
+        if (item != head) output(",");
+        if (aggregate) {
+            output("{\"index\":");
+            outputNumber(nodeField(item));
+            output(",\"value\":");
+        }
+        outputNumber(item);
+        if (aggregate) output("}");
+    }
+    output("]");
+}
+
+function expression(node: i32): void {
+    const kind = nodeKind(node);
+    const token = nodeToken(node);
+    const a = nodeA(node);
+    const b = nodeB(node);
+    output("{\"id\":");
+    outputNumber(node);
+    output(",\"kind\":\"");
+    output(expressionKind(kind));
+    output("\",\"at\":");
+    location(token);
+    output(",\"type\":");
+    dumpType(nodeType(node));
+    output(",\"token\":");
+    quotedToken(token);
+    if (ownsExpr(node)) output(",\"owned\":true");
+    if (kind == 5 || kind == 24) optionalId("local", word(9, node, 12));
+    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39) {
+        if ((kind == 9 || kind == 34) && a > 0) optionalId("callee", a);
+        nodeList("args", b, false);
+    } else if (kind == 13 || kind == 20) nodeList("items", a, true);
+    else if (kind == 10 || kind == 11 || kind == 12 || kind == 22) {
+        optionalId("base", a);
+        if (kind == 10) optionalId("field", b);
+        else if (kind == 11) optionalId("index", b);
+        else if (kind == 22) optionalId("value", b);
+    } else if (kind == 7) {
+        optionalId("left", a);
+        optionalId("right", b);
+    } else if (kind == 23) {
+        optionalId("budget", a);
+        optionalId("exportable", b);
+    } else if (kind >= 30 && kind <= 33) {
+        output(",\"operation\":\"");
+        if (kind == 30) output("task");
+        else if (kind == 31) output("send");
+        else if (kind == 32) output("receive");
+        else output("yield");
+        output("\"");
+        optionalId("handle", a);
+        optionalId("message", b);
+    } else if (kind == 38) {
+        optionalId("handle", a);
+        optionalId("value", b);
+        optionalId("replacement", atomicReplacement(node));
+    } else if (kind == 6 || kind == 8 || kind == 19 || kind == 21 || kind == 27 || kind == 28 ||
+               kind == 29 || kind == 35 || kind == 37) optionalId("value", a);
+    else if ((kind == 1 || kind == 2) && a != 0) output(",\"negative\":true");
+    else if (kind == 40) {
+        output(",\"value\":");
+        outputNumber(a);
+    }
+    output("}");
+}
+
+function statement(row: i32): void {
+    const kind = word(21, row, 0);
+    output("{\"kind\":\"");
+    output(statementKind(kind));
+    output("\",\"at\":");
+    location(word(21, row, 1));
+    const a = word(21, row, 5);
+    const b = word(21, row, 6);
+    if (kind == 2 || kind == 4 || kind == 10) {
+        optionalId("value", a);
+        optionalId("local", b);
+    } else if (kind == 3) {
+        optionalId("target", a);
+        optionalId("value", b);
+        output(",\"op\":");
+        quotedToken(word(21, row, 7));
+    } else if (kind >= 5 && kind <= 7) optionalId("test", a);
+    else if (kind == 12 || kind == 13) {
+        optionalId("handle", a);
+        optionalId("local", b);
+        if (kind == 13) {
+            output(",\"read\":");
+            jsonBool(word(21, row, 7) == 1);
+        }
+    }
+    const first = word(21, row, 2);
+    if (first != 0 || kind == 1) {
+        output(",\"body\":[");
+        for (let child = first; child != 0; child = word(21, child, 4)) {
+            if (child != first) output(",");
+            statement(child);
+        }
+        output("]");
+    }
+    output("}");
+}
+
+function dumpLocal(id: i32): void {
+    output("{\"id\":");
+    outputNumber(id);
+    output(",\"name\":");
+    const token = word(22, id, 0);
+    if (token == 0) output("\"this\"");
+    else quotedToken(token);
+    output(",\"type\":");
+    dumpType(word(22, id, 1));
+    output(",\"at\":");
+    location(token);
+    output(",\"mutable\":");
+    jsonBool(word(22, id, 2) != 0);
+    output(",\"root\":");
+    outputNumber(word(22, id, 4));
+    output(",\"owner\":");
+    jsonBool(word(22, id, 3) != 0);
+    output(",\"domain\":");
+    const domain = word(22, id, 5);
+    if (domain < 0) output("\"borrowed\"");
+    else if (domain == 0) output("\"ambient\"");
+    else outputNumber(domain);
+    output("}");
+}
+
+function operation(row: i32): void {
+    const kind = word(12, row, 0);
+    const subject = word(12, row, 1);
+    const a = word(12, row, 3);
+    const b = word(12, row, 4);
+    output("{\"kind\":\"");
+    if (kind <= 6) output("lifetime");
+    else if (kind == 7) output("suspend");
+    else if (kind == 8) output("call");
+    else if (kind == 9) output("effect");
+    else if (kind == 10) output("drop");
+    else if (kind == 12) output("cancel.drop");
+    else output(statementKind(subject));
+    output("\",\"at\":");
+    location(word(12, row, 2));
+    if (kind <= 6) {
+        output(",\"action\":\"");
+        if (kind == 1) output("initialize");
+        else if (kind == 2) output("forget");
+        else if (kind == 3) output("use");
+        else if (kind == 4) output("access");
+        else if (kind == 5) output("begin");
+        else output("keep");
+        output("\"");
+        if (kind == 6) optionalId("loan", subject);
+        else optionalId("local", subject);
+        if (kind == 4 || kind == 5) {
+            output(",\"mode\":\"");
+            if (a < 0 || (a > 0 && parameterExclusive(a))) output("write");
+            else output("read");
+            output("\"");
+            if (kind == 5) optionalId("loan", word(12, row, 8));
+        }
+    } else if (kind == 7) optionalId("value", subject);
+    else if (kind == 8) optionalId("callee", subject);
+    else if (kind == 9) {
+        output(",\"effect\":\"");
+        outputEffect(subject);
+        output("\"");
+    } else if (kind == 10 || kind == 12) {
+        output(",\"type\":");
+        dumpType(subject);
+        optionalId("local", a);
+    } else {
+        if (subject == 2 || subject == 12) optionalId("local", a);
+        else if (subject == 3) optionalId("target", a);
+        else optionalId("value", a);
+        if (subject == 13) optionalId("local", b);
+        else optionalId("value", b);
+        if (subject == 3) {
+            output(",\"op\":");
+            quotedToken(word(12, row, 2));
+        }
+    }
+    output("}");
+}
+
+function blocks(): void {
+    output(",\"blocks\":[");
+    for (let block = 1; block <= size(10); block++) {
+        if (block != 1) output(",");
+        output("\n        {\"id\":");
+        outputNumber(block);
+        output(",\"reachable\":");
+        jsonBool(word(10, block, 4) != 0);
+        output(",\"ops\":[");
+        const first = word(10, block, 0);
+        for (let row = first; row != 0; row = word(12, row, 7)) {
+            if (row != first) output(",");
+            operation(row);
+        }
+        output("],\"term\":{\"kind\":\"");
+        const yes = word(10, block, 2);
+        const no = word(10, block, 3);
+        if (word(10, block, 8) != 0) {
+            output("return\"");
+            optionalId("value", word(10, block, 9));
+        } else if (word(10, block, 10) != 0) {
+            output("suspend\"");
+            optionalId("value", word(10, block, 10));
+            optionalId("resume", yes);
+        } else if (no != 0) {
+            output("branch\"");
+            optionalId("condition", word(10, block, 7));
+            optionalId("yes", yes);
+            optionalId("no", no);
+        } else if (yes != 0) {
+            output("goto\"");
+            optionalId("to", yes);
+        } else output("unreachable\"");
+        output("}}");
+    }
+    output("]");
+}
+
+function signature(fn: i32): void {
+    output("{\"id\":");
+    outputNumber(fn);
+    output(",\"name\":");
+    const receiver = dropReceiver(fn);
+    if (receiver == 0) quotedToken(functionName(fn));
+    else {
+        output("\"");
+        outputToken(aggregateName(receiver));
+        output(".drop\"");
+    }
+    output(",\"at\":");
+    location(functionName(fn));
+    output(",\"result\":");
+    dumpType(functionResult(fn));
+    output(",\"exported\":");
+    jsonBool(word(4, fn, 2) != 0);
+    output(",\"pure\":");
+    jsonBool(functionPure(fn));
+    output(",\"async\":");
+    jsonBool(functionAsync(fn));
+    output(",\"thread\":");
+    jsonBool(functionThread(fn));
+    output(",\"local\":");
+    jsonBool(functionLocal(fn));
+    output(",\"params\":[");
+    for (let i = 0; i < arity(fn); i++) {
+        if (i != 0) output(",");
+        const param = parameter(fn, i);
+        output("{\"id\":");
+        outputNumber(i + 1);
+        output(",\"name\":");
+        if (receiver != 0) output("\"this\"");
+        else quotedToken(parameterName(param));
+        output(",\"type\":");
+        dumpType(parameterType(param));
+        output(",\"consumes\":");
+        jsonBool(parameterConsumes(param));
+        output("}");
+    }
+    output("],\"exclusive\":[");
+    let comma = false;
+    for (let i = 0; i < arity(fn); i++) {
+        if (!parameterExclusive(parameter(fn, i))) continue;
+        if (comma) output(",");
+        outputNumber(i);
+        comma = true;
+    }
+    output("],\"effects\":[");
+    comma = false;
+    for (let position = 0; position < 20; position++) {
+        const effect = orderedEffect(position);
+        if (!hasEffect(fn, effect)) continue;
+        if (comma) output(",");
+        output("\"");
+        outputEffect(effect);
+        output("\"");
+        comma = true;
+    }
+    output("]");
+}
+
+export function startIr(entry: i32): void {
+    output("{\n  \"stage\":\"");
+    if (irStage() == 1) output("hir");
+    else output("mir");
+    output("\",\n  \"entry\":");
+    outputNumber(entry);
+    output(",\n  \"structs\":[");
+    let comma = false;
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        const kind = aggregateKind(ty);
+        if (kind != 1 && kind != 3) continue;
+        if (comma) output(",");
+        output("\n    ");
+        recordType(ty);
+        comma = true;
+    }
+    output("],\n  \"foreigns\":[");
+    comma = false;
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (libraryName(fn) == 0) continue;
+        if (comma) output(",");
+        signature(fn);
+        output(",\"library\":");
+        quotedToken(libraryName(fn));
+        output(",\"symbol\":");
+        quotedToken(foreignName(fn));
+        output("}");
+        comma = true;
+    }
+    output("],\n  \"functions\":[");
+    store(0, 7, 3, 0);
+}
+
+export function emitIrFunction(fn: i32, slots: i32, firstNode: i32): void {
+    muteOutput(false);
+    if (word(0, 7, 3) != 0) output(",");
+    store(0, 7, 3, 1);
+    output("\n    ");
+    signature(fn);
+    output(",\n      \"locals\":[");
+    for (let id = 1; id <= slots; id++) {
+        if (id != 1) output(",");
+        dumpLocal(id);
+    }
+    output("],\n      \"expressions\":[");
+    for (let node = firstNode + 1; node <= size(9); node++) {
+        if (node != firstNode + 1) output(",");
+        output("\n        ");
+        expression(node);
+    }
+    output("]");
+    if (irStage() == 1) {
+        output(",\n      \"body\":");
+        statement(1);
+    } else blocks();
+    output("}");
+    muteOutput(true);
+}
+
+export function endIr(): void { output("\n  ]\n}\n"); }

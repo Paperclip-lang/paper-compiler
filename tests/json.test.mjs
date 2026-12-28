@@ -187,7 +187,7 @@ test("the checker enforces JSON types, immutable results and effects", () => {
   const cases = [
     ["function main(): void { JSON.parse(7); }", /JSON.parse expects a string/],
     ['function main(): void { const result = JSON.parse("null"); result.ok = false; }', /JSON values and parse results are read-only/],
-    ['pure function main(): void { JSON.parse("null"); }', /have memory effects/],
+    ['pure function main(): void { JSON.parse("null"); }', /has effects:.*memory.allocate/],
     ['function main(): void { JSON.get("{}", "x"); }', /expects a JsonValue/],
     ['class Box { x: i32; } function main(): void { JSON.stringify(new Box(1)); }', /cannot stringify this type/],
   ];

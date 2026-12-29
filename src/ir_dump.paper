@@ -176,7 +176,10 @@ function statementKind(kind: i32): string {
     if (kind == 14) return "then";
     if (kind == 15) return "else";
     if (kind == 16) return "init";
-    return "step";
+    if (kind == 17) return "step";
+    if (kind == 18) return "switch";
+    if (kind == 19) return "case";
+    return "default";
 }
 
 function expressionKind(kind: i32): string {
@@ -300,7 +303,7 @@ function statement(row: i32): void {
     location(word(21, row, 1));
     const a = word(21, row, 5);
     const b = word(21, row, 6);
-    if (kind == 2 || kind == 4 || kind == 10) {
+    if (kind == 2 || kind == 4 || kind == 10 || kind == 18 || kind == 19) {
         optionalId("value", a);
         optionalId("local", b);
     } else if (kind == 3) {
@@ -435,6 +438,12 @@ function blocks(): void {
             output("suspend\"");
             optionalId("value", word(10, block, 10));
             optionalId("resume", yes);
+        } else if (word(10, block, 11) != 0) {
+            output("case\"");
+            optionalId("selector", word(10, block, 11));
+            optionalId("value", word(10, block, 7));
+            optionalId("yes", yes);
+            optionalId("no", no);
         } else if (no != 0) {
             output("branch\"");
             optionalId("condition", word(10, block, 7));

@@ -179,7 +179,7 @@ function emitFullExpr(node: i32, discard: bool, domain: i32): void {
 export function returnExpr(node: i32): void { emitFullExpr(node, false, 0); }
 export function fullExpr(node: i32, discard: bool): void { emitFullExpr(node, discard, ambientDomain()); }
 
-function cSite(token: i32): void {
+export function cSite(token: i32): void {
     output("((P_site){p_file");
     outputNumber(tokenFile(token));
     output(",");

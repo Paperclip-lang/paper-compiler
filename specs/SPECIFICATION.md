@@ -135,6 +135,14 @@ FunctionDecl     = {EffectModifier} ["async"] "function" Identifier
 
 The syntax for compound effect declarations, explicit domain parameters, implementation contracts and opaque resource definitions is intentionally left open. Initial implementation MUST fail clearly on unsupported constructs rather than parse them with unintended TypeScript semantics.
 
+### 2.4 Switch statements
+
+`switch (value) { case expression: ... default: ... }` accepts integer, floating-point, and `string` selectors. The selector is evaluated once. Case expressions have the selector type and are evaluated in source order until the first match. Numbers use ordinary equality, including floating-point equality. String comparisons use the full UTF-8 byte sequence.
+
+An optional `default` handles a selector for which no case matches. It may appear anywhere and at most once. Execution starts at the matching clause, or at `default` if no case matches. Failing both, execution continues after the switch. Entering a subsequent clause by fallthrough runs its body without evaluating its case expression.
+
+Each clause has its own lexical scope. Leaving it releases owned values in that scope, including on fallthrough. `break` exits the nearest enclosing switch or loop. `continue` targets the nearest enclosing loop. A string selector is borrowed or held by an owned temporary during dispatch. Its borrow or temporary ends before the selected body executes.
+
 ## 3. Type system and inference
 
 ### 3.1 Built-in types

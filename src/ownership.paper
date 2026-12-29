@@ -11,7 +11,7 @@ import { parameterExclusive, markParameterExclusive, managed } from "./symbols";
 export function flowBlock(): i32 {
     if (state(14) == 0) return 0;
     const block = append(10);
-    for (let column = 0; column < 11; column++) store(10, block, column, 0);
+    for (let column = 0; column < 12; column++) store(10, block, column, 0);
     return block;
 }
 
@@ -72,6 +72,12 @@ export function cancelDropFlow(ty: i32, slot: i32, context: i32, token: i32): vo
 }
 export function flowCondition(node: i32): void {
     if (state(9) != 0) store(10, state(9), 7, node);
+}
+
+export function flowCase(selector: i32, value: i32, matchBlock: i32, nextBlock: i32): void {
+    if (state(9) != 0) store(10, state(9), 11, selector);
+    flowCondition(value);
+    flowBranch(matchBlock, nextBlock);
 }
 
 export function flowReturn(node: i32): void {

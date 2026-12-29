@@ -36,7 +36,7 @@ To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine e
 
 - Relative modules with named exports and import aliases. Functions and calls, recursion with explicit recursive signatures, and return type inference for nonrecursive functions.
 - Scalar types, value structs, fixed arrays and immutable UTF-8 strings. Local inference, definite initialization checks, and lexical scopes.
-- `if`, `while`, C-style `for`, `break`, `continue` and `return`. Left-to-right expression evaluation, short-circuit Booleans, source-located integer traps, checked casts and checked indexing.
+- `if`, `while`, C-style `for`, `switch`, `break`, `continue` and `return`. [Switch statements](specs/SPECIFICATION.md#24-switch-statements) support numbers and strings, optional `default` and fallthrough. Left-to-right expression evaluation, short-circuit Booleans, source-located integer traps, checked casts and checked indexing.
 - Managed classes, dynamic arrays, immutable strings, `move`, and deep `copy`. Consuming parameters and owned returns transfer ownership. Classes can define `drop(): void`; drop order follows reverse declaration order, with the method running before owned fields are released. Read and write access summaries for borrowed parameters are inferred transitively.
 - Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Standard `Math`, `console` and `std:time`. Pure functions are checked against inferred effects.
 

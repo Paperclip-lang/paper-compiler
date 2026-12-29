@@ -1,17 +1,18 @@
 import { irStage, beginStatement, endStatement, statementData, recordIrLocal, resetIrRecords } from "./ir_records";
 import { emitIrFunction } from "./ir_dump";
 import { inAsyncBody, recordFrameLocal, cleanupFrameLocal, beginAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
+import { memoryEffect } from "./effects";
 import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain } from "./domains";
 import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
-import { tokenError, tokenText } from "./lexer";
+import { tokenError, tokenText, tokenKind } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
 import { functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
-import { localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope } from "./scope";
-import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, statementFlow } from "./ownership";
+import { localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
+import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowCase, keepFlow, statementFlow } from "./ownership";
 import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
-import { fullExpr, returnExpr, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite } from "./emitter";
+import { fullExpr, returnExpr, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -171,6 +172,14 @@ function consumeParameters(): void {
     }
 }
 
+function sequenceStatement(reachable: bool): bool {
+    const prior = word(0, 8, 3);
+    if (!reachable) store(0, 8, 3, 1);
+    const falls = statement();
+    store(0, 8, 3, prior);
+    return reachable && falls;
+}
+
 function blockFrom(top: bool, floor: i32): bool {
     const parent = beginStatement(1, need("{"));
     const locals = size(8);
@@ -181,8 +190,7 @@ function blockFrom(top: bool, floor: i32): bool {
     if (top && !inAsyncBody()) consumeParameters();
     let falls = true;
     while (!accept("}")) {
-        const child = statement();
-        falls = falls && child;
+        falls = sequenceStatement(falls);
     }
     if (top) dropScope(state(7));
     else dropScope(locals);
@@ -264,6 +272,10 @@ function loopBody(breakTo: i32, continueTo: i32, stepLabel: i32): void {
     const priorBreak = state(11);
     const priorContinue = state(12);
     const priorFloor = state(13);
+    const priorSwitch = word(0, 8, 1);
+    const priorContinueFloor = word(0, 8, 2);
+    store(0, 8, 1, 0);
+    store(0, 8, 2, size(8));
     setState(11, breakTo);
     setState(12, continueTo);
     setState(13, size(8));
@@ -274,6 +286,8 @@ function loopBody(breakTo: i32, continueTo: i32, stepLabel: i32): void {
     setState(12, priorContinue);
     setState(13, priorFloor);
     store(0, 3, 2, previousLabel);
+    store(0, 8, 1, priorSwitch);
+    store(0, 8, 2, priorContinueFloor);
 }
 
 function forLoop(token: i32): void {
@@ -397,6 +411,160 @@ function ifStatement(token: i32): bool {
     return yes || no;
 }
 
+// The dispatch has its own C scope for selector and label temporaries.
+// Record the arm token ranges in table 24, then parse each body in order.
+function skipSwitchArm(): void {
+    let depth = 0;
+    while (depth != 0 || (!at("case") && !at("default") && !at("}"))) {
+        const token = next();
+        if (tokenKind(token) == 5) tokenError(token, "expected '}' to end switch");
+        if (tokenText(token, "{")) depth++;
+        if (tokenText(token, "}")) depth--;
+    }
+}
+
+function switchMatch(selector: i32, value: i32, switchToken: i32, arm: i32, loan: i32): void {
+    const ty = nodeType(selector);
+    output("{");
+    cType(ty);
+    output(" p_label");
+    if (ownsExpr(value)) cleanupAttribute(ty);
+    output("=");
+    fullExpr(value, false);
+    output(";if(");
+    if (ty == 14) {
+        effectFlow(memoryEffect(1, 2), arm);
+        output("P_text_equal(");
+        variable("p_selector", switchToken);
+        output(",p_label,");
+        cSite(arm);
+        output(")");
+    } else {
+        variable("p_selector", switchToken);
+        output("==p_label");
+    }
+    keepFlow(loan, arm);
+    if (ownsExpr(value)) dropFlow(ty, 0, arm);
+    output(")goto ");
+    variable("p_arm", arm);
+    output(";}\n");
+}
+
+function switchStatement(token: i32): bool {
+    const parent = beginStatement(18, token);
+    need("(");
+    const selector = expression(-1);
+    need(")");
+    const ty = nodeType(selector);
+    if (!numeric(ty) && ty != 14) tokenError(nodeToken(selector), "switch requires a number or string");
+    need("{");
+    const ownsSelector = ownsExpr(selector);
+    statementData(selector, 0, 0);
+    output("{{");
+    cType(ty);
+    output(" ");
+    variable("p_selector", token);
+    if (ownsSelector) cleanupAttribute(ty);
+    output("=");
+    fullExpr(selector, false);
+    output(";(void)");
+    variable("p_selector", token);
+    output(";\n");
+    statementFlow(18, selector, 0, token);
+    const loan = startBorrow(rootOf(selector), token, 0);
+    const endBlock = flowBlock();
+    let defaultToken = 0;
+    let defaultBlock = endBlock;
+    const base = word(0, 8, 0);
+    let last = base;
+    while (!at("}")) {
+        const arm = next();
+        const target = flowBlock();
+        let value = 0;
+        if (tokenText(arm, "case")) {
+            value = expression(ty);
+            switchMatch(selector, value, token, arm, loan);
+            const nextTest = flowBlock();
+            let matched = target;
+            if (ownsSelector) matched = flowBlock();
+            flowCase(selector, value, matched, nextTest);
+            if (ownsSelector) {
+                selectFlow(matched);
+                dropFlow(ty, 0, arm);
+                flowJump(target);
+            }
+            selectFlow(nextTest);
+        } else if (tokenText(arm, "default")) {
+            if (defaultToken != 0) tokenError(arm, "duplicate default in switch");
+            defaultToken = arm;
+            defaultBlock = target;
+        } else tokenError(arm, "expected case or default in switch");
+        need(":");
+        last++;
+        store(0, 8, 0, last);
+        store(24, last, 0, arm);
+        store(24, last, 1, target);
+        store(24, last, 2, cursor());
+        store(24, last, 3, value);
+        skipSwitchArm();
+        store(24, last, 4, cursor());
+    }
+    const after = need("}") + 1;
+    if (ownsSelector) dropFlow(ty, 0, token);
+    flowJump(defaultBlock);
+    output("goto ");
+    if (defaultToken != 0) variable("p_arm", defaultToken);
+    else variable("p_switch_end", token);
+    output(";}\n");
+
+    const priorSwitch = word(0, 8, 1);
+    const priorBreak = state(11);
+    const priorFloor = state(13);
+    const priorHasBreak = word(0, 8, 4);
+    const locals = size(8);
+    const lexicalFloor = state(6);
+    store(0, 8, 1, token);
+    store(0, 8, 4, 0);
+    setState(11, endBlock);
+    setState(13, locals);
+    setState(6, locals);
+    let falls = false;
+    for (let row = base + 1; row <= last; row++) {
+        const arm = word(24, row, 0);
+        const value = word(24, row, 3);
+        let kind = 19;
+        if (value == 0) kind = 20;
+        const armParent = beginStatement(kind, arm);
+        statementData(value, 0, 0);
+        selectFlow(word(24, row, 1));
+        variable("p_arm", arm);
+        output(":{\n");
+        seek(word(24, row, 2));
+        falls = true;
+        while (cursor() < word(24, row, 4)) falls = sequenceStatement(falls);
+        dropScope(locals);
+        resize(8, locals);
+        output("}\n");
+        let nextArm = endBlock;
+        if (row < last) nextArm = word(24, row + 1, 1);
+        flowJump(nextArm);
+        endStatement(armParent);
+    }
+    const hasBreak = word(0, 8, 4) != 0;
+    setState(6, lexicalFloor);
+    setState(13, priorFloor);
+    setState(11, priorBreak);
+    store(0, 8, 4, priorHasBreak);
+    store(0, 8, 1, priorSwitch);
+    store(0, 8, 0, base);
+    seek(after);
+    variable("p_switch_end", token);
+    output(":;}\n");
+    selectFlow(endBlock);
+    endStatement(parent);
+    return defaultToken == 0 || falls || hasBreak;
+}
+
 function statement(): bool {
     if (at("{")) return block(false);
     if (at("lock")) return lockStatement(next());
@@ -424,6 +592,7 @@ function statement(): bool {
         return falls;
     }
     if (at("if")) return ifStatement(next());
+    if (at("switch")) return switchStatement(next());
     if (at("while")) {
         whileLoop(next());
         return true;
@@ -434,16 +603,27 @@ function statement(): bool {
     }
     if (at("break") || at("continue")) {
         const token = next();
-        if (state(3) == 0) tokenError(token, "loop control requires an enclosing loop");
         const breaking = tokenText(token, "break");
+        const switchLabel = word(0, 8, 1);
+        if (state(3) == 0 && (!breaking || switchLabel == 0)) {
+            if (breaking) tokenError(token, "break requires an enclosing loop or switch");
+            else tokenError(token, "continue requires an enclosing loop");
+        }
         let kind = 9;
         if (breaking) kind = 8;
         endStatement(beginStatement(kind, token));
-        dropScope(state(13));
         if (breaking) {
-            output("break;\n");
+            dropScope(state(13));
+            if (switchLabel == 0) output("break;\n");
+            else {
+                if (word(0, 8, 3) == 0) store(0, 8, 4, 1);
+                output("goto ");
+                variable("p_switch_end", switchLabel);
+                output(";\n");
+            }
             flowJump(state(11));
         } else {
+            dropScope(word(0, 8, 2));
             const label = word(0, 3, 2);
             if (label == 0) output("continue;\n");
             else {
@@ -499,6 +679,10 @@ function compileFunction(fn: i32, inferResult: bool): void {
     const priorDomain = ambientDomain();
     const priorAwait = word(0, 3, 1);
     const priorLabel = word(0, 3, 2);
+    const priorSwitch = word(0, 8, 1);
+    const priorUnreachable = word(0, 8, 3);
+    store(0, 8, 1, 0);
+    store(0, 8, 3, 0);
     const priorGuards = word(0, 4, 2);
     store(0, 4, 2, 0);
     store(0, 3, 1, 0);
@@ -573,6 +757,8 @@ function compileFunction(fn: i32, inferResult: bool): void {
     store(0, 3, 1, priorAwait);
     store(0, 3, 2, priorLabel);
     store(0, 4, 2, priorGuards);
+    store(0, 8, 1, priorSwitch);
+    store(0, 8, 3, priorUnreachable);
 }
 
 export function inferFunction(fn: i32, token: i32): void {

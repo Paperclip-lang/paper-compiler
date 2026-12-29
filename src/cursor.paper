@@ -25,8 +25,12 @@ export function need(text: string): i32 {
     return next();
 }
 
+export function switchKeyword(token: i32): bool {
+    return tokenText(token, "switch") || tokenText(token, "case") || tokenText(token, "default");
+}
+
 export function name(): i32 {
-    if (tokenKind(cursor()) != 1) tokenError(cursor(), "expected an identifier");
+    if (tokenKind(cursor()) != 1 || switchKeyword(cursor())) tokenError(cursor(), "expected an identifier");
     return next();
 }
 

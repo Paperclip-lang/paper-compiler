@@ -4,7 +4,7 @@ import { inferFunction } from "./statements";
 import { word, store } from "./platform";
 import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError } from "./lexer";
-import { cursor, currentFile, at, next, accept, need, name } from "./cursor";
+import { cursor, currentFile, at, next, accept, need, name, switchKeyword } from "./cursor";
 import { aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
          arity, findFunction, findExtension, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
@@ -555,6 +555,7 @@ function construct(token: i32): i32 {
 function primary(hint: i32): i32 {
     const token = next();
     const kind = tokenKind(token);
+    if (switchKeyword(token)) tokenError(token, "expected an expression");
     if (kind == 2 || kind == 3) return atom(token, hint);
     if (kind == 4) {
         return make(4, 14, token, 0, 0);

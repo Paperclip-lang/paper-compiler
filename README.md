@@ -38,7 +38,7 @@ To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine e
 - Scalar types, value structs, fixed arrays and immutable UTF-8 strings. Local inference, definite initialization checks, and lexical scopes.
 - `if`, `while`, C-style `for`, `switch`, `break`, `continue` and `return`. [Switch statements](specs/SPECIFICATION.md#24-switch-statements) support numbers and strings, optional `default` and fallthrough. Left-to-right expression evaluation, short-circuit Booleans, source-located integer traps, checked casts and checked indexing.
 - Managed classes, dynamic arrays, immutable strings, `move`, and deep `copy`. Consuming parameters and owned returns transfer ownership. Classes can define `drop(): void`; drop order follows reverse declaration order, with the method running before owned fields are released. Read and write access summaries for borrowed parameters are inferred transitively.
-- Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Standard `Math`, `console` and `std:time`. Pure functions are checked against inferred effects.
+- Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Pure functions are checked against inferred effects.
 
 Ownership is checked on a control-flow graph. A backward analysis keeps borrows live until their last possible use. A forward analysis requires a value to be initialized on every incoming path before a read or move. Both analyses include loop back edges, short-circuit expressions, and early exits. Access checks currently use whole owners, including their projections.
 
@@ -76,13 +76,30 @@ Declare `Mutex<T>`, `RwLock<T>` and `Atomic<T>` with `const` constructor binding
 
 Native builds automatically link the synchronization runtime from `paper-lang` at `28c398f`. For manual linking, include `runtime/synchronization.c` and pass `-pthread` on Linux. Windows uses CRT threads and SRW locks.
 
+### Standard library
+
+Use `import { Math, console, Time, Instant, Duration } from "std";` or import from an individual module. Named imports support aliases.
+
+| Module | Exports |
+| --- | --- |
+| `std:math` | `Math` |
+| `std:console` | `console` |
+| `std:time` | `Time`, `Instant`, `Duration` |
+| `std:json` | `JSON`, `JsonValue`, `JsonParseResult` |
+
+`Math` provides the constants `PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT1_2` and `SQRT2`. Its functions take and return `f64` and can be called from `pure` functions. The functions are `abs`, `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `floor`, `ceil`, `trunc`, `round`, `min` and `max`. `round` breaks ties toward positive infinity and preserves negative zero. `min` and `max` accept two arguments and propagate NaN.
+
+`console.log` and `console.info` write to stdout. `console.warn` and `console.error` write to stderr. They take zero or more scalar or string arguments and write one line with spaces between arguments. Calls infer the `io` effect. Run the [math and console example](examples/stdlib.paper) with `./bin/paper run examples/stdlib.paper`.
+
+`Time.now()` samples the monotonic clock and returns an `Instant`. `Time.elapsed(start)` measures from an earlier instant to now. Both have the `time` effect. `Time.between(start, end)` subtracts two instants and can be called from a `pure` function. `Duration.fromNanoseconds`, `fromMilliseconds` and `fromSeconds` take a `u64`. Durations support checked addition and subtraction. `Duration.toNanoseconds` returns an exact `u64`, while `toMilliseconds` and `toSeconds` return `f64`. Run the [timing example](examples/time.paper) with `./bin/paper run examples/time.paper -O2`.
+
 ### JSON
 
 Import `JSON`, `JsonValue` and `JsonParseResult` from `std:json` or `std`. `JSON.parse(text)` returns a read-only result. Check `ok` before using its `value`. A failure carries `message`, a zero-based UTF-8 byte `offset`, and one-based `line` and byte `column`. The parser validates number syntax, UTF-8 and Unicode escapes and accepts up to 128 levels of nesting.
 
 Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a parsed value. Missing entries return JSON null, and `get` uses the last occurrence of a repeated key. `asString`, `asBool` and `numberText` extract scalar values. `JSON.stringify` produces compact JSON from parsed values, strings, booleans, numbers, supported value structs and arrays. Parsed values preserve number spelling and object key order. Paper integer values serialize exactly, and nonfinite floats serialize as JSON null.
 
-JSON values own their text in the active memory domain and follow its export policy. Native builds link the JSON runtime from `paper-lang` at `28c398f` automatically. When manually linking IR or bitcode, include `runtime/json.c` and `runtime/memory.c`.
+Run the [JSON example](examples/json.paper) with `./bin/paper run examples/json.paper`. JSON values own their text in the active memory domain and follow its export policy. Native builds link the JSON runtime from `paper-lang` at `28c398f` automatically. When manually linking IR or bitcode, include `runtime/json.c` and `runtime/memory.c`.
 
 ### Effect analysis and IR
 

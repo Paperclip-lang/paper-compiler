@@ -40,21 +40,67 @@ test("independently built compiler generations emit identical code", () => {
 
 test("matches the reference compiler on arithmetic, modules, arrays, structs and computational benchmarks", () => {
   const files = [
-    "examples/arithmetic.paper", "examples/points.paper", "examples/modules/main.paper", "examples/stdlib.paper",
+    "examples/arithmetic.paper", "examples/points.paper", "examples/modules/main.paper",
     "benchmarks/fibonacci.paper", "benchmarks/pi.paper", "benchmarks/matrix.paper",
-  ];
-  for (const name of files) {
-    const file = join(reference, name);
+  ].map(name => join(reference, name));
+  files.push(join(root, "examples/stdlib.paper"), join(root, "examples/json.paper"));
+  for (const file of files) {
     const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", file, "-O2"]);
     const actual = paper("run", file, "-O2");
-    assert.equal(expected.status, 0, name + ": " + expected.stderr);
-    assert.equal(actual.status, expected.status, name + ": " + actual.stderr);
-    assert.equal(actual.stdout, expected.stdout, name);
-    assert.equal(actual.stderr, expected.stderr, name);
+    assert.equal(expected.status, 0, file + ": " + expected.stderr);
+    assert.equal(actual.status, expected.status, file + ": " + actual.stderr);
+    assert.equal(actual.stdout, expected.stdout, file);
+    assert.equal(actual.stderr, expected.stderr, file);
   }
-  const clock = paper("run", join(reference, "examples/time.paper"), "-O2");
+  const clock = paper("run", join(root, "examples/time.paper"), "-O2");
   assert.equal(clock.status, 0, clock.stderr);
   assert.match(clock.stdout, /^fib\(36\) 14930352\nelapsed ms [\d.]+\n$/);
+});
+
+test("standard math, console and time match the reference compiler", () => {
+  const file = source("stdlib-compatibility", `
+    import { Math as math } from "std:math";
+    import { console as terminal } from "std:console";
+    import { Duration as Span, Instant as Stamp, Time as Clock } from "std:time";
+
+    pure function transcendental(): bool {
+      return math.sin(0) == 0.0 && math.cos(0) == 1.0 && math.tan(0) == 0.0 &&
+             math.asin(0) == 0.0 && math.acos(1) == 0.0 && math.atan(0) == 0.0 &&
+             math.atan2(0, 1) == 0.0 && math.exp(0) == 1.0 && math.log(1) == 0.0 &&
+             math.log2(8) == 3.0 && math.log10(100) == 2.0;
+    }
+
+    pure function delta(start: Stamp, end: Stamp): Span { return Clock.between(start, end); }
+
+    function main(): void {
+      const storage = new OpaqueMemory();
+      memory (storage) {
+        const single: f32 = -3;
+        terminal.log("é\\0漢", transcendental(), math.abs(-4), single, math.sqrt(9), math.pow(2, 3));
+        terminal.info(math.floor(-1.25), math.ceil(-1.25), math.trunc(-1.25), math.round(-1.5));
+        terminal.warn(1.0 / math.min(-0.0, 0.0) < 0.0,
+                      1.0 / math.max(-0.0, 0.0) > 0.0, 1.0 / math.round(-0.5) < 0.0);
+        terminal.error(math.E > 2.0, math.LN2 > 0.0, math.LN10 > 0.0,
+                       math.LOG2E > 1.0, math.LOG10E > 0.0, math.PI > 3.0,
+                       math.SQRT1_2 > 0.0, math.SQRT2 > 1.0);
+        terminal.log();
+      }
+      const start = Clock.now();
+      const elapsed = Clock.elapsed(start);
+      const budget = Span.fromSeconds(1) + Span.fromMilliseconds(250) - Span.fromNanoseconds(125000000);
+      terminal.log(Clock.now() >= start, delta(start, start) == zero(), Clock.elapsed(start) >= elapsed);
+      terminal.log(Span.toSeconds(budget), Span.toMilliseconds(budget), Span.toNanoseconds(budget));
+    }`);
+  for (const opt of ["-O0", "-O2"]) {
+    const actual = paper("run", file, opt);
+    const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", file, opt]);
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.equal(actual.status, 0, actual.stderr);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(actual.stderr, expected.stderr);
+    assert.equal(actual.stdout, "é\0漢 true 4 -3 3 8\n-2 -1 -1 -1\n\ntrue true true\n1.125 1125 1125000000\n");
+    assert.equal(actual.stderr, "true true true\ntrue true true true true true true true\n");
+  }
 });
 
 test("infers local and function types across control flow and modules", () => {

@@ -345,13 +345,14 @@ function directOperator(token: i32): void {
 function numericLiteral(node: i32, integerLiteral: bool): void {
     const token = nodeToken(node);
     const ty = nodeType(node);
-    output("((");
+    const negative = nodeA(node) != 0;
+    const integerNegation = negative && integer(ty);
+    output("(");
+    if (negative && !integerNegation) output("-");
+    output("(");
     cType(ty);
     output(")");
-    if (nodeA(node) != 0) {
-        if (integerLiteral && integer(ty)) output("(0ULL-");
-        else output("(-");
-    }
+    if (integerNegation) output("(0ULL-");
     if (integerLiteral) {
         output("UINT64_C(");
         outputUnsigned(magnitude(token));
@@ -363,7 +364,7 @@ function numericLiteral(node: i32, integerLiteral: bool): void {
             if (c != 95) outputByte(c);
         }
     }
-    if (nodeA(node) != 0) output(")");
+    if (integerNegation) output(")");
     output(")");
 }
 

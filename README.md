@@ -42,6 +42,12 @@ To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine e
 
 Ownership is checked on a control-flow graph. A backward analysis keeps borrows live until their last possible use. A forward analysis requires a value to be initialized on every incoming path before a read or move. Both analyses include loop back edges, short-circuit expressions, and early exits. Access checks currently use whole owners, including their projections.
 
+### Strings
+
+`string` is immutable UTF-8. `.length` counts bytes and indexing returns a `u8`. Use `+` to concatenate, `==` and `!=` for bytewise comparisons, and `slice` or `[start:end]` for checked byte ranges. `trim()` removes surrounding Unicode White_Space. `split(separator)` returns `string[]` and preserves empty fields.
+
+Opt into library methods with `import extension { decorate as wrap } from "./text_tools";`. A call to `text.wrap(prefix)` passes `text` as the first argument of the exported function. Extension methods are resolved from imports in the current module.
+
 ### Memory domains
 
 Bind `new HeapMemory()`, `new ArenaMemory()`, `new OpaqueMemory()` or `new TieredMemory(budget)` to an inferred `const` and select it with `memory (manager) { ... }`. The selection applies to allocations in called functions. Managers close at the end of their binding scope. Tiered memory takes a byte budget and backs collection buffers with a temporary file. Each manager accepts an optional final Boolean to allow cross-domain copies. The default is `true`.

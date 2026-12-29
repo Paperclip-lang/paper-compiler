@@ -97,7 +97,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41) {
         let index = 0;
         for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
             if (borrowsArgument(node, index, arg)) temporary(arg);
@@ -373,6 +373,74 @@ function jsonCall(node: i32): void {
     output(");})");
 }
 
+function stringHome(): void {
+    if (domainsEnabled()) emitHome(ambientDomain());
+    else output("NULL");
+}
+
+function stringSplit(node: i32): void {
+    const args = nodeB(node);
+    const ty = nodeType(node);
+    cType(ty);
+    if (domainsEnabled()) {
+        output(" result=paper_sequence_new(");
+        stringHome();
+        output(",0,sizeof(P_string),P_location(");
+        cSite(nodeToken(node));
+        output("));");
+    } else {
+        output(" result=P_allocate(sizeof(*result),");
+        cSite(nodeToken(node));
+        output(");");
+    }
+    output("P_text_splitter split=P_text_split(");
+    variable("p_arg", args);
+    output(",");
+    variable("p_arg", nodeNext(args));
+    output(",");
+    stringHome();
+    output(",");
+    cSite(nodeToken(node));
+    output(");P_string part;while(P_text_split_next(&split,&part,");
+    stringHome();
+    output(",");
+    cSite(nodeToken(node));
+    output("))");
+    variable("P_push", ty);
+    output("(result,part,");
+    cSite(nodeToken(node));
+    output(");result;})");
+}
+
+function stringCall(node: i32): void {
+    const operation = nodeA(node);
+    if (operation == 5) {
+        stringSplit(node);
+        return;
+    }
+    if (operation == 1) output("P_text_concat(");
+    else if (operation == 2) output("P_text_equal(");
+    else if (operation == 3) output("!P_text_equal(");
+    else if (operation == 4) output("P_text_trim(");
+    else output("P_text_slice(");
+    const args = nodeB(node);
+    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        variable("p_arg", arg);
+        output(",");
+    }
+    if (operation == 6 && nodeNext(nodeNext(args)) == 0) {
+        output("P_text_length(");
+        variable("p_arg", args);
+        output("),");
+    }
+    if (operation != 2 && operation != 3) {
+        stringHome();
+        output(",");
+    }
+    cSite(nodeToken(node));
+    output(");})");
+}
+
 function cCall(node: i32): void {
     const fn = nodeA(node);
     const args = nodeB(node);
@@ -432,6 +500,10 @@ function cCall(node: i32): void {
         output("fputc(10,");
         output(stream);
         output(");(void)0;})");
+        return;
+    }
+    if (nodeKind(node) == 41) {
+        stringCall(node);
         return;
     }
     if (nodeKind(node) == 39) {
@@ -715,14 +787,14 @@ function domainRead(node: i32): void {
 }
 
 function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
-    if (kind == 4 || kind == 20 || (kind == 13 && aggregateKind(ty) == 4) || (kind == 39 && managed(ty))) {
+    if (kind == 4 || kind == 20 || (kind == 13 && aggregateKind(ty) == 4) || ((kind == 39 || kind == 41) && managed(ty))) {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
     }
-    if ((kind == 39 && (nodeA(node) != 10 || managed(nodeType(nodeB(node))))) ||
+    if (kind == 41 || (kind == 39 && (nodeA(node) != 10 || managed(nodeType(nodeB(node))))) ||
         ((kind == 11 || kind == 12) && managed(nodeType(nodeA(node))))) {
         effectFlow(memoryEffect(1, 2), token);
     }
-    if (kind == 22 || (kind == 13 && aggregateKind(ty) == 4 && nodeA(node) != 0)) {
+    if (kind == 22 || (kind == 41 && nodeA(node) == 5) || (kind == 13 && aggregateKind(ty) == 4 && nodeA(node) != 0)) {
         effectFlow(memoryEffect(2, 2), token);
     }
     if (kind == 23) {
@@ -788,7 +860,7 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41) cCall(node);
     else if (kind == 40) outputNumber(nodeA(node));
     else if (kind == 17) { output("P_math_"); outputToken(token); }
     else if (kind == 10 && domainsEnabled() && domainAddressable(node)) domainRead(node);

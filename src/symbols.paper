@@ -197,7 +197,7 @@ function directType(file: i32, token: i32, exported: bool): i32 {
 
 function importAlias(file: i32, token: i32): i32 {
     for (let row = 1; row <= size(3); row++) {
-        if (word(3, row, 0) == file && sameToken(token, word(3, row, 3))) return row;
+        if (word(3, row, 5) == 0 && word(3, row, 0) == file && sameToken(token, word(3, row, 3))) return row;
     }
     return 0;
 }
@@ -208,6 +208,18 @@ export function findFunction(file: i32, token: i32): i32 {
     const alias = importAlias(file, token);
     if (alias == 0 || word(3, alias, 1) < 0) return 0;
     return directFunction(word(3, alias, 1), word(3, alias, 2), true);
+}
+
+export function findExtension(file: i32, token: i32, receiver: i32): i32 {
+    let candidate = 0;
+    for (let row = 1; row <= size(3); row++) {
+        const fn = word(3, row, 5);
+        if (fn <= 0 || word(3, row, 0) != file || !sameToken(token, word(3, row, 3))) continue;
+        if (parameterType(parameter(fn, 0)) != receiver) continue;
+        if (candidate != 0 && candidate != fn) tokenError(token, "ambiguous extension method for this receiver type");
+        candidate = fn;
+    }
+    return candidate;
 }
 
 export function standardNamespace(file: i32, token: i32): i32 {
@@ -244,14 +256,16 @@ function checkName(file: i32, token: i32, allowImport: bool): void {
 
 function readImport(): void {
     const begin = size(3) + 1;
+    const extensionImport = accept("extension");
     need("{");
     while (!at("}")) {
         const imported = name();
         let alias = imported;
         if (accept("as")) alias = name();
         const file = currentFile();
-        checkName(file, alias, false);
+        if (!extensionImport) checkName(file, alias, false);
         const row = append(3);
+        if (extensionImport) store(3, row, 5, -1);
         store(3, row, 0, file);
         store(3, row, 2, imported);
         store(3, row, 3, alias);
@@ -267,6 +281,7 @@ function readImport(): void {
     const time = stringToken(path, "std:time");
     const json = stringToken(path, "std:json");
     if (both || math || console || time || json) {
+        if (extensionImport) tokenError(path, "extension imports require an exported Paper function");
         for (let row = begin; row <= size(3); row++) {
             const imported = word(3, row, 2);
             if ((both || math) && tokenText(imported, "Math")) store(3, row, 4, 1);
@@ -378,7 +393,11 @@ export function collectModules(): void {
         const imported = word(3, row, 2);
         const mod = word(3, row, 1);
         if (mod < 0) continue;
-        if (directFunction(mod, imported, true) == 0 && directType(mod, imported, true) == 0) {
+        const fn = directFunction(mod, imported, true);
+        if (word(3, row, 5) != 0) {
+            if (fn == 0 || libraryName(fn) != 0) tokenError(imported, "extension imports require an exported Paper function");
+            store(3, row, 5, fn);
+        } else if (fn == 0 && directType(mod, imported, true) == 0) {
             tokenError(imported, "symbol is not exported by the imported module");
         }
     }
@@ -557,6 +576,10 @@ export function resolveSignatures(): void {
         if (jsonRecord(ty) == 0 && (aggregateKind(ty) == 1 || aggregateKind(ty) == 3)) readFields(ty);
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);
+    for (let row = 1; row <= size(3); row++) {
+        const fn = word(3, row, 5);
+        if (fn != 0 && arity(fn) == 0) tokenError(word(3, row, 2), "extension functions need a receiver parameter");
+    }
 }
 
 export function entryFunction(): i32 {

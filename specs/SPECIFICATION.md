@@ -176,7 +176,13 @@ Structural interfaces are supported for ordinary method/field compatibility, but
 
 ### 3.4 Collections and strings
 
-Dynamic `T[]`, strings, maps and slices are library-backed or compiler-known managed abstractions. A dynamic array owns its allocated buffer and any owned elements. Array indexing checks bounds unless the compiler proves the check redundant. Slicing produces a safe, scoped view or an independently owned copy; no view may survive reallocation, destruction or conflicting access. Iteration over mutable collections must not invalidate active views. Strings do not expose mutable bytes unless there is a distinct, checked buffer API. `string.length` semantics (byte length versus Unicode scalar count) must be decided and documented rather than inherited accidentally from JavaScript's UTF-16 model.
+Dynamic `T[]`, strings, maps and slices are library-backed or compiler-known managed abstractions. A dynamic array owns its allocated buffer and any owned elements. Array indexing checks bounds unless the compiler proves the check redundant. Slicing produces a safe, scoped view or an independently owned copy; no view may survive reallocation, destruction or conflicting access. Iteration over mutable collections must not invalidate active views. Strings do not expose mutable bytes unless there is a distinct, checked buffer API. For `string`, `.length` is the number of UTF-8 bytes and `text[i]` reads a bounds-checked byte of type `u8`.
+
+- `left + right` concatenates two strings and returns an owned string. `==` and `!=` compare the full byte sequences, including embedded zero bytes. Comparisons do not normalize Unicode.
+- `text.slice(start, end)` and `text[start:end]` copy the half-open byte range into an owned string. The end may be omitted and defaults to `.length`. In bracket syntax, an omitted start defaults to zero. Negative or reversed ranges, endpoints beyond `.length`, and endpoints inside a UTF-8 scalar are errors.
+- `text.trim()` returns an owned string with leading and trailing Unicode White_Space removed.
+- `text.split(separator)` returns an owned `string[]`. A nonempty separator matches literal UTF-8 bytes from left to right with nonoverlapping matches. Empty fields are preserved, including at the ends. An empty separator splits by Unicode scalar value and gives an empty array for empty input.
+- Operands and receivers are borrowed. New strings and split arrays are allocated in the active domain. Producing text in another domain requires permission to export the source text. Comparisons and reading a split separator only borrow their inputs.
 
 ## 4. Ownership, access and lifetime
 
@@ -874,6 +880,13 @@ paper test
 
 The `.paper` extension, command names and manifest format are provisional. A package manifest should eventually identify compiler compatibility, dependencies, native runtime requirements, target capabilities, manager contracts and external linkage. An interface artifact (provisional `.pmi`) can expose exported types, effects, ownership, domain/access contracts and ABI/schema versions without shipping implementation source. Build caches include compiler/LLVM versions, target, flags and dependency interface hashes. A separate compilation cache cannot ignore manager specialization inputs. Reproducible builds, source maps/debug info, human-readable HIR/MIR/LIR dumps, diagnostics with suggested fixes, formatter and language server are valuable after the grammar stabilizes. Package management should initially reuse the host build ecosystem for compiler dependencies, while compiled Paper libraries use native/static artifacts rather than require npm at runtime.
 
+### 17.1 Extension methods
+
+A module can expose a method by exporting an ordinary function whose first parameter is the receiver. An explicit `import extension { name as method } from "./library";` makes calls of the form `value.method(args)` available in the importing module. The receiver becomes the first argument of the selected function. Its type must exactly match the first parameter. Argument evaluation, ownership and effect inference follow the ordinary call rules.
+
+Built-in members and declared fields take precedence. Imported extensions can share a method name for different receiver types. A call matching two distinct imported functions is a compile-time error. Extension imports are local to the importing module and do not install any global runtime methods.
+
+
 ## 18. Implementation roadmap
 
 ### Stage A — semantics and native compiler baseline
@@ -974,7 +987,7 @@ The following are deliberately not silently fixed by this draft. Resolve them in
 | Deep copy | Exact rules for graph cycles, shared values, anchors/IDs and resource-specific clone contracts |
 | Class semantics | Layout, methods/inheritance, virtual calls; begin with non-inheriting classes and structural interfaces |
 | Type inference | Integer default, numeric widening, `number` alias, `auto` in generic and recursive signatures |
-| Strings | UTF-8 byte/scalar indexing and `length` semantics |
+| Strings | Grapheme-aware operations and a standard text library |
 | Arithmetic | Checked integer failures, explicit wrapping/saturation, float environment |
 | Domain tracking | Static generative identity versus runtime identity checks; precise cross-domain scoped access |
 | Manager ABI | Handle layout, capability metadata, dynamic dispatch, typed field and bulk lease representation |

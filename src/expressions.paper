@@ -6,7 +6,7 @@ import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError } from "./lexer";
 import { cursor, currentFile, at, next, accept, need, name } from "./cursor";
 import { aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
-         arity, findFunction, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
+         arity, findFunction, findExtension, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
 import { findLocal, localType, localId, guardMode } from "./scope";
 
@@ -37,7 +37,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41;
 }
 
 export function rootOf(node: i32): i32 {
@@ -103,18 +103,26 @@ function atom(token: i32, hint: i32): i32 {
     return floatNode(token, hint, false);
 }
 
-function argumentsFor(fn: i32): i32 {
-    let head = 0;
-    let tail = 0;
+function requireArgument(item: i32, param: i32): void {
+    if (parameterConsumes(param)) {
+        requireOwned(item);
+        requireDomain(item, ambientDomain());
+    }
+}
+
+function argumentsFor(fn: i32, receiver: i32): i32 {
+    let head = receiver;
+    let tail = receiver;
     let count = 0;
+    if (receiver != 0) {
+        requireArgument(receiver, parameter(fn, 0));
+        count = 1;
+    }
     while (!at(")")) {
         if (count >= arity(fn)) tokenError(cursor(), "too many function arguments");
         const param = parameter(fn, count);
         const item = expression(parameterType(param));
-        if (parameterConsumes(param)) {
-            requireOwned(item);
-            requireDomain(item, ambientDomain());
-        }
+        requireArgument(item, param);
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
         tail = item;
@@ -191,7 +199,7 @@ function spawnCall(token: i32): i32 {
     if (findLocal(callee) != 0 || fn == 0 || !functionThread(fn) || !accept("(")) {
         tokenError(callee, "spawn expects a call to a thread function");
     }
-    const args = argumentsFor(fn);
+    const args = argumentsFor(fn, 0);
     if (functionResult(fn) < 0) inferFunction(fn, token);
     return make(34, containerType(10, functionResult(fn), 0, token), token, fn, args);
 }
@@ -234,9 +242,13 @@ function call(token: i32, hint: i32): i32 {
     }
     const fn = findFunction(currentFile(), token);
     if (fn == 0) tokenError(token, "unknown function");
+    return namedCall(fn, token, 0);
+}
+
+function namedCall(fn: i32, token: i32, receiver: i32): i32 {
     if (libraryName(fn) != 0 && state(4) == 0) tokenError(token, "foreign call requires an unsafe block");
     if (functionAsync(fn)) requireAsync(token, "async call requires an async function");
-    const args = argumentsFor(fn);
+    const args = argumentsFor(fn, receiver);
     if (functionResult(fn) < 0) inferFunction(fn, token);
     let result = functionResult(fn);
     if (functionAsync(fn)) result = containerType(5, result, 0, token);
@@ -627,6 +639,46 @@ function atomicMember(handle: i32, member: i32): i32 {
 
 export function atomicReplacement(node: i32): i32 { return word(9, node, 11); }
 
+// String calls use the normal argument list so their inputs are borrowed
+// in left-to-right order, including temporary strings.
+function stringCall(token: i32, operation: i32, ty: i32, receiver: i32, argument: i32, last: i32): i32 {
+    if (argument != 0) {
+        store(9, receiver, 6, argument);
+        store(9, argument, 6, last);
+    }
+    return make(41, ty, token, operation, receiver);
+}
+
+function stringIndex(): i32 {
+    const index = expression(-1);
+    if (!integer(nodeType(index))) tokenError(nodeToken(index), "string index must be an integer");
+    return index;
+}
+
+function stringMember(receiver: i32, member: i32): i32 {
+    if (tokenText(member, "trim")) {
+        need("(");
+        need(")");
+        return stringCall(member, 4, 14, receiver, 0, 0);
+    }
+    if (tokenText(member, "split")) {
+        need("(");
+        const separator = expression(14);
+        need(")");
+        return stringCall(member, 5, arrayType(14, -1, member), receiver, separator, 0);
+    }
+    if (tokenText(member, "slice")) {
+        need("(");
+        const start = stringIndex();
+        let end = 0;
+        if (accept(",")) end = stringIndex();
+        need(")");
+        return stringCall(member, 6, 14, receiver, start, end);
+    }
+    tokenError(member, "unknown string member");
+    return 0;
+}
+
 function prefix(hint: i32): i32 {
     if (at("move") || at("copy")) {
         const operator = next();
@@ -665,9 +717,10 @@ function prefix(hint: i32): i32 {
         const ty = nodeType(value);
         if (tokenText(token, ".")) {
             const member = name();
-            if (channelType(ty)) {
+            if (channelType(ty) && (tokenText(member, "close") || tokenText(member, "send") || tokenText(member, "receive"))) {
                 value = channelMember(value, member);
-            } else if (sharedType(ty)) {
+            } else if (aggregateKind(ty) == 9 && (tokenText(member, "load") || tokenText(member, "store") ||
+                       tokenText(member, "swap") || tokenText(member, "compareExchange"))) {
                 value = atomicMember(value, member);
             } else if (tokenText(member, "push") && aggregateKind(ty) == 4) {
                 need("(");
@@ -680,15 +733,39 @@ function prefix(hint: i32): i32 {
                 value = make(22, 0, member, value, item);
             } else if (tokenText(member, "length") && (aggregateKind(ty) == 2 || aggregateKind(ty) == 4 || ty == 14)) {
                 value = make(12, 11, member, value, 0);
+            } else if (ty == 14 && (tokenText(member, "trim") || tokenText(member, "split") || tokenText(member, "slice"))) {
+                value = stringMember(value, member);
             } else {
-                if (aggregateKind(ty) != 1 && aggregateKind(ty) != 3) tokenError(member, "expected a field");
-                const field = findField(ty, member);
-                if (field == 0) tokenError(member, "unknown struct field");
-                value = make(10, fieldType(field), member, value, field);
+                const kind = aggregateKind(ty);
+                let field = 0;
+                if (kind == 1 || kind == 3) field = findField(ty, member);
+                if (field != 0) value = make(10, fieldType(field), member, value, field);
+                else {
+                    let extension = 0;
+                    if (at("(")) extension = findExtension(currentFile(), member, ty);
+                    if (extension == 0) {
+                        if (ty == 14) tokenError(member, "unknown string member");
+                        if (channelType(ty)) tokenError(member, "unknown channel operation");
+                        if (sharedType(ty)) tokenError(member, "use a lock block or an atomic operation to access this handle");
+                        if (kind == 1 || kind == 3) tokenError(member, "unknown struct field");
+                        tokenError(member, "expected a field");
+                    }
+                    need("(");
+                    value = namedCall(extension, member, value);
+                }
             }
         } else {
-            const index = expression(-1);
+            let index = 0;
+            if (ty == 14 && at(":")) index = make(40, 11, token, 0, 0);
+            else index = expression(-1);
             if (!integer(nodeType(index))) tokenError(token, "array index must be an integer");
+            if (ty == 14 && accept(":")) {
+                let end = 0;
+                if (!at("]")) end = stringIndex();
+                need("]");
+                value = stringCall(token, 6, 14, value, index, end);
+                continue;
+            }
             need("]");
             let itemType = 6;
             if (ty != 14) {
@@ -731,6 +808,14 @@ function parse(minimum: i32, hint: i32): i32 {
                 operand = nodeType(lhs);
             }
             requireType(rhs, operand);
+            if (operand == 14 && (tokenText(op, "+") || rank == 3)) {
+                if (rank == 3) {
+                    let operation = 2;
+                    if (tokenText(op, "!=") || tokenText(op, "!==")) operation = 3;
+                    lhs = stringCall(op, operation, 1, lhs, rhs, 0);
+                } else lhs = stringCall(op, 1, 14, lhs, rhs, 0);
+                continue;
+            }
             let result = operand;
             if (rank <= 4) result = 1;
             if (rank <= 2) {

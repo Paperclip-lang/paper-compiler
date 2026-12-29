@@ -19,6 +19,8 @@ Use Linux or Windows x86-64, Node.js 20+ and Clang 17+. On Windows use the LLVM-
 
 ### Windows
 
+Initialize the pinned OpenSSL submodule with `git submodule update --init third_party/openssl`. For native Windows builds that use `std:http`, make Perl, GNU Make and a POSIX shell available on `PATH`. On Windows you can run the build from an MSYS2 shell with `perl` and `make` installed. On Linux the same tools can build the archives when cross-compiling with LLVM-MinGW.
+
 ```powershell
 $env:PAPER_CLANG = "C:\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe"
 .\bootstrap.cmd ..\paper-lang
@@ -255,7 +257,7 @@ Run the [file transfer example](examples/network/http-file.paper) with `./bin/pa
 
 HTTPS uses TLS 1.2 or newer and verifies the certificate chain and the hostname or IP address from the URL. It uses the OpenSSL default CA paths on Linux and the Windows ROOT certificate store on Windows. Set `SSL_CERT_FILE` at runtime to use a PEM bundle for a private CA or local tests.
 
-Native builds that use `std:http` link OpenSSL 3 statically. On Linux, install the OpenSSL development package with `libssl.a` and `libcrypto.a` and make its `pkg-config` metadata available. On Windows or when cross-compiling Windows programs, set `PAPER_OPENSSL_ROOT` to an OpenSSL prefix built with LLVM-MinGW and `no-shared no-module`. The prefix must contain `include/openssl/ssl.h` and the two archives under `lib` or `lib64`. A target-specific prefix can also be supplied on Linux.
+Native builds that use `std:http` link OpenSSL 3 statically. On Linux, install the OpenSSL development package with `libssl.a` and `libcrypto.a` and make its `pkg-config` metadata available. For the Windows target, the first native build of a program using `std:http` builds the pinned OpenSSL submodule with LLVM-MinGW and caches its archives by Git revision under `build/openssl/windows`. Later builds reuse those archives. A custom installation can still be selected on either platform with `PAPER_OPENSSL_ROOT`. Its prefix must contain `include/openssl/ssl.h` and the two static archives under `lib` or `lib64`.
 
 For manual C or LLVM linking, include `runtime/http.c`, `runtime/tls.c`, `runtime/net.c` and `runtime/memory.c`, along with the static OpenSSL archives and target networking libraries. Windows also needs the system libraries `crypt32`, `bcrypt`, `advapi32` and `user32`. On Linux, include the dependencies reported by `pkg-config --static --libs openssl` and select the two OpenSSL archives explicitly. For streaming bodies also link the [stream runtime](#streams-and-pipes).
 

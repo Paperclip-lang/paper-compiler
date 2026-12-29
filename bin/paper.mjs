@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTarget, buildDirectory, compilerRun, execute, executableSuffix,
   linuxTarget, nativeTarget, run, windowsTarget } from "./host.mjs";
+import { bundledWindowsOpenSsl, staticOpenSsl } from "./openssl.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const compilerTarget = process.env.PAPER_WINDOWS_RUNNER ? windowsTarget : nativeTarget;
@@ -46,15 +47,12 @@ function options(args) {
 function openSslArguments(target) {
   const configured = process.env.PAPER_OPENSSL_ROOT;
   const windows = target === windowsTarget;
-  const prefix = configured || (windows ? join(root, "build", "openssl", "windows") : "");
-  if (prefix) {
-    const headers = join(prefix, "include");
-    const directory = ["lib", "lib64"].map(name => join(prefix, name)).find(path =>
-      existsSync(join(path, "libssl.a")) && existsSync(join(path, "libcrypto.a")));
-    if (!directory || !existsSync(join(headers, "openssl", "ssl.h"))) {
+  if (configured || windows) {
+    const installation = configured ? staticOpenSsl(resolve(configured)) : bundledWindowsOpenSsl(root, clang);
+    if (!installation) {
       throw new Error("PAPER_OPENSSL_ROOT must point to a target OpenSSL installation with static archives");
     }
-    const libraries = [join(directory, "libssl.a"), join(directory, "libcrypto.a")];
+    const { headers, libraries } = installation;
     const system = windows ? ["-lcrypt32", "-lbcrypt", "-ladvapi32", "-luser32", "-lws2_32"] : ["-pthread", "-ldl"];
     return ["-I", headers, ...libraries, ...system];
   }

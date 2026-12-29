@@ -1,3 +1,4 @@
+import { httpRecord, httpFieldName } from "./http";
 import { methodClass, staticMethod, staticInitializer, methodVisibility, fieldVisibility, firstStaticField, nextStaticField, staticFieldName, staticFieldType, staticFieldVisibility, staticFieldInitializer } from "./symbols";
 import { networkRecord, networkType, networkTypeName, packetRecord, packetFieldName } from "./net";
 import { childRecord, childFieldName } from "./child_process";
@@ -136,6 +137,8 @@ function dumpType(ty: i32): void {
             output(",\"name\":");
             if (jsonRecord(ty) == 1) output("\"JsonValue\"");
             else if (jsonRecord(ty) == 2) output("\"JsonParseResult\"");
+            else if (httpRecord(ty) == 1) output("\"HttpRequest\"");
+            else if (httpRecord(ty) == 2) output("\"HttpResponse\"");
             else if (networkRecord(ty)) {
                 for (let code = 1; code <= 4; code++) {
                     if (networkType(code) == ty) {
@@ -183,6 +186,10 @@ function recordType(ty: i32): void {
         if (jsonRecord(ty) != 0) {
             output("\"");
             output(jsonFieldName(word(7, field, 2)));
+            output("\"");
+        } else if (httpRecord(ty) != 0) {
+            output("\"");
+            output(httpFieldName(word(7, field, 2)));
             output("\"");
         } else if (packetRecord(ty)) {
             output("\"");
@@ -291,6 +298,7 @@ function expressionKind(kind: i32): string {
     if (kind == 48) return "network";
     if (kind == 49) return "construct";
     if (kind == 50) return "static.field";
+    if (kind == 51) return "http";
     return "json";
 }
 
@@ -350,7 +358,7 @@ function expression(node: i32): void {
     else if (kind == 49) {
         optionalId("callee", a);
         nodeList("args", b, false);
-    } else if (kind == 47 || kind == 48) {
+    } else if (kind == 47 || kind == 48 || kind == 51) {
         output(",\"operation\":");
         outputNumber(a);
         nodeList("args", b, false);

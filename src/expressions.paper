@@ -1,3 +1,4 @@
+import { enableHttp, httpMethod, httpRecord, ensureHttpType } from "./http";
 import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
 import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
 import { childMethod, childRecord, ensureChildResult, enableChildProcessAsync } from "./child_process";
@@ -43,7 +44,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51;
 }
 
 export function rootOf(node: i32): i32 {
@@ -690,6 +691,36 @@ function networkCall(op: i32, token: i32): i32 {
     return make(48, result, token, op, first);
 }
 
+function httpCall(op: i32, token: i32): i32 {
+    enableHttp();
+    need("(");
+    let firstType = 14;
+    if (op == 3 || op == 4) firstType = ensureNetworkType(1, token);
+    const first = expression(firstType);
+    let tail = first;
+    let result = 0;
+    if (op == 2 || op == 4 || op == 5) {
+        need(",");
+        let second = 14;
+        if (op == 4) second = 4;
+        tail = fsArgument(tail, expression(second), 0);
+    }
+    if (op == 4) {
+        need(",");
+        tail = fsArgument(tail, expression(14), 0);
+    }
+    if (op == 2 && accept(",") && !at(")")) tail = fsArgument(tail, expression(14), 0);
+    if ((op == 2 || op == 4) && accept(",") && !at(")")) {
+        fsArgument(tail, expression(arrayType(14, -1, token)), 0);
+    }
+    accept(",");
+    need(")");
+    if (op == 1 || op == 2) result = ensureHttpType(2, token);
+    else if (op == 3) result = ensureHttpType(1, token);
+    else if (op == 5) result = 14;
+    return make(51, result, token, op, first);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -831,6 +862,7 @@ function construct(token: i32): i32 {
     if (jsonRecord(ty) != 0) tokenError(token, "JSON records cannot be constructed directly");
     if (childRecord(ty)) tokenError(token, "child process results cannot be constructed directly");
     if (networkRecord(ty)) tokenError(token, "network records cannot be constructed directly");
+    if (httpRecord(ty) != 0) tokenError(token, "HTTP records cannot be constructed directly");
     const owner = constructorClass(ty, token);
     if (owner != 0) {
         const receiver = make(20, ty, token, 0, 0);
@@ -994,6 +1026,7 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 700) return httpCall(space - 700, token);
             if (space >= 600) return networkCall(space - 600, token);
             if (space >= 500) return childCall(space - 500, token);
             if (space >= 400) return processCall(space - 400, token);
@@ -1017,6 +1050,13 @@ function primary(hint: i32): i32 {
                 const op = networkMethod(member, space);
                 if (op == 0) tokenError(member, "unknown network method");
                 return networkCall(op, member);
+            }
+            if (space == 27) {
+                need(".");
+                const member = name();
+                const op = httpMethod(member);
+                if (op == 0) tokenError(member, "unknown HTTP method");
+                return httpCall(op, member);
             }
             if (space != 0) return standardMember(space);
             if (at(".")) {
@@ -1554,6 +1594,7 @@ export function writable(node: i32): void {
         if (nodeKind(base) == 50 && managed(nodeType(base))) {
             tokenError(nodeToken(node), "replace a managed static field to update its stored value");
         }
+        if (httpRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "HTTP record fields are read-only");
         if (networkRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "network record fields are read-only");
         if (childRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "child process result fields are read-only");
         if (jsonRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "JSON values and parse results are read-only");

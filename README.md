@@ -104,6 +104,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:net` | `net`, `TcpSocket`, `TcpListener` and named TCP functions |
 | `std:dgram` | `dgram`, `UdpSocket`, `Datagram` and named UDP functions |
 | `std:dns` | `dns`, `lookup`, `reverse`, `resolveNs` |
+| `std:http` | `http`, `HttpRequest`, `HttpResponse`, `get`, `request`, `readRequest`, `respond`, `header` |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
 | `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
@@ -225,6 +226,18 @@ Use port `0` with `listen` or `bind` for an OS-assigned port. Use `"0.0.0.0"` or
 Socket owners release their handles at scope exit or through `close`. `copy` creates a second owner of the same endpoint. The underlying socket closes when its last owner is released. Native failures produce source-located runtime errors.
 
 Native builds link the network runtime automatically. For manual C or LLVM linking, include `runtime/net.c` and `runtime/memory.c`. Pass `-lresolv` on Linux and `-lws2_32 -ldnsapi` on Windows.
+
+### HTTP
+
+`std:http` provides synchronous HTTP/1.1 over TCP. Start the [example server](examples/network/http-server.paper) with `./bin/paper run examples/network/http-server.paper`. In a second terminal, run the [example client](examples/network/http-client.paper) with `./bin/paper run examples/network/http-client.paper`. The client prints `200` and `Hello over HTTP!`.
+
+- `http.get(url)` and `http.request(method, url, body?, headers?)` return an `HttpResponse` with `status`, `headers`, `body` and `error`. Use an `http://` URL with an ASCII hostname and percent-encoded non-ASCII path or query bytes. The client returns redirect statuses for the caller to handle.
+- `http.readRequest(socket)` reads one request from an accepted TCP socket. An `HttpRequest` has `method`, `target`, `headers`, `body` and `error`. `http.respond(socket, status, body, headers?)` writes a response and closes the socket's write half. Supply an empty body when responding to HEAD.
+- Outgoing custom headers are a `string[]` of lines such as `"Content-Type: application/json"`. The runtime supplies the framing headers. For incoming headers, `http.header(message.headers, name)` returns the first matching value, ignoring case. A missing header returns an empty string.
+
+Bodies preserve their bytes. The parser supports `Content-Length`, chunked bodies and client responses delimited by EOF. It limits received headers to 64 KiB and buffered bodies to 16 MiB. A malformed message sets `error`; a client response with an error has `status == 0`. Socket failures use the network runtime's source-located diagnostics. Each connection carries one exchange.
+
+For manual C or LLVM linking, include `runtime/http.c`, `runtime/net.c` and `runtime/memory.c`, along with the networking libraries for your target.
 
 ### Effect analysis and IR
 

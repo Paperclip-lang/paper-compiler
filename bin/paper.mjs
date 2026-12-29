@@ -62,6 +62,7 @@ function runtimeArguments(source, target) {
     ["P_PROCESS", "process.c"],
     ["P_CHILD_PROCESS", "child_process.c"],
     ["P_NET", "net.c"],
+    ["P_HTTP", "http.c"],
   ]) {
     if (!features.has("#define " + define + " 1")) continue;
     args.push(join(root, "runtime", file));

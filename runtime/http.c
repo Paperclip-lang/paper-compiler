@@ -1,0 +1,503 @@
+#include "paper_http.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    LINE_LIMIT = PAPER_HTTP_LINE_LIMIT,
+    HEADER_LIMIT = 65536,
+    BODY_LIMIT = PAPER_HTTP_BODY_LIMIT,
+    CHUNK_METADATA_LIMIT = 1024 * 1024,
+};
+
+typedef struct {
+    PaperSocket *socket;
+    const char *at;
+    char data[8192];
+    size_t begin, end;
+} Reader;
+
+typedef struct {
+    size_t length;
+    bool has_length, chunked, host, expect;
+} Framing;
+
+typedef struct {
+    char *host, *authority, *target;
+    int port;
+} Url;
+
+static _Noreturn void no_memory(const char *at) {
+    fprintf(stderr, "%s: runtime error: HTTP: out of memory\n", at);
+    exit(1);
+}
+
+static bool append(PaperHttpBytes *bytes, const char *data, size_t size, size_t limit, const char *at) {
+    if (size > limit - bytes->length) return false;
+    size_t needed = bytes->length + size;
+    if (needed > bytes->capacity) {
+        size_t capacity = bytes->capacity ? bytes->capacity * 2 : 1024;
+        if (capacity < needed) capacity = needed;
+        if (capacity > limit) capacity = limit;
+        char *larger = realloc(bytes->data, capacity + 1);
+        if (!larger) no_memory(at);
+        bytes->data = larger;
+        bytes->capacity = capacity;
+    }
+    if (size) {
+        memcpy(bytes->data + bytes->length, data, size);
+        bytes->data[needed] = 0;
+    }
+    bytes->length = needed;
+    return true;
+}
+
+static char *duplicate(const char *source, size_t length, const char *at) {
+    char *copy = malloc(length + 1);
+    if (!copy) no_memory(at);
+    memcpy(copy, source, length);
+    copy[length] = 0;
+    return copy;
+}
+
+static unsigned char lower(unsigned char value) {
+    if (value >= 'A' && value <= 'Z') return value + 'a' - 'A';
+    return value;
+}
+
+static bool same(const char *text, size_t size, const char *expected) {
+    if (size != strlen(expected)) return false;
+    for (size_t i = 0; i < size; i++) {
+        if (lower((unsigned char)text[i]) != lower((unsigned char)expected[i])) return false;
+    }
+    return true;
+}
+
+static bool token_char(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           (c != 0 && strchr("!#$%&'*+-.^_\x60|~", c) != NULL);
+}
+
+static bool token(const char *begin, size_t size) {
+    if (!size) return false;
+    for (size_t i = 0; i < size; i++) {
+        if (!token_char((unsigned char)begin[i])) return false;
+    }
+    return true;
+}
+
+static bool visible_target(const char *text) {
+    for (; *text; text++) {
+        unsigned char c = (unsigned char)*text;
+        if (c <= 32 || c >= 127 || c == '#' || c == '\\') return false;
+    }
+    return true;
+}
+
+static bool decimal(const char *text, size_t limit, size_t *number) {
+    if (!*text) return false;
+    size_t value = 0;
+    for (; *text; text++) {
+        if (*text < '0' || *text > '9') return false;
+        size_t digit = (size_t)(*text - '0');
+        if (digit > limit || value > (limit - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    *number = value;
+    return true;
+}
+
+static void free_url(Url url) {
+    free(url.host);
+    free(url.authority);
+    free(url.target);
+}
+
+static const char *parse_url(const char *input, Url *url, const char *at) {
+    static const char scheme[] = "http://";
+    size_t n = strlen(input);
+    if (n > LINE_LIMIT || n < sizeof(scheme) || !same(input, sizeof(scheme) - 1, scheme))
+        return "expected an http:// URL";
+    const char *authority = input + sizeof(scheme) - 1;
+    const char *tail = authority + strcspn(authority, "/?#");
+    if (authority == tail) return "URL is missing a host";
+    const char *host = authority, *end = tail, *port = NULL;
+    if (*host == '[') {
+        host++;
+        end = memchr(host, ']', (size_t)(tail - host));
+        if (!end || end == host || !memchr(host, ':', (size_t)(end - host))) return "invalid IPv6 host";
+        if (end + 1 < tail) {
+            if (end[1] != ':') return "invalid URL authority";
+            port = end + 2;
+        }
+    } else {
+        const char *colon = memchr(host, ':', (size_t)(tail - host));
+        if (colon) {
+            end = colon;
+            port = colon + 1;
+        }
+    }
+    if (host == end) return "URL is missing a host";
+    for (const char *p = host; p < end; p++) {
+        unsigned char c = lower((unsigned char)*p);
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+              (*authority == '[' && c == ':'))) return "invalid URL host";
+    }
+    url->port = 80;
+    if (port) {
+        size_t length = (size_t)(tail - port);
+        char digits[6];
+        size_t value;
+        if (!length || length >= sizeof(digits)) return "invalid URL port";
+        memcpy(digits, port, length);
+        digits[length] = 0;
+        if (!decimal(digits, 65535, &value) || !value) return "invalid URL port";
+        url->port = (int)value;
+    }
+    size_t target_length = strcspn(tail, "#");
+    if (*tail != '/') {
+        url->target = malloc(target_length + 2);
+        if (!url->target) no_memory(at);
+        url->target[0] = '/';
+        memcpy(url->target + 1, tail, target_length);
+        url->target[target_length + 1] = 0;
+    } else url->target = duplicate(tail, target_length, at);
+    if (!visible_target(url->target)) return "invalid request target";
+    url->host = duplicate(host, (size_t)(end - host), at);
+    url->authority = duplicate(authority, (size_t)(tail - authority), at);
+    return NULL;
+}
+
+static size_t available(Reader *reader) {
+    if (reader->begin == reader->end) {
+        reader->begin = 0;
+        reader->end = paper_net_read(reader->socket, reader->data, sizeof(reader->data), reader->at);
+    }
+    return reader->end - reader->begin;
+}
+
+static const char *read_line(Reader *reader, char line[LINE_LIMIT + 1], size_t *size) {
+    *size = 0;
+    for (;;) {
+        if (!available(reader)) return "unexpected end of HTTP message";
+        unsigned char c = (unsigned char)reader->data[reader->begin++];
+        if (c == '\r') {
+            if (!available(reader) || reader->data[reader->begin++] != '\n') return "expected CRLF in HTTP message";
+            line[*size] = 0;
+            return NULL;
+        }
+        if (c == '\n' || c == 0) return "invalid byte in HTTP line";
+        if (*size == LINE_LIMIT) return "HTTP line is too long";
+        line[(*size)++] = (char)c;
+    }
+}
+
+static bool header_parts(const char *line, size_t size, size_t *key, const char **value, size_t *length) {
+    const char *colon = memchr(line, ':', size);
+    if (!colon || !token(line, (size_t)(colon - line))) return false;
+    const char *end = line + size;
+    const char *start = colon + 1;
+    for (const char *p = start; p < end; p++) {
+        unsigned char c = (unsigned char)*p;
+        if ((c < 32 && c != '\t') || c == 127) return false;
+    }
+    while (start < end && (*start == ' ' || *start == '\t')) start++;
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    *key = (size_t)(colon - line);
+    *value = start;
+    *length = (size_t)(end - start);
+    return true;
+}
+
+static bool framing_field(const char *field, size_t key) {
+    return same(field, key, "Content-Length") || same(field, key, "Transfer-Encoding");
+}
+
+static const char *read_headers(Reader *reader, PaperHttpBytes *headers, Framing *framing) {
+    char line[LINE_LIMIT + 1];
+    size_t size;
+    for (;;) {
+        const char *error = read_line(reader, line, &size);
+        if (error || !size) return error;
+        size_t key, length;
+        const char *value;
+        if (!header_parts(line, size, &key, &value, &length)) return "invalid HTTP header";
+        if (same(line, key, "Content-Length")) {
+            if (framing->has_length || framing->chunked) return "ambiguous HTTP body framing";
+            size_t end = (size_t)(value - line) + length;
+            char saved = line[end];
+            line[end] = 0;
+            bool valid = decimal(value, BODY_LIMIT, &framing->length);
+            line[end] = saved;
+            if (!valid) return "invalid or oversized Content-Length";
+            framing->has_length = true;
+        } else if (same(line, key, "Transfer-Encoding")) {
+            if (framing->chunked || framing->has_length) return "ambiguous HTTP body framing";
+            if (!same(value, length, "chunked")) return "unsupported HTTP transfer encoding";
+            framing->chunked = true;
+        } else if (same(line, key, "Host")) {
+            if (framing->host || !length) return "invalid or duplicate Host header";
+            framing->host = true;
+        } else if (same(line, key, "Expect")) framing->expect = true;
+        if (!append(headers, line, size, HEADER_LIMIT, reader->at) ||
+            !append(headers, "\r\n", 2, HEADER_LIMIT, reader->at)) return "HTTP headers exceed limit";
+    }
+}
+
+bool paper_http_header(const char *headers, const char *name, const char **value, size_t *length) {
+    if (!token(name, strlen(name))) return false;
+    while (*headers) {
+        const char *end = strstr(headers, "\r\n");
+        if (!end) end = headers + strlen(headers);
+        size_t key;
+        if (!header_parts(headers, (size_t)(end - headers), &key, value, length)) return false;
+        if (same(headers, key, name)) return true;
+        headers = *end ? end + 2 : end;
+    }
+    return false;
+}
+
+static const char *receive(Reader *reader, PaperHttpBytes *body, size_t left, bool until_eof) {
+    while (left || until_eof) {
+        size_t count = available(reader);
+        if (!count) return until_eof ? NULL : "truncated HTTP body";
+        if (!until_eof && count > left) count = left;
+        if (!append(body, reader->data + reader->begin, count, BODY_LIMIT, reader->at))
+            return "HTTP body exceeds limit";
+        reader->begin += count;
+        if (!until_eof) left -= count;
+    }
+    return NULL;
+}
+
+static bool chunk_size(const char *line, size_t *length) {
+    const unsigned char *p = (const unsigned char *)line;
+    size_t value = 0;
+    while (*p && *p != ';') {
+        unsigned char c = lower(*p);
+        size_t digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else return false;
+        if (value > (BODY_LIMIT - digit) / 16) return false;
+        value = value * 16 + digit;
+        p++;
+    }
+    if (p == (const unsigned char *)line) return false;
+    for (; *p; p++) if (*p < 32 || *p == 127) return false;
+    *length = value;
+    return true;
+}
+
+static const char *read_chunks(Reader *reader, PaperHttpBytes *body) {
+    size_t overhead = 0;
+    char line[LINE_LIMIT + 1];
+    for (;;) {
+        size_t size, length;
+        const char *error = read_line(reader, line, &size);
+        if (error) return error;
+        overhead += size + 2;
+        if (overhead > CHUNK_METADATA_LIMIT) return "HTTP chunk metadata exceeds limit";
+        if (!chunk_size(line, &length) || length > BODY_LIMIT - body->length)
+            return "invalid or oversized HTTP chunk";
+        if (!length) break;
+        error = receive(reader, body, length, false);
+        if (error) return error;
+        if (!available(reader) || reader->data[reader->begin++] != '\r' ||
+            !available(reader) || reader->data[reader->begin++] != '\n') return "missing HTTP chunk terminator";
+    }
+    size_t trailers = 0;
+    for (;;) {
+        size_t size, key, length;
+        const char *value;
+        const char *error = read_line(reader, line, &size);
+        if (error || !size) return error;
+        trailers += size + 2;
+        if (trailers > HEADER_LIMIT) return "HTTP trailers exceed limit";
+        if (!header_parts(line, size, &key, &value, &length) || framing_field(line, key))
+            return "invalid HTTP trailer";
+    }
+}
+
+static const char *read_body(Reader *reader, PaperHttpBytes *body, Framing framing, bool response) {
+    if (framing.chunked) return read_chunks(reader, body);
+    if (framing.has_length) return receive(reader, body, framing.length, false);
+    return response ? receive(reader, body, 0, true) : NULL;
+}
+
+static bool http_version(const char *text) {
+    return !strcmp(text, "HTTP/1.1") || !strcmp(text, "HTTP/1.0");
+}
+
+PaperHttpMessage paper_http_read_request(PaperSocket *socket, const char *at) {
+    Reader reader = {.socket = socket, .at = at};
+    PaperHttpMessage message = {0};
+    char line[LINE_LIMIT + 1];
+    size_t size;
+    message.error = read_line(&reader, line, &size);
+    if (message.error) return message;
+    char *target = strchr(line, ' ');
+    char *version = target ? strchr(target + 1, ' ') : NULL;
+    if (!target || !version || !token(line, (size_t)(target - line)) || !http_version(version + 1)) {
+        message.error = "invalid HTTP request line";
+        return message;
+    }
+    *target++ = 0;
+    *version++ = 0;
+    if ((*target != '/' && strcmp(target, "*")) || !visible_target(target)) {
+        message.error = "invalid HTTP request target";
+        return message;
+    }
+    message.method = duplicate(line, strlen(line), at);
+    message.target = duplicate(target, strlen(target), at);
+    bool needs_host = !strcmp(version, "HTTP/1.1");
+    Framing framing = {0};
+    message.error = read_headers(&reader, &message.headers, &framing);
+    if (!message.error && needs_host && !framing.host) message.error = "HTTP request is missing Host";
+    if (!message.error && framing.expect) message.error = "HTTP Expect is unsupported";
+    if (!message.error) message.error = read_body(&reader, &message.body, framing, false);
+    return message;
+}
+
+static bool response_status(char *line, size_t size, int *status) {
+    if (size < 12 || line[8] != ' ') return false;
+    line[8] = 0;
+    if (!http_version(line) || (size > 12 && line[12] != ' ')) return false;
+    for (size_t i = 13; i < size; i++) {
+        unsigned char c = (unsigned char)line[i];
+        if ((c < 32 && c != '\t') || c == 127) return false;
+    }
+    line[12] = 0;
+    size_t value;
+    if (!decimal(line + 9, 599, &value) || value < 100) return false;
+    *status = (int)value;
+    return true;
+}
+
+static bool bodyless(int status) { return status == 204 || status == 205 || status == 304; }
+
+static const char *read_response(Reader *reader, PaperHttpMessage *message, const char *method) {
+    for (int i = 0; i <= 16; i++) {
+        char line[LINE_LIMIT + 1];
+        size_t size;
+        const char *error = read_line(reader, line, &size);
+        if (error) return error;
+        if (!response_status(line, size, &message->status)) return "invalid HTTP response status line";
+        Framing framing = {0};
+        message->headers.length = 0;
+        error = read_headers(reader, &message->headers, &framing);
+        if (error) return error;
+        if (message->status == 101) return "HTTP upgrade is unsupported";
+        if (message->status < 200) continue;
+        if (!strcmp(method, "HEAD") || bodyless(message->status)) return NULL;
+        return read_body(reader, &message->body, framing, true);
+    }
+    return "too many informational HTTP responses";
+}
+
+static const char *write_headers(PaperHttpBytes *envelope, char *const *headers, size_t count,
+                                 size_t length, bool content_length, const char *at) {
+    for (size_t i = 0; i < count; i++) {
+        const char *line = headers[i];
+        size_t size = strlen(line), key, value_length;
+        const char *value;
+        if (size > LINE_LIMIT || !header_parts(line, size, &key, &value, &value_length))
+            return "invalid outgoing HTTP header";
+        if (framing_field(line, key) || same(line, key, "Host") || same(line, key, "Connection") ||
+            same(line, key, "Expect") || same(line, key, "Upgrade")) return "reserved outgoing HTTP header";
+        if (!append(envelope, line, size, HEADER_LIMIT, at) ||
+            !append(envelope, "\r\n", 2, HEADER_LIMIT, at)) return "outgoing HTTP headers exceed limit";
+    }
+    char final[128];
+    int size;
+    if (content_length) size = snprintf(final, sizeof(final), "Content-Length: %zu\r\nConnection: close\r\n\r\n", length);
+    else size = snprintf(final, sizeof(final), "Connection: close\r\n\r\n");
+    if (!append(envelope, final, (size_t)size, HEADER_LIMIT, at)) return "outgoing HTTP headers exceed limit";
+    return NULL;
+}
+
+PaperHttpMessage paper_http_request(const char *method, const char *url, const char *body, size_t length,
+                                    char *const *headers, size_t count, const char *at) {
+    PaperHttpMessage message = {0};
+    size_t method_size = strlen(method);
+    if (method_size > 64 || !token(method, method_size) || same(method, method_size, "CONNECT")) {
+        message.error = "invalid or unsupported HTTP method";
+        return message;
+    }
+    if (length > BODY_LIMIT) {
+        message.error = "HTTP body exceeds limit";
+        return message;
+    }
+    Url parsed = {0};
+    message.error = parse_url(url, &parsed, at);
+    PaperHttpBytes envelope = {0};
+    if (!message.error) {
+        char first[LINE_LIMIT + 3];
+        int size = snprintf(first, sizeof(first), "%s %s HTTP/1.1\r\n", method, parsed.target);
+        if (size < 0 || size >= (int)sizeof(first)) message.error = "outgoing HTTP request line exceeds limit";
+        else {
+            append(&envelope, first, (size_t)size, HEADER_LIMIT, at);
+            append(&envelope, "Host: ", 6, HEADER_LIMIT, at);
+            append(&envelope, parsed.authority, strlen(parsed.authority), HEADER_LIMIT, at);
+            append(&envelope, "\r\n", 2, HEADER_LIMIT, at);
+            message.error = write_headers(&envelope, headers, count, length, true, at);
+        }
+    }
+    if (!message.error) {
+        PaperSocket *socket = paper_net_open(parsed.host, parsed.port, PAPER_NET_CONNECT, at);
+        paper_net_write(socket, envelope.data, envelope.length, at);
+        if (length) paper_net_write(socket, body, length, at);
+        Reader reader = {.socket = socket, .at = at};
+        message.error = read_response(&reader, &message, method);
+        if (message.error) message.status = 0;
+        paper_net_release(socket);
+    }
+    free(envelope.data);
+    free_url(parsed);
+    return message;
+}
+
+static const char *reason_phrase(int status) {
+    switch (status) {
+    case 200: return "OK";
+    case 201: return "Created";
+    case 204: return "No Content";
+    case 301: return "Moved Permanently";
+    case 304: return "Not Modified";
+    case 400: return "Bad Request";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 417: return "Expectation Failed";
+    case 500: return "Internal Server Error";
+    case 503: return "Service Unavailable";
+    default: return "";
+    }
+}
+
+const char *paper_http_respond(PaperSocket *socket, int status, const char *body, size_t length,
+                               char *const *headers, size_t count, const char *at) {
+    if (status < 200 || status > 599) return "invalid HTTP response status";
+    if (length > BODY_LIMIT) return "HTTP body exceeds limit";
+    if (length && bodyless(status)) return "this HTTP response status cannot carry a body";
+    PaperHttpBytes envelope = {0};
+    char line[128];
+    int size = snprintf(line, sizeof(line), "HTTP/1.1 %d %s\r\n", status, reason_phrase(status));
+    append(&envelope, line, (size_t)size, HEADER_LIMIT, at);
+    const char *error = write_headers(&envelope, headers, count, length, status != 204 && status != 304, at);
+    if (!error) {
+        paper_net_write(socket, envelope.data, envelope.length, at);
+        if (length) paper_net_write(socket, body, length, at);
+        paper_net_shutdown(socket, at);
+    }
+    free(envelope.data);
+    return error;
+}
+
+void paper_http_free(PaperHttpMessage message) {
+    free(message.method);
+    free(message.target);
+    free(message.headers.data);
+    free(message.body.data);
+}

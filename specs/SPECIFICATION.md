@@ -454,6 +454,14 @@ TCP `read` returns at most the requested byte count and returns the empty string
 
 Network calls block the caller and infer `io`. Socket destruction also contributes `io`. Socket wrappers, packets, and DNS results allocate in the active memory domain. Native errors produce source-located diagnostics.
 
+### 6.8 HTTP
+
+`std:http` exports the `http` namespace, `HttpRequest`, `HttpResponse`, and the named functions `get`, `request`, `readRequest`, `respond` and `header`. The client accepts absolute `http://` URLs and uses HTTP/1.1 over TCP with one exchange per connection. It returns the response's status, header block and byte-preserving body. A server uses an accepted `TcpSocket` to read a request and write a response on the same connection. It receives the original method and request target. Writing a response closes the write half of the socket.
+
+Incoming framing supports one valid `Content-Length` header or a `Transfer-Encoding: chunked` header. Ambiguous framing is an error. When neither is present, a response body can run until EOF and a request has an empty body. The client skips informational responses and treats HEAD responses and bodyless status codes as having an empty body. The decoder consumes chunk trailers separately from the exposed header block. Header lines, header blocks and buffered bodies have limits of 8 KiB, 64 KiB and 16 MiB respectively.
+
+Custom outgoing headers use an array of header lines. The runtime supplies connection and framing headers, including the request host. Header lookup is case-insensitive and returns the first matching value or an empty string. HTTP records are read-only and allocate in the active domain. Protocol errors populate the record's `error` field, and a client error sets `status` to zero. Network operations block and infer `io`. Header lookup reads and allocates strings without using network I/O.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

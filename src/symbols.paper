@@ -1,3 +1,4 @@
+import { httpType, httpRecord, httpFieldName, httpMethod, ensureHttpType } from "./http";
 import { networkRecord, packetRecord, packetFieldName, networkType, networkTypeName, ensureNetworkType, networkMethod } from "./net";
 import { childRecord, childResultType, childFieldName, childMethod, ensureChildResult } from "./child_process";
 import { processMember } from "./process";
@@ -350,6 +351,8 @@ export function findField(ty: i32, token: i32): i32 {
             if (code > 1 && tokenText(token, jsonFieldName(code))) return field;
         } else if (fsRecord(ty)) {
             if (tokenText(token, fsFieldName(word(7, field, 2)))) return field;
+        } else if (httpRecord(ty) != 0) {
+            if (tokenText(token, httpFieldName(word(7, field, 2)))) return field;
         } else if (networkRecord(ty)) {
             if (packetRecord(ty) && tokenText(token, packetFieldName(word(7, field, 2)))) return field;
         } else if (childRecord(ty)) {
@@ -369,7 +372,7 @@ function directFunction(file: i32, token: i32, exported: bool): i32 {
 function directType(file: i32, token: i32, exported: bool): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
-        if (jsonRecord(ty) != 0 || fsRecord(ty) || childRecord(ty) || networkRecord(ty)) continue;
+        if (jsonRecord(ty) != 0 || fsRecord(ty) || childRecord(ty) || networkRecord(ty) || httpRecord(ty) != 0) continue;
         if ((aggregateKind(ty) == 1 || aggregateKind(ty) == 3 || interfaceType(ty)) && word(6, row, 2) == file &&
             (!exported || word(6, row, 6) != 0) && sameToken(token, aggregateName(ty))) return ty;
     }
@@ -423,6 +426,7 @@ export function findType(file: i32, token: i32): i32 {
         if (space == 11) return fsStats();
         if (space == 19) return childResultType();
         if (space >= 23 && space <= 26) return networkType(space - 22);
+        if (space == 28 || space == 29) return httpType(space - 27);
         return 0;
     }
     return directType(word(3, alias, 1), word(3, alias, 2), true);
@@ -474,6 +478,7 @@ function readImport(): void {
     const pathModule = stringToken(path, "std:path");
     const processModule = stringToken(path, "std:process");
     const childModule = stringToken(path, "std:child_process");
+    const httpModule = stringToken(path, "std:http");
     let network = 0;
     if (stringToken(path, "std:net")) network = 20;
     if (stringToken(path, "std:dgram")) network = 21;
@@ -484,7 +489,7 @@ function readImport(): void {
             if (tokenText(alias, "spawn")) tokenError(alias, "duplicate or reserved declaration");
         }
     }
-    if (both || math || console || time || json || fs || fsPromises || pathModule || processModule || childModule || network != 0) {
+    if (both || math || console || time || json || fs || fsPromises || pathModule || processModule || childModule || httpModule || network != 0) {
         if (extensionImport) tokenError(path, "extension imports require an exported Paper function");
         for (let row = begin; row <= size(3); row++) {
             const imported = word(3, row, 2);
@@ -504,6 +509,18 @@ function readImport(): void {
             else if ((both || pathModule) && tokenText(imported, "path")) store(3, row, 4, 13);
             else if (pathModule && tokenText(imported, "posix")) store(3, row, 4, 14);
             else if (pathModule && tokenText(imported, "win32")) store(3, row, 4, 15);
+            else if ((both || httpModule) && tokenText(imported, "http")) store(3, row, 4, 27);
+            else if ((both || httpModule) && tokenText(imported, "HttpRequest")) {
+                ensureHttpType(1, imported);
+                store(3, row, 4, 28);
+            } else if ((both || httpModule) && tokenText(imported, "HttpResponse")) {
+                ensureHttpType(2, imported);
+                store(3, row, 4, 29);
+            } else if (httpModule) {
+                const op = httpMethod(imported);
+                if (op == 0) tokenError(imported, "symbol is not available in this standard module");
+                store(3, row, 4, 700 + op);
+            }
             else if ((both || network == 20) && tokenText(imported, "net")) store(3, row, 4, 20);
             else if ((both || network == 21) && tokenText(imported, "dgram")) store(3, row, 4, 21);
             else if ((both || network == 22) && tokenText(imported, "dns")) store(3, row, 4, 22);
@@ -889,7 +906,7 @@ function readParents(ty: i32): void {
             const token = name();
             const parent = findType(currentFile(), token);
             if (interfaceType(parent)) addInterface(ty, parent, token);
-            else if (first && !interfaceType(ty) && aggregateKind(parent) == 3 && jsonRecord(parent) == 0 && !childRecord(parent) && !networkRecord(parent)) {
+            else if (first && !interfaceType(ty) && aggregateKind(parent) == 3 && jsonRecord(parent) == 0 && !childRecord(parent) && !networkRecord(parent) && httpRecord(parent) == 0) {
                 store(29, ty, 0, parent);
             } else tokenError(token, "expected a single base class followed by interfaces");
             first = false;
@@ -1183,10 +1200,10 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
 
 export function resolveSignatures(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if ((aggregateKind(ty) == 3 && jsonRecord(ty) == 0 && !childRecord(ty) && !networkRecord(ty)) || interfaceType(ty)) readParents(ty);
+        if ((aggregateKind(ty) == 3 && jsonRecord(ty) == 0 && !childRecord(ty) && !networkRecord(ty) && httpRecord(ty) == 0) || interfaceType(ty)) readParents(ty);
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (jsonRecord(ty) == 0 && !fsRecord(ty) && !childRecord(ty) && !networkRecord(ty) &&
+        if (jsonRecord(ty) == 0 && !fsRecord(ty) && !childRecord(ty) && !networkRecord(ty) && httpRecord(ty) == 0 &&
             (aggregateKind(ty) == 1 || aggregateKind(ty) == 3 || interfaceType(ty))) resolveMembers(ty);
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);

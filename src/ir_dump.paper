@@ -141,6 +141,8 @@ function dumpType(ty: i32): void {
             else if (ioRecord(ty)) output("\"Stream\"");
             else if (httpRecord(ty) == 1) output("\"HttpRequest\"");
             else if (httpRecord(ty) == 2) output("\"HttpResponse\"");
+            else if (httpRecord(ty) == 3) output("\"HttpStreamRequest\"");
+            else if (httpRecord(ty) == 4) output("\"HttpStreamResponse\"");
             else if (networkRecord(ty)) {
                 for (let code = 1; code <= 4; code++) {
                     if (networkType(code) == ty) {

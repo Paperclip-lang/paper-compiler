@@ -122,9 +122,6 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
 #ifdef P_NET
 #include "net_target.h"
 #endif
-#ifdef P_HTTP
-#include "http_target.h"
-#endif
 #ifdef P_PROCESS
 #include "process_target.h"
 #endif
@@ -136,6 +133,9 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
 #endif
 #ifdef P_IO
 #include "io_target.h"
+#endif
+#ifdef P_HTTP
+#include "http_target.h"
 #endif
 #ifdef P_CHILD_PROCESS
 #include "child_process_target.h"

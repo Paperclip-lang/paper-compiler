@@ -1,6 +1,6 @@
 import { ioEnabled, ioAsyncEnabled, ioRecord, ioSymbol } from "./io";
 import { bytesEnabled, bytesWriting, bytesNumberName, bytesBigEndian } from "./bytes";
-import { httpEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
+import { httpEnabled, httpStreamEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
 import { staticFieldCount, staticFieldType, staticFieldInitializer } from "./symbols";
 import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
 import { childRecord, childFieldName, childProcessEnabled, childProcessAsync, childStreamRecord, childStreamType } from "./child_process";
@@ -726,6 +726,7 @@ function networkCall(node: i32): void {
 
 function emitHttpCall(node: i32): void {
     const op = nodeA(node);
+    if (op == 8) writeSlot(rootOf(nodeB(node)), nodeToken(node));
     output(httpSymbol(op));
     output("(");
     let count = 0;
@@ -740,6 +741,7 @@ function emitHttpCall(node: i32): void {
             count++;
         }
     }
+    if ((op == 6 && count == 1) || ((op == 7 || op == 10) && count == 2)) output("NULL,");
     if (managed(nodeType(node))) {
         emitHome(ambientDomain());
         output(",");
@@ -1794,7 +1796,11 @@ function emitAggregate(ty: i32, origin: i32): void {
         if (httpRecord(ty) == 1) {
             output("typedef P_HttpRequest *");
             bytes = 40;
-        } else output("typedef P_HttpResponse *");
+        } else if (httpRecord(ty) == 2) output("typedef P_HttpResponse *");
+        else if (httpRecord(ty) == 3) {
+            output("typedef P_HttpStreamRequest *");
+            bytes = 40;
+        } else output("typedef P_HttpStreamResponse *");
         cType(ty);
         output(";\n");
         store(6, row, 8, bytes);
@@ -2342,6 +2348,7 @@ export function preamble(entry: i32): void {
     if (childStreamType() != 0) output("#define P_CHILD_STREAM 1\n");
     if (netEnabled()) output("#define P_NET 1\n");
     if (httpEnabled()) output("#define P_HTTP 1\n");
+    if (httpStreamEnabled()) output("#define P_HTTP_STREAM 1\n");
     if (bytesEnabled()) output("#define P_BYTES 1\n");
     if (ioEnabled()) output("#define P_IO 1\n");
     if (ioAsyncEnabled()) output("#define P_IO_ASYNC 1\n");

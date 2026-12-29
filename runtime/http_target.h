@@ -110,4 +110,97 @@ static inline P_string P_http_header(P_string headers, P_string name, PaperDomai
     return result;
 }
 
+#ifdef P_HTTP_STREAM
+typedef struct { P_string method, target, headers; P_IoStream *body; P_string error; } P_HttpStreamRequest;
+typedef struct { int32_t status; P_string headers; P_IoStream *body; P_string error; } P_HttpStreamResponse;
+
+static const PaperIoBackend P_http_reader = {.read = paper_http_stream_read, .drop = paper_http_input_drop};
+static const PaperIoBackend P_http_writer = {
+    .write = paper_http_stream_write, .end = paper_http_stream_end, .drop = paper_http_output_drop,
+};
+
+static inline P_IoStream *P_http_body(PaperHttpInput *input, PaperDomain *home, P_site site) {
+    const char *at = P_location(site);
+    return P_io_owner(paper_io_backend(&P_http_reader, input, at), home, site);
+}
+
+static inline P_HttpStreamResponse *P_http_stream_response(PaperHttpMessage message, PaperHttpInput *body,
+                                                            PaperDomain *home, P_site site) {
+    P_HttpStreamResponse *result = paper_domain_alloc(home, sizeof(*result), P_location(site));
+    *result = (P_HttpStreamResponse){
+        .status = message.status,
+        .headers = P_http_bytes(message.headers, home, site),
+        .body = P_http_body(body, home, site),
+        .error = P_http_text(message.error, home, site),
+    };
+    paper_http_free(message);
+    return result;
+}
+
+static inline P_HttpStreamResponse *P_http_get_stream(P_string url, PaperSequence *headers, PaperDomain *home, P_site site) {
+    char *address = P_http_input(url, PAPER_HTTP_LINE_LIMIT, false, site);
+    char **lines = P_http_headers(headers, site);
+    size_t count = headers ? headers->length : 0;
+    PaperHttpInput *body = NULL;
+    PaperHttpMessage message = paper_http_get_stream(address, lines, count, &body, P_location(site));
+    free(address);
+    P_http_free_headers(lines, count);
+    return P_http_stream_response(message, body, home, site);
+}
+
+static inline P_IoStream *P_http_open_request(P_string method, P_string url, PaperSequence *headers,
+                                               PaperDomain *home, P_site site) {
+    char *verb = P_http_input(method, PAPER_HTTP_LINE_LIMIT, false, site);
+    char *address = P_http_input(url, PAPER_HTTP_LINE_LIMIT, false, site);
+    char **lines = P_http_headers(headers, site);
+    size_t count = headers ? headers->length : 0;
+    const char *at = P_location(site);
+    PaperHttpOutput *output = paper_http_open_request(verb, address, lines, count, at);
+    free(verb);
+    free(address);
+    P_http_free_headers(lines, count);
+    return P_io_owner(paper_io_backend(&P_http_writer, output, at), home, site);
+}
+
+typedef struct { PaperHttpMessage message; PaperHttpInput *body; } P_HttpIncoming;
+
+static inline void P_http_read_upload_result(void *output, void *context, const char *at) {
+    P_HttpIncoming *incoming = context;
+    incoming->message = paper_http_read_response_stream(output, &incoming->body, at);
+}
+
+static inline P_HttpStreamResponse *P_http_read_response(P_IoStream *upload, PaperDomain *home, P_site site) {
+    P_HttpIncoming incoming = {0};
+    paper_io_use_backend(upload->native, &P_http_writer, P_http_read_upload_result, &incoming, P_location(site));
+    return P_http_stream_response(incoming.message, incoming.body, home, site);
+}
+
+static inline P_HttpStreamRequest *P_http_read_request_stream(P_NetSocket *socket, PaperDomain *home, P_site site) {
+    paper_domain_export(socket, home, P_location(site));
+    PaperHttpInput *body = NULL;
+    PaperHttpMessage message = paper_http_read_request_stream(socket->socket, &body, P_location(site));
+    P_HttpStreamRequest *result = paper_domain_alloc(home, sizeof(*result), P_location(site));
+    *result = (P_HttpStreamRequest){
+        .method = P_http_text(message.method, home, site),
+        .target = P_http_text(message.target, home, site),
+        .headers = P_http_bytes(message.headers, home, site),
+        .body = P_http_body(body, home, site),
+        .error = P_http_text(message.error, home, site),
+    };
+    paper_http_free(message);
+    return result;
+}
+
+static inline P_IoStream *P_http_respond_stream(P_NetSocket *socket, int32_t status, PaperSequence *headers,
+                                                PaperDomain *home, P_site site) {
+    const char *at = P_location(site);
+    paper_domain_export(socket, home, at);
+    char **lines = P_http_headers(headers, site);
+    size_t count = headers ? headers->length : 0;
+    PaperHttpOutput *output = paper_http_respond_stream(socket->socket, status, lines, count, at);
+    P_http_free_headers(lines, count);
+    return P_io_owner(paper_io_backend(&P_http_writer, output, at), home, site);
+}
+#endif
+
 #endif

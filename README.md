@@ -104,7 +104,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:net` | `net`, `TcpSocket`, `TcpListener` and named TCP functions |
 | `std:dgram` | `dgram`, `UdpSocket`, `Datagram` and named UDP functions |
 | `std:dns` | `dns`, `lookup`, `reverse`, `resolveNs` |
-| `std:http` | `http`, `HttpRequest`, `HttpResponse`, `get`, `request`, `readRequest`, `respond`, `header` |
+| `std:http` | `http`, `HttpRequest`, `HttpResponse`, `HttpStreamRequest`, `HttpStreamResponse`, `get`, `request`, `readRequest`, `respond`, `header`, `getStream`, `openRequest`, `readResponse`, `readRequestStream`, `respondStream` |
 | `std:bytes` | `bytes`, `ByteBuffer`, buffer operations and named numeric readers and writers |
 | `std:io` | `io`, `Stream`, memory, file and TCP streams, `pipe` and `pipeSync` |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
@@ -235,7 +235,7 @@ Native builds link the network runtime automatically. For manual C or LLVM linki
 
 ### HTTP
 
-`std:http` provides synchronous HTTP/1.1 over TCP. Start the [example server](examples/network/http-server.paper) with `./bin/paper run examples/network/http-server.paper`. In a second terminal, run the [example client](examples/network/http-client.paper) with `./bin/paper run examples/network/http-client.paper`. The client prints `200` and `Hello over HTTP!`.
+`std:http` provides HTTP/1.1 over TCP. Start the [example server](examples/network/http-server.paper) with `./bin/paper run examples/network/http-server.paper`. In a second terminal, run the [example client](examples/network/http-client.paper) with `./bin/paper run examples/network/http-client.paper`. The client prints `200` and `Hello over HTTP!`.
 
 - `http.get(url)` and `http.request(method, url, body?, headers?)` return an `HttpResponse` with `status`, `headers`, `body` and `error`. Use an `http://` URL with an ASCII hostname and percent-encoded non-ASCII path or query bytes. The client returns redirect statuses for the caller to handle.
 - `http.readRequest(socket)` reads one request from an accepted TCP socket. An `HttpRequest` has `method`, `target`, `headers`, `body` and `error`. `http.respond(socket, status, body, headers?)` writes a response and closes the socket's write half. Supply an empty body when responding to HEAD.
@@ -243,7 +243,17 @@ Native builds link the network runtime automatically. For manual C or LLVM linki
 
 Bodies preserve their bytes. The parser supports `Content-Length`, chunked bodies and client responses delimited by EOF. It limits received headers to 64 KiB and buffered bodies to 16 MiB. A malformed message sets `error`; a client response with an error has `status == 0`. Socket failures use the network runtime's source-located diagnostics. Each connection carries one exchange.
 
-For manual C or LLVM linking, include `runtime/http.c`, `runtime/net.c` and `runtime/memory.c`, along with the networking libraries for your target.
+#### Streaming HTTP bodies
+
+- Download with `http.getStream(url, headers?)`. Check the status and `error` on the returned `HttpStreamResponse`, then use `await pipe(response.body, io.openWrite(path))`.
+- Upload with `http.openRequest(method, url, headers?)`, which returns a writable stream. Use `await pipe(io.openRead(path), upload)` to send the request and finish its body, then call `http.readResponse(upload)` once. The result is an `HttpStreamResponse` whose body you can also pipe to a file.
+- On a server, `http.readRequestStream(socket)` returns an `HttpStreamRequest` with a readable body. `http.respondStream(socket, status, headers?)` returns a writable response body stream. For example, `await pipe(request.body, reply)` echoes bytes as they arrive. Use `respond` for a bodyless status or a HEAD response.
+
+Streaming reads support Content-Length, HTTP chunking, and EOF-delimited responses. Outgoing streams use HTTP chunking and send the terminating chunk when `pipe` reaches EOF or `end()` is called. Headers are exchanged synchronously. During `pipe`, body transfer runs on a worker and completes each write before reading again. The 16 MiB buffered-body limit does not apply to a streamed body. Framing errors encountered partway through a transfer produce a runtime diagnostic and may leave bytes already written to the destination.
+
+Run the [file transfer example](examples/network/http-file.paper) with `./bin/paper run examples/network/http-file.paper -- get http://localhost:8080/file download.bin`. For an upload to a server that accepts chunked PUT, pass `put http://localhost:8080/file upload.bin reply.bin`.
+
+For manual C or LLVM linking, include `runtime/http.c`, `runtime/net.c` and `runtime/memory.c`, along with the networking libraries for your target. For streaming bodies also link the [stream runtime](#streams-and-pipes).
 
 ### Byte buffers
 

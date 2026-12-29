@@ -1,5 +1,6 @@
 #include "paper_http.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,13 +25,29 @@ typedef struct {
 } Framing;
 
 typedef struct {
+    size_t left, metadata;
+    bool chunked, terminator, until_eof, done;
+} Body;
+
+struct PaperHttpInput { Reader reader; Body body; };
+struct PaperHttpOutput {
+    PaperSocket *socket;
+    char *method;
+    bool ended, received;
+};
+
+static _Noreturn void protocol_error(const char *at, const char *error) {
+    fprintf(stderr, "%s: runtime error: HTTP: %s\n", at, error);
+    exit(1);
+}
+
+typedef struct {
     char *host, *authority, *target;
     int port;
 } Url;
 
 static _Noreturn void no_memory(const char *at) {
-    fprintf(stderr, "%s: runtime error: HTTP: out of memory\n", at);
-    exit(1);
+    protocol_error(at, "out of memory");
 }
 
 static bool append(PaperHttpBytes *bytes, const char *data, size_t size, size_t limit, const char *at) {
@@ -214,7 +231,7 @@ static bool framing_field(const char *field, size_t key) {
     return same(field, key, "Content-Length") || same(field, key, "Transfer-Encoding");
 }
 
-static const char *read_headers(Reader *reader, PaperHttpBytes *headers, Framing *framing) {
+static const char *read_headers(Reader *reader, PaperHttpBytes *headers, Framing *framing, size_t limit) {
     char line[LINE_LIMIT + 1];
     size_t size;
     for (;;) {
@@ -228,7 +245,7 @@ static const char *read_headers(Reader *reader, PaperHttpBytes *headers, Framing
             size_t end = (size_t)(value - line) + length;
             char saved = line[end];
             line[end] = 0;
-            bool valid = decimal(value, BODY_LIMIT, &framing->length);
+            bool valid = decimal(value, limit, &framing->length);
             line[end] = saved;
             if (!valid) return "invalid or oversized Content-Length";
             framing->has_length = true;
@@ -258,20 +275,7 @@ bool paper_http_header(const char *headers, const char *name, const char **value
     return false;
 }
 
-static const char *receive(Reader *reader, PaperHttpBytes *body, size_t left, bool until_eof) {
-    while (left || until_eof) {
-        size_t count = available(reader);
-        if (!count) return until_eof ? NULL : "truncated HTTP body";
-        if (!until_eof && count > left) count = left;
-        if (!append(body, reader->data + reader->begin, count, BODY_LIMIT, reader->at))
-            return "HTTP body exceeds limit";
-        reader->begin += count;
-        if (!until_eof) left -= count;
-    }
-    return NULL;
-}
-
-static bool chunk_size(const char *line, size_t *length) {
+static bool chunk_size(const char *line, size_t limit, size_t *length) {
     const unsigned char *p = (const unsigned char *)line;
     size_t value = 0;
     while (*p && *p != ';') {
@@ -280,7 +284,7 @@ static bool chunk_size(const char *line, size_t *length) {
         if (c >= '0' && c <= '9') digit = c - '0';
         else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
         else return false;
-        if (value > (BODY_LIMIT - digit) / 16) return false;
+        if (digit > limit || value > (limit - digit) / 16) return false;
         value = value * 16 + digit;
         p++;
     }
@@ -290,23 +294,7 @@ static bool chunk_size(const char *line, size_t *length) {
     return true;
 }
 
-static const char *read_chunks(Reader *reader, PaperHttpBytes *body) {
-    size_t overhead = 0;
-    char line[LINE_LIMIT + 1];
-    for (;;) {
-        size_t size, length;
-        const char *error = read_line(reader, line, &size);
-        if (error) return error;
-        overhead += size + 2;
-        if (overhead > CHUNK_METADATA_LIMIT) return "HTTP chunk metadata exceeds limit";
-        if (!chunk_size(line, &length) || length > BODY_LIMIT - body->length)
-            return "invalid or oversized HTTP chunk";
-        if (!length) break;
-        error = receive(reader, body, length, false);
-        if (error) return error;
-        if (!available(reader) || reader->data[reader->begin++] != '\r' ||
-            !available(reader) || reader->data[reader->begin++] != '\n') return "missing HTTP chunk terminator";
-    }
+static const char *read_trailers(Reader *reader, char line[LINE_LIMIT + 1]) {
     size_t trailers = 0;
     for (;;) {
         size_t size, key, length;
@@ -320,17 +308,100 @@ static const char *read_chunks(Reader *reader, PaperHttpBytes *body) {
     }
 }
 
-static const char *read_body(Reader *reader, PaperHttpBytes *body, Framing framing, bool response) {
-    if (framing.chunked) return read_chunks(reader, body);
-    if (framing.has_length) return receive(reader, body, framing.length, false);
-    return response ? receive(reader, body, 0, true) : NULL;
+static Body body_for(Framing framing, bool response) {
+    return (Body){
+        .left = framing.length,
+        .chunked = framing.chunked,
+        .until_eof = response && !framing.has_length && !framing.chunked,
+    };
+}
+
+static const char *next_body(Reader *reader, Body *body, size_t *count, size_t chunk_limit, bool buffered) {
+    *count = 0;
+    if (body->done) return NULL;
+    if (body->chunked && !body->left) {
+        if (body->terminator) {
+            if (!available(reader) || reader->data[reader->begin++] != '\r' ||
+                !available(reader) || reader->data[reader->begin++] != '\n') return "missing HTTP chunk terminator";
+        }
+        char line[LINE_LIMIT + 1];
+        size_t size;
+        const char *error = read_line(reader, line, &size);
+        if (error) return error;
+        if (buffered) {
+            body->metadata += size + 2;
+            if (body->metadata > CHUNK_METADATA_LIMIT) return "HTTP chunk metadata exceeds limit";
+        }
+        if (!chunk_size(line, chunk_limit, &body->left)) return "invalid or oversized HTTP chunk";
+        if (!body->left) {
+            body->done = true;
+            return read_trailers(reader, line);
+        }
+        body->terminator = true;
+    }
+    if (!body->until_eof && !body->left) {
+        body->done = true;
+        return NULL;
+    }
+    *count = available(reader);
+    if (!*count) {
+        body->done = true;
+        return body->until_eof ? NULL : "truncated HTTP body";
+    }
+    if (!body->until_eof && *count > body->left) *count = body->left;
+    return NULL;
+}
+
+static void consume(Reader *reader, Body *body, size_t count) {
+    reader->begin += count;
+    if (!body->until_eof) body->left -= count;
+}
+
+static const char *buffer_body(Reader *reader, Body *body, PaperHttpBytes *bytes) {
+    for (;;) {
+        size_t count;
+        const char *error = next_body(reader, body, &count, BODY_LIMIT - bytes->length, true);
+        if (error || !count) return error;
+        if (!append(bytes, reader->data + reader->begin, count, BODY_LIMIT, reader->at)) return "HTTP body exceeds limit";
+        consume(reader, body, count);
+    }
+}
+
+static PaperHttpInput *stream_body(Reader *reader, Body body) {
+    PaperHttpInput *input = malloc(sizeof(*input));
+    if (!input) no_memory(reader->at);
+    paper_net_retain(reader->socket);
+    *input = (PaperHttpInput){*reader, body};
+    return input;
+}
+
+size_t paper_http_stream_read(void *state, char *data, size_t limit, const char *at) {
+    if (!state) return 0;
+    PaperHttpInput *input = state;
+    Reader *reader = &input->reader;
+    reader->at = at;
+    size_t count;
+    const char *error = next_body(reader, &input->body, &count, SIZE_MAX, false);
+    if (error) protocol_error(at, error);
+    if (!count) return 0;
+    if (count > limit) count = limit;
+    memcpy(data, reader->data + reader->begin, count);
+    consume(reader, &input->body, count);
+    return count;
+}
+
+void paper_http_input_drop(void *state) {
+    if (!state) return;
+    PaperHttpInput *input = state;
+    paper_net_release(input->reader.socket);
+    free(input);
 }
 
 static bool http_version(const char *text) {
     return !strcmp(text, "HTTP/1.1") || !strcmp(text, "HTTP/1.0");
 }
 
-PaperHttpMessage paper_http_read_request(PaperSocket *socket, const char *at) {
+static PaperHttpMessage read_request(PaperSocket *socket, PaperHttpInput **input, const char *at) {
     Reader reader = {.socket = socket, .at = at};
     PaperHttpMessage message = {0};
     char line[LINE_LIMIT + 1];
@@ -353,11 +424,23 @@ PaperHttpMessage paper_http_read_request(PaperSocket *socket, const char *at) {
     message.target = duplicate(target, strlen(target), at);
     bool needs_host = !strcmp(version, "HTTP/1.1");
     Framing framing = {0};
-    message.error = read_headers(&reader, &message.headers, &framing);
+    message.error = read_headers(&reader, &message.headers, &framing, input ? SIZE_MAX : BODY_LIMIT);
     if (!message.error && needs_host && !framing.host) message.error = "HTTP request is missing Host";
     if (!message.error && framing.expect) message.error = "HTTP Expect is unsupported";
-    if (!message.error) message.error = read_body(&reader, &message.body, framing, false);
+    if (!message.error) {
+        Body body = body_for(framing, false);
+        if (input) *input = stream_body(&reader, body);
+        else message.error = buffer_body(&reader, &body, &message.body);
+    }
     return message;
+}
+
+PaperHttpMessage paper_http_read_request(PaperSocket *socket, const char *at) {
+    return read_request(socket, NULL, at);
+}
+
+PaperHttpMessage paper_http_read_request_stream(PaperSocket *socket, PaperHttpInput **body, const char *at) {
+    return read_request(socket, body, at);
 }
 
 static bool response_status(char *line, size_t size, int *status) {
@@ -377,7 +460,7 @@ static bool response_status(char *line, size_t size, int *status) {
 
 static bool bodyless(int status) { return status == 204 || status == 205 || status == 304; }
 
-static const char *read_response(Reader *reader, PaperHttpMessage *message, const char *method) {
+static const char *read_response(Reader *reader, PaperHttpMessage *message, const char *method, PaperHttpInput **input) {
     for (int i = 0; i <= 16; i++) {
         char line[LINE_LIMIT + 1];
         size_t size;
@@ -386,18 +469,23 @@ static const char *read_response(Reader *reader, PaperHttpMessage *message, cons
         if (!response_status(line, size, &message->status)) return "invalid HTTP response status line";
         Framing framing = {0};
         message->headers.length = 0;
-        error = read_headers(reader, &message->headers, &framing);
+        error = read_headers(reader, &message->headers, &framing, input ? SIZE_MAX : BODY_LIMIT);
         if (error) return error;
         if (message->status == 101) return "HTTP upgrade is unsupported";
         if (message->status < 200) continue;
-        if (!strcmp(method, "HEAD") || bodyless(message->status)) return NULL;
-        return read_body(reader, &message->body, framing, true);
+        Body body = {.done = true};
+        if (strcmp(method, "HEAD") && !bodyless(message->status)) body = body_for(framing, true);
+        if (!input) return buffer_body(reader, &body, &message->body);
+        *input = stream_body(reader, body);
+        return NULL;
     }
     return "too many informational HTTP responses";
 }
 
+enum OutFraming { NO_LENGTH, CONTENT_LENGTH, CHUNKED };
+
 static const char *write_headers(PaperHttpBytes *envelope, char *const *headers, size_t count,
-                                 size_t length, bool content_length, const char *at) {
+                                 size_t length, enum OutFraming framing, const char *at) {
     for (size_t i = 0; i < count; i++) {
         const char *line = headers[i];
         size_t size = strlen(line), key, value_length;
@@ -411,50 +499,75 @@ static const char *write_headers(PaperHttpBytes *envelope, char *const *headers,
     }
     char final[128];
     int size;
-    if (content_length) size = snprintf(final, sizeof(final), "Content-Length: %zu\r\nConnection: close\r\n\r\n", length);
+    if (framing == CHUNKED) size = snprintf(final, sizeof(final), "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+    else if (framing == CONTENT_LENGTH) size = snprintf(final, sizeof(final), "Content-Length: %zu\r\nConnection: close\r\n\r\n", length);
     else size = snprintf(final, sizeof(final), "Connection: close\r\n\r\n");
     if (!append(envelope, final, (size_t)size, HEADER_LIMIT, at)) return "outgoing HTTP headers exceed limit";
     return NULL;
 }
 
-PaperHttpMessage paper_http_request(const char *method, const char *url, const char *body, size_t length,
-                                    char *const *headers, size_t count, const char *at) {
-    PaperHttpMessage message = {0};
+static PaperSocket *open_request(const char *method, const char *url, size_t length, enum OutFraming framing,
+                                 char *const *headers, size_t count, const char **error, const char *at) {
     size_t method_size = strlen(method);
     if (method_size > 64 || !token(method, method_size) || same(method, method_size, "CONNECT")) {
-        message.error = "invalid or unsupported HTTP method";
-        return message;
-    }
-    if (length > BODY_LIMIT) {
-        message.error = "HTTP body exceeds limit";
-        return message;
+        *error = "invalid or unsupported HTTP method";
+        return NULL;
     }
     Url parsed = {0};
-    message.error = parse_url(url, &parsed, at);
+    *error = parse_url(url, &parsed, at);
     PaperHttpBytes envelope = {0};
-    if (!message.error) {
+    if (!*error) {
         char first[LINE_LIMIT + 3];
         int size = snprintf(first, sizeof(first), "%s %s HTTP/1.1\r\n", method, parsed.target);
-        if (size < 0 || size >= (int)sizeof(first)) message.error = "outgoing HTTP request line exceeds limit";
+        if (size < 0 || size >= (int)sizeof(first)) *error = "outgoing HTTP request line exceeds limit";
         else {
             append(&envelope, first, (size_t)size, HEADER_LIMIT, at);
             append(&envelope, "Host: ", 6, HEADER_LIMIT, at);
             append(&envelope, parsed.authority, strlen(parsed.authority), HEADER_LIMIT, at);
             append(&envelope, "\r\n", 2, HEADER_LIMIT, at);
-            message.error = write_headers(&envelope, headers, count, length, true, at);
+            *error = write_headers(&envelope, headers, count, length, framing, at);
         }
     }
-    if (!message.error) {
-        PaperSocket *socket = paper_net_open(parsed.host, parsed.port, PAPER_NET_CONNECT, at);
+    PaperSocket *socket = NULL;
+    if (!*error) {
+        socket = paper_net_open(parsed.host, parsed.port, PAPER_NET_CONNECT, at);
         paper_net_write(socket, envelope.data, envelope.length, at);
-        if (length) paper_net_write(socket, body, length, at);
-        Reader reader = {.socket = socket, .at = at};
-        message.error = read_response(&reader, &message, method);
-        if (message.error) message.status = 0;
-        paper_net_release(socket);
     }
     free(envelope.data);
     free_url(parsed);
+    return socket;
+}
+
+static PaperHttpMessage response_from(PaperSocket *socket, const char *method, PaperHttpInput **body, const char *at) {
+    PaperHttpMessage message = {0};
+    Reader reader = {.socket = socket, .at = at};
+    message.error = read_response(&reader, &message, method, body);
+    if (message.error) message.status = 0;
+    return message;
+}
+
+PaperHttpMessage paper_http_request(const char *method, const char *url, const char *body, size_t length,
+                                    char *const *headers, size_t count, const char *at) {
+    PaperHttpMessage message = {0};
+    if (length > BODY_LIMIT) {
+        message.error = "HTTP body exceeds limit";
+        return message;
+    }
+    PaperSocket *socket = open_request(method, url, length, CONTENT_LENGTH, headers, count, &message.error, at);
+    if (!socket) return message;
+    if (length) paper_net_write(socket, body, length, at);
+    message = response_from(socket, method, NULL, at);
+    paper_net_release(socket);
+    return message;
+}
+
+PaperHttpMessage paper_http_get_stream(const char *url, char *const *headers, size_t count,
+                                      PaperHttpInput **body, const char *at) {
+    PaperHttpMessage message = {0};
+    PaperSocket *socket = open_request("GET", url, 0, CONTENT_LENGTH, headers, count, &message.error, at);
+    if (!socket) return message;
+    message = response_from(socket, "GET", body, at);
+    paper_net_release(socket);
     return message;
 }
 
@@ -476,23 +589,85 @@ static const char *reason_phrase(int status) {
     }
 }
 
-const char *paper_http_respond(PaperSocket *socket, int status, const char *body, size_t length,
-                               char *const *headers, size_t count, const char *at) {
+static const char *send_response_headers(PaperSocket *socket, int status, size_t length, enum OutFraming framing,
+                                         char *const *headers, size_t count, const char *at) {
     if (status < 200 || status > 599) return "invalid HTTP response status";
-    if (length > BODY_LIMIT) return "HTTP body exceeds limit";
-    if (length && bodyless(status)) return "this HTTP response status cannot carry a body";
     PaperHttpBytes envelope = {0};
     char line[128];
     int size = snprintf(line, sizeof(line), "HTTP/1.1 %d %s\r\n", status, reason_phrase(status));
     append(&envelope, line, (size_t)size, HEADER_LIMIT, at);
-    const char *error = write_headers(&envelope, headers, count, length, status != 204 && status != 304, at);
+    const char *error = write_headers(&envelope, headers, count, length, framing, at);
+    if (!error) paper_net_write(socket, envelope.data, envelope.length, at);
+    free(envelope.data);
+    return error;
+}
+
+const char *paper_http_respond(PaperSocket *socket, int status, const char *body, size_t length,
+                               char *const *headers, size_t count, const char *at) {
+    if (length > BODY_LIMIT) return "HTTP body exceeds limit";
+    if (length && bodyless(status)) return "this HTTP response status cannot carry a body";
+    enum OutFraming framing = status == 204 || status == 304 ? NO_LENGTH : CONTENT_LENGTH;
+    const char *error = send_response_headers(socket, status, length, framing, headers, count, at);
     if (!error) {
-        paper_net_write(socket, envelope.data, envelope.length, at);
         if (length) paper_net_write(socket, body, length, at);
         paper_net_shutdown(socket, at);
     }
-    free(envelope.data);
     return error;
+}
+
+static PaperHttpOutput *stream_output(PaperSocket *socket, char *method, const char *at) {
+    PaperHttpOutput *output = malloc(sizeof(*output));
+    if (!output) no_memory(at);
+    *output = (PaperHttpOutput){.socket = socket, .method = method};
+    return output;
+}
+
+PaperHttpOutput *paper_http_open_request(const char *method, const char *url,
+                                        char *const *headers, size_t count, const char *at) {
+    const char *error;
+    PaperSocket *socket = open_request(method, url, 0, CHUNKED, headers, count, &error, at);
+    if (error) protocol_error(at, error);
+    return stream_output(socket, duplicate(method, strlen(method), at), at);
+}
+
+PaperHttpOutput *paper_http_respond_stream(PaperSocket *socket, int status,
+                                          char *const *headers, size_t count, const char *at) {
+    if (bodyless(status)) protocol_error(at, "this HTTP response status cannot carry a streamed body");
+    const char *error = send_response_headers(socket, status, 0, CHUNKED, headers, count, at);
+    if (error) protocol_error(at, error);
+    paper_net_retain(socket);
+    return stream_output(socket, NULL, at);
+}
+
+void paper_http_stream_write(void *state, const char *data, size_t length, const char *at) {
+    PaperHttpOutput *output = state;
+    if (!length) return;
+    char line[sizeof(length) * 2 + 3];
+    int count = snprintf(line, sizeof(line), "%zx\r\n", length);
+    paper_net_write(output->socket, line, (size_t)count, at);
+    paper_net_write(output->socket, data, length, at);
+    paper_net_write(output->socket, "\r\n", 2, at);
+}
+
+void paper_http_stream_end(void *state, const char *at) {
+    PaperHttpOutput *output = state;
+    paper_net_write(output->socket, "0\r\n\r\n", 5, at);
+    output->ended = true;
+    if (!output->method) paper_net_shutdown(output->socket, at);
+}
+
+void paper_http_output_drop(void *state) {
+    PaperHttpOutput *output = state;
+    paper_net_release(output->socket);
+    free(output->method);
+    free(output);
+}
+
+PaperHttpMessage paper_http_read_response_stream(PaperHttpOutput *output, PaperHttpInput **body, const char *at) {
+    if (!output->method || !output->ended || output->received)
+        protocol_error(at, "readResponse requires a finished upload whose response has not been read");
+    output->received = true;
+    return response_from(output->socket, output->method, body, at);
 }
 
 void paper_http_free(PaperHttpMessage message) {

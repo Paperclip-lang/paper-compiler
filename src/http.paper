@@ -1,3 +1,4 @@
+import { ensureIoType } from "./io";
 import { word, store } from "./platform";
 import { size, append } from "./table";
 import { tokenText } from "./lexer";
@@ -9,12 +10,22 @@ export function enableHttp(): void {
     enableNet();
 }
 
+export function httpStreamEnabled(): bool { return word(0, 17, 5) != 0; }
+
+export function enableHttpStream(token: i32): i32 {
+    enableHttp();
+    store(0, 17, 5, 1);
+    return ensureIoType(token);
+}
+
 export function httpType(code: i32): i32 { return word(0, 17, code); }
 
 export function httpRecord(ty: i32): i32 {
     if (ty == 0) return 0;
     if (ty == httpType(1)) return 1;
     if (ty == httpType(2)) return 2;
+    if (ty == httpType(3)) return 3;
+    if (ty == httpType(4)) return 4;
     return 0;
 }
 
@@ -28,12 +39,14 @@ export function ensureHttpType(code: i32, token: i32): i32 {
     const existing = httpType(code);
     if (existing != 0) return existing;
     enableHttp();
+    let body = 14;
+    if (code >= 3) body = enableHttpStream(token);
     const row = append(6);
     store(6, row, 0, 3);
     store(6, row, 1, token);
     store(6, row, 5, size(7) + 1);
     store(0, 17, code, row + 14);
-    if (code == 1) {
+    if (code == 1 || code == 3) {
         store(6, row, 4, 5);
         httpField(24, 14);
         httpField(25, 14);
@@ -42,7 +55,7 @@ export function ensureHttpType(code: i32, token: i32): i32 {
         httpField(29, 4);
     }
     httpField(26, 14);
-    httpField(27, 14);
+    httpField(27, body);
     httpField(28, 14);
     return row + 14;
 }
@@ -62,6 +75,11 @@ export function httpMethod(token: i32): i32 {
     if (tokenText(token, "readRequest")) return 3;
     if (tokenText(token, "respond")) return 4;
     if (tokenText(token, "header")) return 5;
+    if (tokenText(token, "getStream")) return 6;
+    if (tokenText(token, "openRequest")) return 7;
+    if (tokenText(token, "readResponse")) return 8;
+    if (tokenText(token, "readRequestStream")) return 9;
+    if (tokenText(token, "respondStream")) return 10;
     return 0;
 }
 
@@ -70,5 +88,10 @@ export function httpSymbol(op: i32): string {
     if (op == 2) return "P_http_request";
     if (op == 3) return "P_http_read";
     if (op == 4) return "P_http_respond";
-    return "P_http_header";
+    if (op == 5) return "P_http_header";
+    if (op == 6) return "P_http_get_stream";
+    if (op == 7) return "P_http_open_request";
+    if (op == 8) return "P_http_read_response";
+    if (op == 9) return "P_http_read_request_stream";
+    return "P_http_respond_stream";
 }

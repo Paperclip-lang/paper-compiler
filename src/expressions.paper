@@ -1,6 +1,6 @@
 import { ioRecord, ioMethod, ensureIoType, enableIoAsync } from "./io";
 import { enableBytes, bytesMethod, bytesNumberType, bytesWriting } from "./bytes";
-import { enableHttp, httpMethod, httpRecord, ensureHttpType } from "./http";
+import { enableHttp, enableHttpStream, httpMethod, httpRecord, ensureHttpType } from "./http";
 import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
 import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
 import { childMethod, childRecord, childStreamRecord, ensureChildResult, ensureChildStream, enableChildProcessAsync } from "./child_process";
@@ -709,7 +709,34 @@ function networkCall(op: i32, token: i32): i32 {
     return make(48, result, token, op, first);
 }
 
+function httpStreamCall(op: i32, token: i32): i32 {
+    const stream = enableHttpStream(token);
+    need("(");
+    let firstType = 14;
+    if (op == 8) firstType = stream;
+    if (op == 9 || op == 10) firstType = ensureNetworkType(1, token);
+    const first = expression(firstType);
+    let tail = first;
+    if (op == 7 || op == 10) {
+        need(",");
+        let ty = 14;
+        if (op == 10) ty = 4;
+        tail = fsArgument(tail, expression(ty), 0);
+    }
+    if (op == 8) writableStream(first);
+    if ((op == 6 || op == 7 || op == 10) && accept(",") && !at(")")) {
+        fsArgument(tail, expression(arrayType(14, -1, token)), 0);
+    }
+    accept(",");
+    need(")");
+    let result = stream;
+    if (op == 6 || op == 8) result = ensureHttpType(4, token);
+    if (op == 9) result = ensureHttpType(3, token);
+    return make(51, result, token, op, first);
+}
+
 function httpCall(op: i32, token: i32): i32 {
+    if (op >= 6) return httpStreamCall(op, token);
     enableHttp();
     need("(");
     let firstType = 14;
@@ -773,7 +800,7 @@ function bytesCall(op: i32, token: i32): i32 {
 
 function writableStream(node: i32): void {
     if (nodeKind(node) == 50) tokenError(nodeToken(node), "bind a static stream to a local before using it");
-    if (nodeKind(node) == 10 && childStreamRecord(nodeType(nodeA(node)))) {
+    if (nodeKind(node) == 10 && (childStreamRecord(nodeType(nodeA(node))) || httpRecord(nodeType(nodeA(node))) >= 3)) {
         const child = nodeA(node);
         if (!ownsExpr(child)) writable(child);
     } else if (!ownsExpr(node)) writable(node);

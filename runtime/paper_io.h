@@ -7,6 +7,18 @@
 typedef struct PaperIoStream PaperIoStream;
 typedef struct PaperIoPipe PaperIoPipe;
 
+typedef struct {
+    size_t (*read)(void *state, char *data, size_t limit, const char *at);
+    void (*write)(void *state, const char *data, size_t size, const char *at);
+    void (*end)(void *state, const char *at);
+    void (*drop)(void *state);
+} PaperIoBackend;
+
+PaperIoStream *paper_io_backend(const PaperIoBackend *ops, void *state, const char *at);
+void paper_io_use_backend(PaperIoStream *stream, const PaperIoBackend *ops,
+                          void (*use)(void *state, void *context, const char *at),
+                          void *context, const char *at);
+
 enum { PAPER_IO_DEFAULT_CHUNK = 65536, PAPER_IO_MAX_CHUNK = 16 * 1024 * 1024 };
 
 PaperIoStream *paper_io_memory(char *data, size_t length, const char *at);

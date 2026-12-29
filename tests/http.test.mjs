@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import { createReadStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { request as httpRequest, createServer as createHttpServer } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -218,5 +219,151 @@ test("HTTP rejects invalid URL and headers and checks message field and socket t
     const check = await paper("invalid", prelude + "function main(): void {" + body + "}", "check");
     assert.equal(check.status, 1, check.stderr);
     assert.match(check.stderr, message);
+  }
+});
+
+test("HTTP client pipes a binary file larger than the buffered limit in both directions", async () => {
+  const size = 17 * 1024 * 1024 + 19;
+  const data = Buffer.alloc(size);
+  for (let i = 0; i < size; i++) data[i] = (i ^ (i >>> 8)) & 255;
+  const file = join(dir, "upload.bin");
+  writeFileSync(file, data);
+  const observed = [];
+  const server = await listen(createHttpServer((request, response) => {
+    const hash = createHash("sha256");
+    request.on("data", chunk => hash.update(chunk));
+    request.on("end", () => {
+      observed.push([request.method, request.headers["transfer-encoding"], request.headers["x-stream"], hash.digest("hex")]);
+      response.writeHead(201, { "Content-Length": size, "X-Stream": "download" });
+      createReadStream(file).pipe(response);
+    });
+  }));
+  try {
+    const result = await paper("large-stream", `
+      import { HttpStreamResponse, openRequest, readResponse, header } from "std:http";
+      import { io, pipe } from "std:io";
+      async function main(): void {
+        const input = io.openRead("upload.bin");
+        const upload = openRequest("POST", "http://127.0.0.1:${server.port}/upload", ["X-Stream: upload"]);
+        const sent = await pipe(input, upload, 65521);
+        const response: HttpStreamResponse = readResponse(upload);
+        print(response.error.length);
+        print(response.status);
+        print(header(response.headers, "x-stream"));
+        const file = io.openWrite("download.bin");
+        const received = await pipe(response.body, file, 32381);
+        print(sent);
+        print(received);
+      }
+    `);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `0\n201\ndownload\n${size}\n${size}\n`);
+    assert.deepEqual(observed, [["POST", "chunked", "upload", createHash("sha256").update(data).digest("hex")]]);
+    assert.deepEqual(readFileSync(join(dir, "download.bin")), data);
+  } finally {
+    await server.close();
+  }
+});
+
+test("HTTP server pipes a chunked request body straight into its chunked response", async () => {
+  const spare = await listen(createServer());
+  const port = spare.port;
+  await spare.close();
+  const running = paper("stream-server", `
+    import { net } from "std:net";
+    import { HttpStreamRequest, http } from "std:http";
+    import { pipe } from "std:io";
+    async function main(): void {
+      const listener = net.listen("127.0.0.1", ${port});
+      const socket = net.accept(listener);
+      const upload: HttpStreamRequest = http.readRequestStream(socket);
+      if (upload.error.length != 0) {
+        http.respond(socket, 400, upload.error);
+        return;
+      }
+      const reply = http.respondStream(socket, 200, ["X-Echo: bytes"]);
+      const amount = await pipe(upload.body, reply, 347);
+      print(amount);
+    }
+  `);
+  const data = Buffer.alloc(250_123);
+  for (let i = 0; i < data.length; i++) data[i] = i & 255;
+  try {
+    const deadline = Date.now() + 20_000;
+    let reply;
+    for (;;) {
+      try {
+        reply = await new Promise((resolve, reject) => {
+          const request = httpRequest({ host: "127.0.0.1", port, path: "/echo", method: "POST" }, response => {
+            const chunks = [];
+            response.on("data", chunk => chunks.push(chunk));
+            response.on("error", reject);
+            response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+          });
+          request.setTimeout(5000, () => request.destroy(new Error("streamed echo timed out")));
+          request.on("error", reject);
+          request.write(data.subarray(0, 1000));
+          request.end(data.subarray(1000));
+        });
+        break;
+      } catch (error) {
+        if (error.code !== "ECONNREFUSED" || Date.now() >= deadline) throw error;
+        await delay(40);
+      }
+    }
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers["x-echo"], "bytes");
+    assert.equal(reply.headers["transfer-encoding"], "chunked");
+    assert.deepEqual(reply.body, data);
+  } finally {
+    const result = await running;
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, data.length + "\n");
+  }
+});
+
+test("HTTP download streams decode framing and report malformed bodies during transfer", async () => {
+  const replies = [
+    "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;part=yes\r\na\0b\r\n0\r\nX-Trailer: yes\r\n\r\n",
+    "HTTP/1.0 200 OK\r\n\r\nclose framed",
+    "HTTP/1.1 204 No Content\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc!\n0\r\n\r\n",
+  ];
+  let requests = 0;
+  const server = await listen(createServer(socket => {
+    socket.on("error", () => {});
+    let request = "";
+    socket.on("data", data => {
+      request += data;
+      if (!request.includes("\r\n\r\n")) return;
+      socket.removeAllListeners("data");
+      const reply = replies[requests++];
+      socket.end(reply);
+    });
+  }));
+  const imports = `
+    import { getStream } from "std:http";
+    import { io } from "std:io";
+    import { bytes } from "std:bytes";
+    function download(): void {
+      const response = getStream("http://127.0.0.1:${server.port}/", ["X-Client: stream"]);
+      print(response.status);
+      const output = io.memory();
+      print(io.pipeSync(response.body, output, 2));
+      print(bytes.toString(output.read()));
+    }
+  `;
+  try {
+    const ok = await paper("stream-framing", imports + "function main(): void { download(); download(); download(); }");
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, "200\n3\na\0b\n200\n12\nclose framed\n204\n0\n\n");
+    for (const [name, error] of [["truncated", "truncated HTTP body"], ["chunk-terminator", "missing HTTP chunk terminator"]]) {
+      const bad = await paper(name, imports + "function main(): void { download(); }");
+      assert.equal(bad.status, 1, bad.stderr);
+      assert.match(bad.stderr, new RegExp(name + "\\.paper:\\d+:\\d+: runtime error: HTTP: " + error));
+    }
+  } finally {
+    await server.close();
   }
 });

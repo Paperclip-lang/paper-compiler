@@ -28,7 +28,7 @@
 #define file_close close
 #endif
 
-enum StreamKind { IO_MEMORY, IO_FILE_READ, IO_FILE_WRITE, IO_SOCKET, IO_PIPE_READ, IO_PIPE_WRITE };
+enum StreamKind { IO_MEMORY, IO_FILE_READ, IO_FILE_WRITE, IO_SOCKET, IO_PIPE_READ, IO_PIPE_WRITE, IO_BACKEND };
 
 typedef struct {
     char *data;
@@ -45,6 +45,7 @@ struct PaperIoStream {
         int file;
         intptr_t pipe;
         PaperSocket *socket;
+        struct { const PaperIoBackend *ops; void *state; } custom;
     } backend;
 };
 
@@ -95,11 +96,30 @@ static void release(PaperIoStream *stream) {
 }
 
 static void readable(PaperIoStream *stream, const char *at) {
-    if (stream->closed || (stream->kind == IO_FILE_WRITE || stream->kind == IO_PIPE_WRITE)) fail(at, "read", "stream is not readable");
+    if (stream->closed || (stream->kind == IO_FILE_WRITE || stream->kind == IO_PIPE_WRITE) ||
+        (stream->kind == IO_BACKEND && !stream->backend.custom.ops->read)) fail(at, "read", "stream is not readable");
 }
 
 static void writable(PaperIoStream *stream, const char *at) {
-    if (stream->closed || stream->ended || (stream->kind == IO_FILE_READ || stream->kind == IO_PIPE_READ)) fail(at, "write", "stream is not writable");
+    if (stream->closed || stream->ended || (stream->kind == IO_FILE_READ || stream->kind == IO_PIPE_READ) ||
+        (stream->kind == IO_BACKEND && !stream->backend.custom.ops->write)) fail(at, "write", "stream is not writable");
+}
+
+PaperIoStream *paper_io_backend(const PaperIoBackend *ops, void *state, const char *at) {
+    PaperIoStream *stream = stream_new(IO_BACKEND, at);
+    stream->backend.custom.ops = ops;
+    stream->backend.custom.state = state;
+    return stream;
+}
+
+void paper_io_use_backend(PaperIoStream *stream, const PaperIoBackend *ops,
+                          void (*use)(void *state, void *context, const char *at),
+                          void *context, const char *at) {
+    acquire(stream, at);
+    if (stream->closed || stream->kind != IO_BACKEND || stream->backend.custom.ops != ops)
+        fail(at, "stream", "expected an open stream of the required protocol");
+    use(stream->backend.custom.state, context, at);
+    release(stream);
 }
 
 PaperIoStream *paper_io_memory(char *data, size_t length, const char *at) {
@@ -169,6 +189,8 @@ static int close_backend(PaperIoStream *stream) {
         stream->backend.memory = (IoMemory){0};
     } else if (stream->kind == IO_SOCKET) {
         paper_net_release(stream->backend.socket);
+    } else if (stream->kind == IO_BACKEND) {
+        stream->backend.custom.ops->drop(stream->backend.custom.state);
     } else if (stream->kind == IO_PIPE_READ || stream->kind == IO_PIPE_WRITE) {
         return close_pipe(stream);
     } else if (stream->backend.file >= 0) {
@@ -232,6 +254,8 @@ static size_t write_child(intptr_t end, const char *data, unsigned chunk, const 
 #endif
 
 static size_t read_chunk(PaperIoStream *stream, char *data, size_t limit, const char *at) {
+    if (stream->kind == IO_BACKEND)
+        return stream->backend.custom.ops->read(stream->backend.custom.state, data, limit, at);
     if (stream->kind == IO_PIPE_READ) return read_child(stream->backend.pipe, data, limit, at);
     if (stream->kind == IO_SOCKET) return paper_net_read(stream->backend.socket, data, limit, at);
     if (stream->kind == IO_MEMORY) {
@@ -270,6 +294,10 @@ static void append(IoMemory *memory, const char *data, size_t size, const char *
 }
 
 static void write_chunk(PaperIoStream *stream, const char *data, size_t length, const char *at) {
+    if (stream->kind == IO_BACKEND) {
+        stream->backend.custom.ops->write(stream->backend.custom.state, data, length, at);
+        return;
+    }
     if (stream->kind == IO_SOCKET) {
         paper_net_write(stream->backend.socket, data, length, at);
         return;
@@ -297,7 +325,8 @@ static void end_writes(PaperIoStream *stream, const char *at) {
     if (stream->ended) return;
     writable(stream, at);
     stream->ended = true;
-    if (stream->kind == IO_SOCKET) paper_net_shutdown(stream->backend.socket, at);
+    if (stream->kind == IO_BACKEND) stream->backend.custom.ops->end(stream->backend.custom.state, at);
+    else if (stream->kind == IO_SOCKET) paper_net_shutdown(stream->backend.socket, at);
     else if (stream->kind == IO_PIPE_WRITE) {
         int error = close_pipe(stream);
         if (error) file_fail(at, "end", error);

@@ -432,6 +432,7 @@ export function findType(file: i32, token: i32): i32 {
         if (space == 31) return arrayType(6, -1, token);
         if (space == 33) return ioStreamType();
         if (space == 34) return childStreamType();
+        if (space == 35 || space == 36) return httpType(space - 32);
         return 0;
     }
     return directType(word(3, alias, 1), word(3, alias, 2), true);
@@ -541,6 +542,12 @@ function readImport(): void {
             } else if ((both || httpModule) && tokenText(imported, "HttpResponse")) {
                 ensureHttpType(2, imported);
                 store(3, row, 4, 29);
+            } else if ((both || httpModule) && tokenText(imported, "HttpStreamRequest")) {
+                ensureHttpType(3, imported);
+                store(3, row, 4, 35);
+            } else if ((both || httpModule) && tokenText(imported, "HttpStreamResponse")) {
+                ensureHttpType(4, imported);
+                store(3, row, 4, 36);
             } else if (httpModule) {
                 const op = httpMethod(imported);
                 if (op == 0) tokenError(imported, "symbol is not available in this standard module");

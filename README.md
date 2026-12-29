@@ -105,6 +105,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:dgram` | `dgram`, `UdpSocket`, `Datagram` and named UDP functions |
 | `std:dns` | `dns`, `lookup`, `reverse`, `resolveNs` |
 | `std:http` | `http`, `HttpRequest`, `HttpResponse`, `get`, `request`, `readRequest`, `respond`, `header` |
+| `std:bytes` | `bytes`, `ByteBuffer`, buffer operations and named numeric readers and writers |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
 | `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
@@ -238,6 +239,18 @@ Native builds link the network runtime automatically. For manual C or LLVM linki
 Bodies preserve their bytes. The parser supports `Content-Length`, chunked bodies and client responses delimited by EOF. It limits received headers to 64 KiB and buffered bodies to 16 MiB. A malformed message sets `error`; a client response with an error has `status == 0`. Socket failures use the network runtime's source-located diagnostics. Each connection carries one exchange.
 
 For manual C or LLVM linking, include `runtime/http.c`, `runtime/net.c` and `runtime/memory.c`, along with the networking libraries for your target.
+
+### Byte buffers
+
+`ByteBuffer` is an alias for the managed `u8[]` type. Its values work with `std:fs` and ordinary array indexing. Import `bytes` and `ByteBuffer` from `std:bytes` or `std`. The dedicated module also exposes named functions.
+
+- `bytes.alloc(size)` returns a zero-filled buffer. `bytes.slice(buffer, start, end)` copies a byte range with an exclusive end offset.
+- `bytes.fromString(text)` and `bytes.toString(buffer)` copy the exact bytes, including NUL. The conversions preserve byte sequences as provided.
+- Numeric functions use byte offsets of type `usize` and support unaligned access. Use `readU8(buffer, offset)` and `writeU8(buffer, offset, value)` for a single byte. Multi-byte operations specify `LE` or `BE`, as in `readI32LE` and `writeF64BE`. Integer types are `U8`, `I8`, `U16`, `I16`, `U32`, `I32`, `U64` and `I64`. Floating-point types are `F32` and `F64`.
+
+Writes require exclusive access to the buffer. An out-of-bounds read, write or slice produces a source-located runtime error. Copies allocate in the active memory domain and follow the existing export policy.
+
+Run the [binary header example](examples/bytes.paper) with `./bin/paper run examples/bytes.paper`. It reads the same four bytes in both orders and prints the two different values.
 
 ### Effect analysis and IR
 

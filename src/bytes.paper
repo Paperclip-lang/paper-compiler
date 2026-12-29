@@ -1,0 +1,77 @@
+import { word, store } from "./platform";
+import { tokenText, tokenStart, tokenEnd, tokenByte } from "./lexer";
+import { enableDomains } from "./domains";
+
+export function bytesEnabled(): bool { return word(0, 18, 0) != 0; }
+
+export function enableBytes(): void {
+    store(0, 18, 0, 1);
+    enableDomains();
+}
+
+function numberName(kind: i32): string {
+    if (kind == 0) return "U8";
+    if (kind == 1) return "I8";
+    if (kind == 2) return "U16";
+    if (kind == 3) return "I16";
+    if (kind == 4) return "U32";
+    if (kind == 5) return "I32";
+    if (kind == 6) return "U64";
+    if (kind == 7) return "I64";
+    if (kind == 8) return "F32";
+    return "F64";
+}
+
+// Numeric operations reserve four codes per type: read LE/BE, write LE/BE.
+export function bytesNumberName(op: i32): string { return numberName((op - 8) / 4); }
+export function bytesWriting(op: i32): bool { return op >= 8 && (op - 8) % 4 >= 2; }
+export function bytesBigEndian(op: i32): bool { return op >= 8 && op % 2 == 1; }
+
+export function bytesNumberType(op: i32): i32 {
+    const kind = (op - 8) / 4;
+    if (kind == 0) return 6;
+    if (kind == 1) return 2;
+    if (kind == 2) return 7;
+    if (kind == 3) return 3;
+    if (kind == 4) return 8;
+    if (kind == 5) return 4;
+    if (kind == 6) return 9;
+    if (kind == 7) return 5;
+    if (kind == 8) return 12;
+    return 13;
+}
+
+function matchesBytes(token: i32, offset: i32, text: string): bool {
+    const length = text.length as i32;
+    if (offset + length > tokenEnd(token) - tokenStart(token)) return false;
+    for (let i = 0; i < length; i++) {
+        if (tokenByte(token, offset + i) != (text[i] as i32)) return false;
+    }
+    return true;
+}
+
+export function bytesMethod(token: i32): i32 {
+    if (tokenText(token, "alloc")) return 1;
+    if (tokenText(token, "fromString")) return 2;
+    if (tokenText(token, "toString")) return 3;
+    if (tokenText(token, "slice")) return 4;
+    let prefix = 4;
+    let mode = 0;
+    if (matchesBytes(token, 0, "write")) {
+        prefix = 5;
+        mode = 2;
+    } else if (!matchesBytes(token, 0, "read")) return 0;
+    const total = tokenEnd(token) - tokenStart(token);
+    for (let kind = 0; kind < 10; kind++) {
+        const name = numberName(kind);
+        if (!matchesBytes(token, prefix, name)) continue;
+        const end = prefix + (name.length as i32);
+        const op = 8 + kind * 4 + mode;
+        if (kind < 2 && end == total) return op;
+        if (kind >= 2 && end + 2 == total) {
+            if (matchesBytes(token, end, "LE")) return op;
+            if (matchesBytes(token, end, "BE")) return op + 1;
+        }
+    }
+    return 0;
+}

@@ -1,3 +1,4 @@
+import { enableBytes, bytesMethod, bytesNumberType, bytesWriting } from "./bytes";
 import { enableHttp, httpMethod, httpRecord, ensureHttpType } from "./http";
 import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
 import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
@@ -44,7 +45,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52;
 }
 
 export function rootOf(node: i32): i32 {
@@ -721,6 +722,38 @@ function httpCall(op: i32, token: i32): i32 {
     return make(51, result, token, op, first);
 }
 
+function bytesCall(op: i32, token: i32): i32 {
+    enableBytes();
+    need("(");
+    const buffer = arrayType(6, -1, token);
+    let firstType = buffer;
+    if (op == 1) firstType = 11;
+    if (op == 2) firstType = 14;
+    const first = expression(firstType);
+    let result = buffer;
+    if (op == 3) result = 14;
+    if (op == 4 || op >= 8) {
+        need(",");
+        const offset = fsArgument(first, expression(11), 0);
+        if (op == 4) {
+            need(",");
+            fsArgument(offset, expression(11), 0);
+        } else {
+            const ty = bytesNumberType(op);
+            if (bytesWriting(op)) {
+                if (nodeKind(first) == 50) tokenError(token, "replace a managed static field to update its stored value");
+                writable(first);
+                need(",");
+                fsArgument(offset, expression(ty), 0);
+                result = 0;
+            } else result = ty;
+        }
+    }
+    accept(",");
+    need(")");
+    return make(52, result, token, op, first);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -1026,6 +1059,7 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 800) return bytesCall(space - 800, token);
             if (space >= 700) return httpCall(space - 700, token);
             if (space >= 600) return networkCall(space - 600, token);
             if (space >= 500) return childCall(space - 500, token);
@@ -1057,6 +1091,13 @@ function primary(hint: i32): i32 {
                 const op = httpMethod(member);
                 if (op == 0) tokenError(member, "unknown HTTP method");
                 return httpCall(op, member);
+            }
+            if (space == 30) {
+                need(".");
+                const member = name();
+                const op = bytesMethod(member);
+                if (op == 0) tokenError(member, "unknown byte buffer method");
+                return bytesCall(op, member);
             }
             if (space != 0) return standardMember(space);
             if (at(".")) {

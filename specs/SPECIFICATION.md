@@ -462,6 +462,14 @@ Incoming framing supports one valid `Content-Length` header or a `Transfer-Encod
 
 Custom outgoing headers use an array of header lines. The runtime supplies connection and framing headers, including the request host. Header lookup is case-insensitive and returns the first matching value or an empty string. HTTP records are read-only and allocate in the active domain. Protocol errors populate the record's `error` field, and a client error sets `status` to zero. Network operations block and infer `io`. Header lookup reads and allocates strings without using network I/O.
 
+### 6.9 Byte buffers
+
+`std:bytes` exports the `bytes` namespace, the `ByteBuffer` alias for `u8[]`, and the named buffer functions. `std` also exports the namespace and alias. The alias retains the ordinary dynamic array representation, ownership and memory-domain behavior.
+
+`alloc(size: usize): ByteBuffer` returns a zero-filled buffer. `slice(buffer, start, end)` copies the half-open byte range. `fromString` and `toString` copy bytes between strings and buffers without interpreting UTF-8. Copies allocate in the active memory domain and enforce export permissions.
+
+Numeric functions are named `read<T>` and `write<T>` for the one-byte types `U8` and `I8`. Wider types append `LE` or `BE` for little-endian or big-endian byte order. Supported wider types are `U16`, `I16`, `U32`, `I32`, `U64`, `I64`, `F32` and `F64`. Signed integers use two's complement and floating-point values use IEEE binary32 or binary64. Offsets are measured in bytes and may be unaligned. Read operations borrow the buffer and return the corresponding scalar type. Write operations take the buffer, offset and scalar value in that order, require exclusive access, and return `void`. The entire access range is checked before any write. Range errors produce source-located runtime diagnostics.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

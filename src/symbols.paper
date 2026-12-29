@@ -1,3 +1,4 @@
+import { bytesMethod, enableBytes } from "./bytes";
 import { httpType, httpRecord, httpFieldName, httpMethod, ensureHttpType } from "./http";
 import { networkRecord, packetRecord, packetFieldName, networkType, networkTypeName, ensureNetworkType, networkMethod } from "./net";
 import { childRecord, childResultType, childFieldName, childMethod, ensureChildResult } from "./child_process";
@@ -427,6 +428,7 @@ export function findType(file: i32, token: i32): i32 {
         if (space == 19) return childResultType();
         if (space >= 23 && space <= 26) return networkType(space - 22);
         if (space == 28 || space == 29) return httpType(space - 27);
+        if (space == 31) return arrayType(6, -1, token);
         return 0;
     }
     return directType(word(3, alias, 1), word(3, alias, 2), true);
@@ -479,6 +481,7 @@ function readImport(): void {
     const processModule = stringToken(path, "std:process");
     const childModule = stringToken(path, "std:child_process");
     const httpModule = stringToken(path, "std:http");
+    const bytesModule = stringToken(path, "std:bytes");
     let network = 0;
     if (stringToken(path, "std:net")) network = 20;
     if (stringToken(path, "std:dgram")) network = 21;
@@ -489,7 +492,7 @@ function readImport(): void {
             if (tokenText(alias, "spawn")) tokenError(alias, "duplicate or reserved declaration");
         }
     }
-    if (both || math || console || time || json || fs || fsPromises || pathModule || processModule || childModule || httpModule || network != 0) {
+    if (both || math || console || time || json || fs || fsPromises || pathModule || processModule || childModule || httpModule || bytesModule || network != 0) {
         if (extensionImport) tokenError(path, "extension imports require an exported Paper function");
         for (let row = begin; row <= size(3); row++) {
             const imported = word(3, row, 2);
@@ -509,6 +512,15 @@ function readImport(): void {
             else if ((both || pathModule) && tokenText(imported, "path")) store(3, row, 4, 13);
             else if (pathModule && tokenText(imported, "posix")) store(3, row, 4, 14);
             else if (pathModule && tokenText(imported, "win32")) store(3, row, 4, 15);
+            else if ((both || bytesModule) && tokenText(imported, "bytes")) store(3, row, 4, 30);
+            else if ((both || bytesModule) && tokenText(imported, "ByteBuffer")) {
+                enableBytes();
+                store(3, row, 4, 31);
+            } else if (bytesModule) {
+                const op = bytesMethod(imported);
+                if (op == 0) tokenError(imported, "symbol is not available in this standard module");
+                store(3, row, 4, 800 + op);
+            }
             else if ((both || httpModule) && tokenText(imported, "http")) store(3, row, 4, 27);
             else if ((both || httpModule) && tokenText(imported, "HttpRequest")) {
                 ensureHttpType(1, imported);

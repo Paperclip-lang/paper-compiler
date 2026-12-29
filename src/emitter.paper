@@ -1,3 +1,4 @@
+import { bytesEnabled, bytesWriting, bytesNumberName, bytesBigEndian } from "./bytes";
 import { httpEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
 import { staticFieldCount, staticFieldType, staticFieldInitializer } from "./symbols";
 import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
@@ -133,7 +134,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51 || kind == 52) {
         if (kind == 43) {
             temporary(nodeA(node));
             collectTemporaries(nodeA(node));
@@ -734,6 +735,36 @@ function emitHttpCall(node: i32): void {
     output(");})");
 }
 
+function emitBytesCall(node: i32): void {
+    const op = nodeA(node);
+    const args = nodeB(node);
+    const token = nodeToken(node);
+    if (op == 1) output("P_bytes_alloc");
+    else if (op == 2 || op == 3) output("P_copy14");
+    else if (op == 4) output("P_bytes_slice");
+    else {
+        if (bytesWriting(op)) {
+            writeSlot(rootOf(args), token);
+            output("P_bytes_write");
+        } else output("P_bytes_read");
+        output(bytesNumberName(op));
+    }
+    output("(");
+    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        variable("p_arg", arg);
+        output(",");
+    }
+    if (op >= 8) {
+        if (bytesBigEndian(op)) output("true,");
+        else output("false,");
+    } else {
+        emitHome(ambientDomain());
+        output(",");
+    }
+    cSite(token);
+    output(");})");
+}
+
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
     const constructing = nodeKind(node) == 49;
@@ -851,6 +882,10 @@ function cCall(node: i32): void {
     }
     if (nodeKind(node) == 51) {
         emitHttpCall(node);
+        return;
+    }
+    if (nodeKind(node) == 52) {
+        emitBytesCall(node);
         return;
     }
     const isClock = nodeKind(node) == 18;
@@ -1221,6 +1256,12 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
         if (nodeB(node) != 0) effectFlow(memoryEffect(1, 2), token);
     }
+    if (kind == 52) {
+        const op = nodeA(node);
+        if (op <= 4) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+        if (bytesWriting(op)) effectFlow(memoryEffect(2, 2), token);
+        else if (op != 1) effectFlow(memoryEffect(1, 2), token);
+    }
     if (kind == 51) {
         if (nodeA(node) != 5) effectFlow(2, token);
         effectFlow(memoryEffect(1, 2), token);
@@ -1308,7 +1349,7 @@ export function emitExpr(node: i32): void {
         }
         output(")");
     } else if (kind == 50) readStatic(node);
-    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51) cCall(node);
+    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51 || kind == 52) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -2226,6 +2267,7 @@ export function preamble(entry: i32): void {
     if (childProcessAsync()) output("#define P_CHILD_ASYNC 1\n");
     if (netEnabled()) output("#define P_NET 1\n");
     if (httpEnabled()) output("#define P_HTTP 1\n");
+    if (bytesEnabled()) output("#define P_BYTES 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");

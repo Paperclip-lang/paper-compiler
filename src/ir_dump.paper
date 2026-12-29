@@ -299,6 +299,7 @@ function expressionKind(kind: i32): string {
     if (kind == 49) return "construct";
     if (kind == 50) return "static.field";
     if (kind == 51) return "http";
+    if (kind == 52) return "bytes";
     return "json";
 }
 
@@ -358,7 +359,7 @@ function expression(node: i32): void {
     else if (kind == 49) {
         optionalId("callee", a);
         nodeList("args", b, false);
-    } else if (kind == 47 || kind == 48 || kind == 51) {
+    } else if (kind == 47 || kind == 48 || kind == 51 || kind == 52) {
         output(",\"operation\":");
         outputNumber(a);
         nodeList("args", b, false);

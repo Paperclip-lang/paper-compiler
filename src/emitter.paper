@@ -1,3 +1,4 @@
+import { pathEnabled } from "./path";
 import { fsEnabled, fsAsyncEnabled, fsRecord, fsFieldName } from "./fs";
 import { effectDomain, memoryEffect } from "./effects";
 import { jsonEnabled, jsonRecord, jsonFieldName, jsonSymbol } from "./json";
@@ -120,7 +121,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45) {
         if (kind == 43) {
             temporary(nodeA(node));
             collectTemporaries(nodeA(node));
@@ -599,6 +600,33 @@ function fsCall(node: i32): void {
     output("})");
 }
 
+function pathCall(node: i32): void {
+    const operation = nodeA(node);
+    const args = nodeB(node);
+    output("P_path_call(");
+    outputNumber(operation % 10);
+    output(",");
+    outputNumber(operation / 10);
+    output(",");
+    outputNumber(word(9, node, 5));
+    output(",");
+    if (args == 0) output("NULL");
+    else {
+        output("(P_string[]){");
+        for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+            if (arg != args) output(",");
+            variable("p_arg", arg);
+        }
+        output("}");
+    }
+    output(",");
+    if (domainsEnabled()) emitHome(ambientDomain());
+    else output("NULL");
+    output(",");
+    cSite(nodeToken(node));
+    output(");})");
+}
+
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
     let fn = nodeA(node);
@@ -694,6 +722,10 @@ function cCall(node: i32): void {
     }
     if (nodeKind(node) == 44) {
         fsCall(node);
+        return;
+    }
+    if (nodeKind(node) == 45) {
+        pathCall(node);
         return;
     }
     const isClock = nodeKind(node) == 18;
@@ -1015,6 +1047,12 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         }
         if (managed(result)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
     }
+    if (kind == 45) {
+        const operation = nodeA(node) % 10;
+        if (operation == 2 || operation == 4) effectFlow(2, token);
+        effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+        if (nodeB(node) != 0) effectFlow(memoryEffect(1, 2), token);
+    }
     if (kind == 18 && nodeA(node) == 3 && !tokenText(token, "between")) effectFlow(6, token);
     if (kind == 27 || kind == 29) effectFlow(1, token);
     if (kind == 28) dropFlow(nodeType(nodeA(node)), 0, token);
@@ -1072,7 +1110,7 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -1870,6 +1908,7 @@ export function preamble(entry: i32): void {
     if (jsonEnabled()) output("#define P_JSON 1\n");
     if (fsEnabled()) output("#define P_FS 1\n");
     if (fsAsyncEnabled()) output("#define P_FS_ASYNC 1\n");
+    if (pathEnabled()) output("#define P_PATH 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");

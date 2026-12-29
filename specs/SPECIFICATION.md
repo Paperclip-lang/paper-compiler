@@ -406,6 +406,12 @@ Paths are UTF-8 strings relative to the process working directory or absolute pa
 
 The scheduler may wait for worker progress after all runnable tasks have blocked. Cancelling an asynchronous filesystem task waits for the submitted operation to finish and releases its native buffers. Operations that modify the filesystem may take effect even if their result is cancelled. Recursive removal handles symbolic links as directory entries without traversing their targets. Operation names, available options and an executable example are listed in the [filesystem documentation](../README.md#filesystem).
 
+### 6.4 Path manipulation
+
+`std:path` provides Node-style `join`, `resolve`, `normalize`, `relative`, `basename`, `dirname` and `extname`. Its default namespace uses the target operating system's path syntax. Explicit POSIX and Win32 namespaces select a syntax independently of the target. Win32 syntax recognizes drive roots, drive-relative paths, both path separators, and UNC roots. `basename` accepts an optional literal suffix to remove from the final component.
+
+Path operations work on strings without accessing the referenced filesystem entries. `resolve` and `relative` may read the process working directory and therefore infer `io`. Returned strings are owned by the active memory domain. Input bytes carried into the result are subject to the string export policy.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

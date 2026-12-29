@@ -1,0 +1,17 @@
+import { word, store } from "./platform";
+import { tokenText } from "./lexer";
+
+export function pathEnabled(): bool { return word(0, 12, 0) != 0; }
+export function enablePath(): void { store(0, 12, 0, 1); }
+
+// Operation numbers match PaperPathOperation in runtime/path.h.
+export function pathMethod(token: i32): i32 {
+    if (tokenText(token, "join")) return 1;
+    if (tokenText(token, "resolve")) return 2;
+    if (tokenText(token, "normalize")) return 3;
+    if (tokenText(token, "relative")) return 4;
+    if (tokenText(token, "basename")) return 5;
+    if (tokenText(token, "dirname")) return 6;
+    if (tokenText(token, "extname")) return 7;
+    return 0;
+}

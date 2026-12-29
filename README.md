@@ -90,6 +90,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:console` | `console` |
 | `std:time` | `Time`, `Instant`, `Duration` |
 | `std:json` | `JSON`, `JsonValue`, `JsonParseResult` |
+| `std:path` | `path`, `posix`, `win32` and named path functions |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
 | `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
@@ -121,6 +122,24 @@ Run the [JSON example](examples/json.paper) with `./bin/paper run examples/json.
 `fs.existsSync(path)` returns a Boolean. Other failures terminate with a source-located diagnostic containing the error code, operation and path. On Windows, creating symbolic links requires the appropriate system permission. Synchronous methods block the caller. Asynchronous methods copy their arguments at submission, run on OS workers and return Paper's linear `Promise<T>`. Cancelling a task discards its result after the submitted filesystem operation finishes.
 
 Run the [filesystem example](examples/fs.paper) with `./bin/paper run examples/fs.paper`. Native builds link the filesystem runtime automatically. For manual C or LLVM linking, include `runtime/fs.c` and `runtime/memory.c`. Async filesystem methods also need `runtime/async.c` and `runtime/synchronization.c`, with `-pthread` on Linux.
+
+### Paths
+
+Import `path` from `std:path` or `std` for the target operating system's syntax. Use `path.posix` or `path.win32` to select a syntax explicitly. `std:path` also exports both variants and the seven functions as named imports.
+
+```typescript
+import { path, extname } from "std:path";
+
+function main(): void {
+    print(path.join("assets", "icons", "logo.svg"));
+    print(path.posix.relative("/app/build", "/app/assets/logo.svg"));
+    print(extname("logo.svg"));
+}
+```
+
+All seven functions take strings and return a string. `join` and `resolve` take any number of path segments. `normalize` collapses redundant separators and dot segments. `resolve` returns an absolute path using the process working directory when needed, and `relative(from, to)` works between two resolved paths. `dirname` extracts the parent path, `basename` extracts the final component with an optional suffix to strip, and `extname` returns the last extension including its leading dot.
+
+These are lexical operations, including for nonexistent paths and symbolic links. `resolve` and `relative` infer the `io` effect because they can read the working directory. Results use the active memory domain and follow its string export rules. For manual C or LLVM linking, include `runtime/path.c`.
 
 ### Effect analysis and IR
 

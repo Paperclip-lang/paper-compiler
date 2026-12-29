@@ -30,8 +30,9 @@ test("independently built compiler generations emit identical code", () => {
   const main = join(root, "src/main.paper");
   const env = { ...process.env, PAPER_BOOT_SOURCE: main };
   const cwd = join(root, "build");
-  const second = invoke(join(cwd, "stage2"), [], { cwd, env });
-  const third = invoke(join(cwd, "stage3"), [], { cwd, env });
+  const options = { cwd, env, maxBuffer: 16 * 1024 * 1024 };
+  const second = invoke(join(cwd, "stage2"), [], options);
+  const third = invoke(join(cwd, "stage3"), [], options);
   assert.equal(second.status, 0, second.stderr);
   assert.equal(third.status, 0, third.stderr);
   assert.match(second.stdout, /^#include "target.h"/);

@@ -54,6 +54,7 @@ function runtimeArguments(source, target) {
     ["P_SYNCHRONIZATION", "synchronization.c"],
     ["P_JSON", "json.c"],
     ["P_FS", "fs.c"],
+    ["P_PATH", "path.c"],
   ]) {
     if (!features.has("#define " + define + " 1")) continue;
     args.push(join(root, "runtime", file));

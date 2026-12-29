@@ -1,3 +1,4 @@
+import { pathMethod, enablePath } from "./path";
 import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
@@ -38,7 +39,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45;
 }
 
 export function rootOf(node: i32): i32 {
@@ -498,6 +499,44 @@ function fsMember(initialSpace: i32): i32 {
     return fsCall(op, space == 10, member);
 }
 
+function pathCall(op: i32, flavor: i32, token: i32): i32 {
+    enablePath();
+    need("(");
+    let head = 0;
+    let tail = 0;
+    let count = 0;
+    while (!at(")")) {
+        const arg = expression(14);
+        if (tail == 0) head = arg;
+        else store(9, tail, 6, arg);
+        tail = arg;
+        count++;
+        if (!accept(",")) break;
+    }
+    need(")");
+    if (op == 4 && count != 2) tokenError(token, "path.relative expects two arguments");
+    if (op == 5 && (count < 1 || count > 2)) tokenError(token, "path.basename expects one or two arguments");
+    if ((op == 3 || op == 6 || op == 7) && count != 1) tokenError(token, "this path method expects one argument");
+    const node = make(45, 14, token, op + 10 * flavor, head);
+    store(9, node, 5, count);
+    return node;
+}
+
+function pathMember(space: i32): i32 {
+    need(".");
+    let member = name();
+    let flavor = space - 13;
+    if (space == 13 && (tokenText(member, "posix") || tokenText(member, "win32"))) {
+        flavor = 1;
+        if (tokenText(member, "win32")) flavor = 2;
+        need(".");
+        member = name();
+    }
+    const op = pathMethod(member);
+    if (op == 0) tokenError(member, "unknown path method");
+    return pathCall(op, flavor, member);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -791,9 +830,11 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 300) return pathCall(space - 300, 0, token);
             if (space >= 200) return fsCall(space - 200, true, token);
             if (space >= 100) return fsCall(space - 100, false, token);
             if (space == 9 || space == 10 || space == 12) return fsMember(space);
+            if (space >= 13 && space <= 15) return pathMember(space);
             if (space != 0) return standardMember(space);
             if (accept("(")) return call(token, hint);
             const fn = findFunction(currentFile(), token);

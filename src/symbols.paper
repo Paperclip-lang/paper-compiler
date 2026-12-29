@@ -1,3 +1,4 @@
+import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
 import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerKind, counterKind } from "./domains";
@@ -389,7 +390,8 @@ function readImport(): void {
     const json = stringToken(path, "std:json");
     const fs = stringToken(path, "std:fs");
     const fsPromises = stringToken(path, "std:fs/promises");
-    if (both || math || console || time || json || fs || fsPromises) {
+    const pathModule = stringToken(path, "std:path");
+    if (both || math || console || time || json || fs || fsPromises || pathModule) {
         if (extensionImport) tokenError(path, "extension imports require an exported Paper function");
         for (let row = begin; row <= size(3); row++) {
             const imported = word(3, row, 2);
@@ -406,6 +408,14 @@ function readImport(): void {
                 ensureJsonTypes(imported);
                 store(3, row, 4, 8);
             } else if ((both || fs) && tokenText(imported, "fs")) store(3, row, 4, 9);
+            else if ((both || pathModule) && tokenText(imported, "path")) store(3, row, 4, 13);
+            else if (pathModule && tokenText(imported, "posix")) store(3, row, 4, 14);
+            else if (pathModule && tokenText(imported, "win32")) store(3, row, 4, 15);
+            else if (pathModule) {
+                const op = pathMethod(imported);
+                if (op == 0) tokenError(imported, "symbol is not available in this standard module");
+                store(3, row, 4, 300 + op);
+            }
             else if ((fs || fsPromises) && tokenText(imported, "promises")) store(3, row, 4, 10);
             else if ((fs || fsPromises) && tokenText(imported, "Stats")) {
                 ensureFsStats(imported);

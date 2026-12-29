@@ -239,6 +239,7 @@ function expressionKind(kind: i32): string {
     if (kind == 42) return "function.value";
     if (kind == 43) return "call.indirect";
     if (kind == 44) return "fs";
+    if (kind == 45) return "path";
     return "json";
 }
 
@@ -284,7 +285,7 @@ function expression(node: i32): void {
     quotedToken(token);
     if (ownsExpr(node)) output(",\"owned\":true");
     if (kind == 5 || kind == 24) optionalId("local", word(9, node, 12));
-    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41) {
+    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 45) {
         if ((kind == 9 || kind == 34) && a > 0) optionalId("callee", a);
         nodeList("args", b, false);
     } else if (kind == 42) {

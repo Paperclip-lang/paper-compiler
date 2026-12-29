@@ -138,8 +138,10 @@ test("resolveNs queries NS and returns unique nameserver names through the nativ
   const binary = join(dir, windows ? "nameservers.exe" : "nameservers");
   writeFileSync(source, `
     import { resolveNs } from "std:dns";
+    import { argv } from "std:process";
     function main(): void {
-      const records = resolveNs("example.test");
+      const args = argv;
+      const records = resolveNs(args[1]);
       print(records.length);
       for (let i: usize = 0; i < records.length; i++) print(records[i]);
     }
@@ -152,7 +154,7 @@ test("resolveNs queries NS and returns unique nameserver names through the nativ
 
 DNS_STATUS WINAPI DnsQuery_A(PCSTR name, WORD type, DWORD options, PIP4_ARRAY servers,
                              PDNS_RECORD *result, PVOID *reserved) {
-    static DNS_RECORD records[3];
+    static DNS_RECORDA records[3];
     if (strcmp(name, "example.test") || type != DNS_TYPE_NS) return DNS_ERROR_RCODE_NAME_ERROR;
     for (int i = 0; i < 3; i++) {
         records[i].pNext = i < 2 ? &records[i + 1] : NULL;
@@ -160,7 +162,7 @@ DNS_STATUS WINAPI DnsQuery_A(PCSTR name, WORD type, DWORD options, PIP4_ARRAY se
         records[i].Flags.S.Section = DnsSectionAnswer;
         records[i].Data.NS.pNameHost = i == 1 ? "ns2.example.test" : "ns1.example.test";
     }
-    *result = records;
+    *result = (PDNS_RECORD)records;
     return 0;
 }
 
@@ -197,9 +199,10 @@ int res_nquery(res_state state, const char *name, int klass, int type,
   invoke(process.execPath, [join(root, "bin", "paper.mjs"), "build", source, "--emit", "c", "-o", generated]);
   invoke(process.env.PAPER_CLANG || "clang", [
     "--target=" + target, "-I", join(root, "runtime"), generated, fixture,
-    join(root, "runtime", "net.c"), join(root, "runtime", "memory.c"),
-    ...(windows ? ["-lws2_32", "-ldnsapi"] : ["-lresolv"]), "-lm", "-o", binary,
+    ...["net.c", "memory.c", "process.c"].map(file => join(root, "runtime", file)),
+    ...(windows ? ["-municode", "-lws2_32", "-ldnsapi"] : ["-pthread", "-lresolv"]), "-lm", "-o", binary,
   ]);
   const runner = process.platform === "win32" ? undefined : process.env.PAPER_WINDOWS_RUNNER;
-  assert.equal(invoke(runner ?? binary, runner ? [binary] : []), "2\nns1.example.test\nns2.example.test\n");
+  assert.equal(invoke(runner ?? binary, runner ? [binary, "example.test"] : ["example.test"]),
+    "2\nns1.example.test\nns2.example.test\n");
 });

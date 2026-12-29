@@ -204,25 +204,9 @@ Native builds link the runtime automatically. For manual C or LLVM linking, incl
 
 Import `net`, `dgram` or `dns` from their dedicated modules or from `std`. The dedicated modules also expose named functions. All operations are synchronous.
 
-```typescript
-import { net } from "std:net";
-import { dns } from "std:dns";
-
-function main(): void {
-    const listener = net.listen("127.0.0.1", 0);
-    const client = net.connect("127.0.0.1", net.localPort(listener));
-    const peer = net.accept(listener);
-    net.write(client, "hello");
-    net.shutdown(client);
-    while (true) {
-        const part = net.read(peer, 4096);
-        if (part.length == 0) { break; }
-        print(part);
-    }
-    const addresses = dns.lookup("localhost", 4);
-    print(addresses[0]);
-}
-```
+- **TCP echo.** Run the [server](examples/network/tcp-server.paper) with `./bin/paper run examples/network/tcp-server.paper`. In a second terminal, run the [client](examples/network/tcp-client.paper) with `./bin/paper run examples/network/tcp-client.paper`. They connect on `127.0.0.1:40420`. The client prints `Hello over TCP!`, and the server exits after serving that connection.
+- **UDP.** Run the [datagram example](examples/network/udp.paper) with `./bin/paper run examples/network/udp.paper`. It sends a message between two local sockets and prints the sender's address and port.
+- **DNS.** Run the [resolver example](examples/network/dns.paper) with `./bin/paper run examples/network/dns.paper` for local forward and reverse lookups. Add `-- example.org` to also query NS records through your system resolver.
 
 | API | Operations |
 | --- | --- |

@@ -65,6 +65,15 @@ static _Noreturn void native_fail(const char *at, const char *operation, int cod
 #endif
 }
 
+static _Noreturn void address_fail(const char *at, const char *operation, int code) {
+#ifdef _WIN32
+    native_fail(at, operation, code);
+#else
+    if (code == EAI_SYSTEM) native_fail(at, operation, errno);
+    net_fail(at, operation, gai_strerror(code));
+#endif
+}
+
 #ifdef _WIN32
 static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 static int startup_error;
@@ -115,12 +124,7 @@ static struct addrinfo *addresses(const char *host, const char *port, int family
     const struct addrinfo hints = {.ai_family = family, .ai_socktype = type, .ai_flags = flags};
     struct addrinfo *result = NULL;
     int error = getaddrinfo(host, port, &hints, &result);
-    if (error) {
-#ifndef _WIN32
-        if (error == EAI_SYSTEM) native_fail(at, operation, errno);
-#endif
-        net_fail(at, operation, gai_strerror(error));
-    }
+    if (error) address_fail(at, operation, error);
     return result;
 }
 
@@ -296,7 +300,7 @@ void paper_net_receive(PaperSocket *socket, PaperNetPacket *packet, size_t limit
         ntohs(((struct sockaddr_in *)&address)->sin_port) : ntohs(((struct sockaddr_in6 *)&address)->sin6_port);
     int error = getnameinfo((struct sockaddr *)&address, size, packet->address, sizeof(packet->address),
                             NULL, 0, NI_NUMERICHOST);
-    if (error) net_fail(at, "dgram.receive", gai_strerror(error));
+    if (error) address_fail(at, "dgram.receive", error);
 }
 
 static void add_name(PaperDnsList *list, const char *name, const char *at) {
@@ -329,7 +333,7 @@ PaperDnsList paper_dns_lookup(const char *host, int family, const char *at) {
         char address[1025];
         int error = getnameinfo(socket->ai_addr, (AddressLength)socket->ai_addrlen, address, sizeof(address),
                                 NULL, 0, NI_NUMERICHOST);
-        if (error) net_fail(at, "dns.lookup", gai_strerror(error));
+        if (error) address_fail(at, "dns.lookup", error);
         add_name(&result, address, at);
     }
     freeaddrinfo(list);
@@ -342,7 +346,7 @@ void paper_dns_reverse(const char *address, char *host, size_t limit, const char
     int error = getnameinfo(item->ai_addr, (AddressLength)item->ai_addrlen, host, (unsigned)limit,
                             NULL, 0, NI_NAMEREQD);
     freeaddrinfo(item);
-    if (error) net_fail(at, "dns.reverse", gai_strerror(error));
+    if (error) address_fail(at, "dns.reverse", error);
 }
 
 PaperDnsList paper_dns_resolve_ns(const char *host, const char *at) {
@@ -352,7 +356,8 @@ PaperDnsList paper_dns_resolve_ns(const char *host, const char *at) {
     DNS_STATUS error = DnsQuery_A(host, DNS_TYPE_NS, DNS_QUERY_STANDARD, NULL, &records, NULL);
     if (error == DNS_INFO_NO_RECORDS) return result;
     if (error) native_fail(at, "dns.resolveNs", error);
-    for (PDNS_RECORD record = records; record; record = record->pNext) {
+    // DnsQuery_A always returns ANSI records, even in a UNICODE build.
+    for (PDNS_RECORDA record = (PDNS_RECORDA)records; record; record = record->pNext) {
         if (record->wType == DNS_TYPE_NS && record->Flags.S.Section == DnsSectionAnswer)
             add_name(&result, record->Data.NS.pNameHost, at);
     }

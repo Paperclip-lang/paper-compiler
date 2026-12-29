@@ -1,0 +1,97 @@
+import { word, store } from "./platform";
+import { size, append } from "./table";
+import { tokenText } from "./lexer";
+import { enableDomains } from "./domains";
+
+export function netEnabled(): bool { return word(0, 15, 0) != 0; }
+export function enableNet(): void {
+    store(0, 15, 0, 1);
+    enableDomains();
+}
+
+export function networkType(code: i32): i32 { return word(0, 15, code); }
+
+export function socketRecord(ty: i32): bool {
+    return ty != 0 && (ty == networkType(1) || ty == networkType(2) || ty == networkType(3));
+}
+
+export function packetRecord(ty: i32): bool { return ty != 0 && ty == networkType(4); }
+export function networkRecord(ty: i32): bool { return socketRecord(ty) || packetRecord(ty); }
+
+export function networkTypeName(code: i32): string {
+    if (code == 1) return "TcpSocket";
+    if (code == 2) return "TcpListener";
+    if (code == 3) return "UdpSocket";
+    return "Datagram";
+}
+
+export function packetFieldName(code: i32): string {
+    if (code == 21) return "data";
+    if (code == 22) return "address";
+    return "port";
+}
+
+function packetField(code: i32, ty: i32): void {
+    const row = append(7);
+    store(7, row, 1, ty);
+    store(7, row, 2, code);
+}
+
+export function ensureNetworkType(code: i32, token: i32): i32 {
+    const existing = networkType(code);
+    if (existing != 0) return existing;
+    enableNet();
+    const row = append(6);
+    store(6, row, 0, 3);
+    store(6, row, 1, token);
+    store(6, row, 5, size(7) + 1);
+    store(0, 15, code, row + 14);
+    if (code == 4) {
+        store(6, row, 4, 3);
+        packetField(21, 14);
+        packetField(22, 14);
+        packetField(23, 4);
+    }
+    return row + 14;
+}
+
+export function networkMethod(token: i32, space: i32): i32 {
+    if (space == 20) {
+        if (tokenText(token, "connect")) return 1;
+        if (tokenText(token, "listen")) return 2;
+        if (tokenText(token, "accept")) return 3;
+        if (tokenText(token, "read")) return 4;
+        if (tokenText(token, "write")) return 5;
+        if (tokenText(token, "localPort")) return 6;
+        if (tokenText(token, "shutdown")) return 7;
+        if (tokenText(token, "close")) return 8;
+    } else if (space == 21) {
+        if (tokenText(token, "bind")) return 9;
+        if (tokenText(token, "send")) return 10;
+        if (tokenText(token, "receive")) return 11;
+        if (tokenText(token, "localPort")) return 12;
+        if (tokenText(token, "close")) return 13;
+    } else {
+        if (tokenText(token, "lookup")) return 14;
+        if (tokenText(token, "reverse")) return 15;
+        if (tokenText(token, "resolveNs")) return 16;
+    }
+    return 0;
+}
+
+export function networkSymbol(op: i32): string {
+    if (op == 1) return "P_net_connect";
+    if (op == 2) return "P_net_listen";
+    if (op == 3) return "P_net_accept";
+    if (op == 4) return "P_net_read";
+    if (op == 5) return "P_net_write";
+    if (op == 6 || op == 12) return "P_net_port";
+    if (op == 7) return "P_net_shutdown";
+    if (op == 8 || op == 13) return "P_net_close";
+    if (op == 9) return "P_net_bind";
+    if (op == 10) return "P_net_send";
+    if (op == 11) return "P_net_receive";
+    if (op == 14) return "P_dns_lookup";
+    if (op == 15) return "P_dns_reverse";
+    return "P_dns_resolve_ns";
+}

@@ -1,3 +1,4 @@
+import { networkRecord, networkType, networkTypeName, packetRecord, packetFieldName } from "./net";
 import { childRecord, childFieldName } from "./child_process";
 import { fsRecord, fsFieldName } from "./fs";
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
@@ -134,7 +135,15 @@ function dumpType(ty: i32): void {
             output(",\"name\":");
             if (jsonRecord(ty) == 1) output("\"JsonValue\"");
             else if (jsonRecord(ty) == 2) output("\"JsonParseResult\"");
-            else if (childRecord(ty)) output("\"ChildProcessResult\"");
+            else if (networkRecord(ty)) {
+                for (let code = 1; code <= 4; code++) {
+                    if (networkType(code) == ty) {
+                        output("\"");
+                        output(networkTypeName(code));
+                        output("\"");
+                    }
+                }
+            } else if (childRecord(ty)) output("\"ChildProcessResult\"");
             else if (fsRecord(ty)) output("\"Stats\"");
             else quotedToken(aggregateName(ty));
         } else {
@@ -165,6 +174,10 @@ function recordType(ty: i32): void {
         if (jsonRecord(ty) != 0) {
             output("\"");
             output(jsonFieldName(word(7, field, 2)));
+            output("\"");
+        } else if (packetRecord(ty)) {
+            output("\"");
+            output(packetFieldName(word(7, field, 2)));
             output("\"");
         } else if (childRecord(ty)) {
             output("\"");
@@ -248,6 +261,7 @@ function expressionKind(kind: i32): string {
     if (kind == 45) return "path";
     if (kind == 46) return "process";
     if (kind == 47) return "child_process";
+    if (kind == 48) return "network";
     return "json";
 }
 
@@ -303,7 +317,7 @@ function expression(node: i32): void {
     else if (kind == 43) {
         optionalId("target", a);
         nodeList("args", b, false);
-    } else if (kind == 47) {
+    } else if (kind == 47 || kind == 48) {
         output(",\"operation\":");
         outputNumber(a);
         nodeList("args", b, false);

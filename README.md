@@ -93,6 +93,9 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:path` | `path`, `posix`, `win32` and named path functions |
 | `std:process` | `process`, `argv`, `env`, `cwd`, `chdir`, `platform`, `exit`, `system` |
 | `std:child_process` | `child_process`, `ChildProcessResult`, `spawn`, `exec`, `spawnSync`, `execSync` |
+| `std:net` | `net`, `TcpSocket`, `TcpListener` and named TCP functions |
+| `std:dgram` | `dgram`, `UdpSocket`, `Datagram` and named UDP functions |
+| `std:dns` | `dns`, `lookup`, `reverse`, `resolveNs` |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
 | `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
@@ -194,6 +197,42 @@ async function main(): void {
 `status` is the child's exit code, including nonzero exits. `signal` is zero for normal completion and carries the signal number on Linux when a signal terminates the child. `status` is `-1` if launching, capturing output, or waiting fails, or if a signal terminates the child. `error` is empty unless launching, capturing output, or waiting fails. Cancelling an async task waits for the child and discards the captured result.
 
 Native builds link the runtime automatically. For manual C or LLVM linking, include `runtime/child_process.c` and `runtime/memory.c`. On Linux, also include `runtime/process.c` and `-pthread`. The asynchronous methods also use `runtime/async.c` and `runtime/synchronization.c`.
+
+### Networking
+
+Import `net`, `dgram` or `dns` from their dedicated modules or from `std`. The dedicated modules also expose named functions. All operations are synchronous.
+
+```typescript
+import { net } from "std:net";
+import { dns } from "std:dns";
+
+function main(): void {
+    const listener = net.listen("127.0.0.1", 0);
+    const client = net.connect("127.0.0.1", net.localPort(listener));
+    const peer = net.accept(listener);
+    net.write(client, "hello");
+    net.shutdown(client);
+    while (true) {
+        const part = net.read(peer, 4096);
+        if (part.length == 0) { break; }
+        print(part);
+    }
+    const addresses = dns.lookup("localhost", 4);
+    print(addresses[0]);
+}
+```
+
+| API | Operations |
+| --- | --- |
+| TCP | `listen(host, port)`, `connect(host, port)`, `accept(listener)`, `read(socket, maxBytes)`, `write(socket, data)`, `shutdown(socket)`, `localPort(socketOrListener)`, `close(move socketOrListener)` |
+| UDP | `bind(host, port)`, `send(socket, data, host, port)`, `receive(socket, maxBytes)`, `localPort(socket)`, `close(move socket)` |
+| DNS | `lookup(host, family?)` returns distinct addresses. Use `0` for either family, `4` for IPv4 or `6` for IPv6. `reverse(address)` uses the system resolver to find a name. `resolveNs(host)` queries NS records. |
+
+Use port `0` with `listen` or `bind` for an OS-assigned port. Use `"0.0.0.0"` or `"::"` to bind on all local interfaces of a specific address family. Socket strings preserve bytes, including NUL. TCP reads may return fewer bytes than requested and return an empty string at EOF. `shutdown` closes the TCP write half. UDP delivers one packet with `data`, `address` and `port` and reports a runtime error if the packet exceeds the requested limit.
+
+Socket owners release their handles at scope exit or through `close`. `copy` creates a second owner of the same endpoint. The underlying socket closes when its last owner is released. Native failures produce source-located runtime errors.
+
+Native builds link the network runtime automatically. For manual C or LLVM linking, include `runtime/net.c` and `runtime/memory.c`. Pass `-lresolv` on Linux and `-lws2_32 -ldnsapi` on Windows.
 
 ### Effect analysis and IR
 

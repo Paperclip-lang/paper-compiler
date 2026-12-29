@@ -1,6 +1,9 @@
 #ifndef PAPER_BOOT_TARGET_H
 #define PAPER_BOOT_TARGET_H
 #ifdef _WIN32
+#ifdef P_NET
+#include <winsock2.h>
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -113,6 +116,9 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
 #include "domain_target.h"
 #endif
 #include "string_target.h"
+#ifdef P_NET
+#include "net_target.h"
+#endif
 #ifdef P_PROCESS
 #include "process_target.h"
 #endif

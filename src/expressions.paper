@@ -1,3 +1,4 @@
+import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
 import { childMethod, childRecord, ensureChildResult, enableChildProcessAsync } from "./child_process";
 import { processMember, enableProcess } from "./process";
 import { pathMethod, enablePath } from "./path";
@@ -41,7 +42,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48;
 }
 
 export function rootOf(node: i32): i32 {
@@ -632,6 +633,62 @@ function childCall(op: i32, token: i32): i32 {
     return make(47, result, token, op, command);
 }
 
+function networkCall(op: i32, token: i32): i32 {
+    enableNet();
+    need("(");
+    let first = 0;
+    let tail = 0;
+    let result = 0;
+    if (op == 1 || op == 2 || op == 9 || op >= 14) {
+        first = expression(14);
+        tail = first;
+        if (op == 1 || op == 2 || op == 9) {
+            need(",");
+            tail = fsArgument(tail, expression(4), 0);
+            let code = 1;
+            if (op == 2) code = 2;
+            if (op == 9) code = 3;
+            result = ensureNetworkType(code, token);
+        } else {
+            if (op == 15) result = 14;
+            else result = arrayType(14, -1, token);
+            if (op == 14 && accept(",") && !at(")")) fsArgument(tail, expression(4), 0);
+        }
+    } else {
+        let code = 1;
+        if (op == 3) code = 2;
+        if (op >= 10) code = 3;
+        if (op == 6 || op == 8) {
+            first = expression(-1);
+            const ty = nodeType(first);
+            if (!socketRecord(ty) || ty == networkType(3)) tokenError(token, "expected a TCP socket or listener");
+        } else first = expression(ensureNetworkType(code, token));
+        tail = first;
+        if (op == 8 || op == 13) requireOwned(first);
+        if (op == 3) result = ensureNetworkType(1, token);
+        if (op == 4 || op == 11) {
+            need(",");
+            fsArgument(tail, expression(4), 0);
+            if (op == 4) result = 14;
+            else result = ensureNetworkType(4, token);
+        }
+        if (op == 5 || op == 10) {
+            need(",");
+            tail = fsArgument(tail, expression(14), 0);
+        }
+        if (op == 10) {
+            need(",");
+            tail = fsArgument(tail, expression(14), 0);
+            need(",");
+            fsArgument(tail, expression(4), 0);
+        }
+        if (op == 6 || op == 12) result = 4;
+    }
+    accept(",");
+    need(")");
+    return make(48, result, token, op, first);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -772,6 +829,7 @@ function construct(token: i32): i32 {
     if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
     if (jsonRecord(ty) != 0) tokenError(token, "JSON records cannot be constructed directly");
     if (childRecord(ty)) tokenError(token, "child process results cannot be constructed directly");
+    if (networkRecord(ty)) tokenError(token, "network records cannot be constructed directly");
     need("(");
     let head = 0;
     let tail = 0;
@@ -926,6 +984,7 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 600) return networkCall(space - 600, token);
             if (space >= 500) return childCall(space - 500, token);
             if (space >= 400) return processCall(space - 400, token);
             if (space >= 300) return pathCall(space - 300, 0, token);
@@ -941,6 +1000,13 @@ function primary(hint: i32): i32 {
                 const op = childMethod(member);
                 if (op == 0) tokenError(member, "unknown child_process method");
                 return childCall(op, member);
+            }
+            if (space >= 20 && space <= 22) {
+                need(".");
+                const member = name();
+                const op = networkMethod(member, space);
+                if (op == 0) tokenError(member, "unknown network method");
+                return networkCall(op, member);
             }
             if (space != 0) return standardMember(space);
             if (accept("(")) return call(token, hint);
@@ -1416,6 +1482,7 @@ export function writable(node: i32): void {
         return;
     }
     if (nodeKind(node) == 10 || (nodeKind(node) == 11 && nodeType(nodeA(node)) != 14)) {
+        if (networkRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "network record fields are read-only");
         if (childRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "child process result fields are read-only");
         if (jsonRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "JSON values and parse results are read-only");
         if (nodeKind(node) == 10 && fsRecord(nodeType(nodeA(node))) && word(7, nodeB(node), 2) >= 13) {

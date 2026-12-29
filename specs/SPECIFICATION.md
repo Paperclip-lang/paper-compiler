@@ -430,6 +430,18 @@ All four methods capture stdout and stderr separately and drain both streams bef
 
 The synchronous methods block the caller and allocate the result in the active memory domain. The asynchronous methods require an async function and return `Promise<ChildProcessResult>`. They copy their inputs into native buffers at submission, use an OS worker, and materialize the result in the default domain on the executor. Cancelling a task waits for the worker and discards the result. All methods infer `io` and the asynchronous methods also infer `async`.
 
+### 6.7 TCP, UDP and DNS
+
+`std:net` exposes TCP listeners and connections through separately typed `TcpListener` and `TcpSocket` owners. `std:dgram` exposes `UdpSocket` owners and `Datagram` results. Each module exports its namespace and named functions. `std` also exports the `net`, `dgram` and `dns` namespaces.
+
+Sockets use the target operating system's IPv4 and IPv6 networking. Listen and bind accept port zero for an ephemeral port. `localPort` reads the assigned port. A socket owner is released at scope exit or consumed by `close`. Copying an owner creates another owner of the same endpoint. The final release closes the native socket.
+
+TCP `read` returns at most the requested byte count and returns the empty string on EOF. Its accepted limit is 1 through 16,777,216 bytes. `write` sends all bytes or raises a runtime error. `shutdown` closes the write half. A UDP receive returns one datagram with read-only `data: string`, `address: string` and `port: i32` fields. The receive limit is 1 through 65,535 bytes. Over-limit packets produce a runtime error. Payload strings preserve arbitrary bytes.
+
+`std:dns` provides `lookup(host, family?): string[]` and `reverse(address): string` using the system resolver, plus `resolveNs(host): string[]` using an NS-record query. DNS lists omit duplicate names or addresses. `lookup` accepts family 0 (either), 4 or 6. Hostnames and addresses passed to native APIs cannot contain NUL.
+
+Network calls block the caller and infer `io`. Socket destruction also contributes `io`. Socket wrappers, packets, and DNS results allocate in the active memory domain. Native errors produce source-located diagnostics.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

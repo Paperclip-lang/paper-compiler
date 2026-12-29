@@ -1,3 +1,4 @@
+import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
 import { childRecord, childFieldName, childProcessEnabled, childProcessAsync } from "./child_process";
 import { processEnabled } from "./process";
 import { pathEnabled } from "./path";
@@ -47,7 +48,8 @@ export function variable(prefix: string, id: i32): void {
 
 export function cField(field: i32): void {
     const code = word(7, field, 2);
-    if (code == 16) output("captured_out");
+    if (code >= 21) output(packetFieldName(code));
+    else if (code == 16) output("captured_out");
     else if (code == 17) output("captured_err");
     else if (code >= 18) output(childFieldName(code));
     else if (code >= 8) output(fsFieldName(code));
@@ -106,6 +108,7 @@ function borrowsArgument(node: i32, index: i32, arg: i32): bool {
     if (!managed(nodeType(arg))) return false;
     const fn = nodeA(node);
     const kind = nodeKind(node);
+    if (kind == 48 && (fn == 8 || fn == 13)) return false;
     if ((kind == 9 || kind == 34) && fn > 0) return !parameterConsumes(parameter(fn, index));
     if (kind == 43) {
         let param = callableParameters(nodeType(fn));
@@ -126,7 +129,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48) {
         if (kind == 43) {
             temporary(nodeA(node));
             collectTemporaries(nodeA(node));
@@ -685,6 +688,24 @@ function childCall(node: i32): void {
     output(");})");
 }
 
+function networkCall(node: i32): void {
+    const op = nodeA(node);
+    const first = nodeB(node);
+    output(networkSymbol(op));
+    output("(");
+    for (let arg = first; arg != 0; arg = nodeNext(arg)) {
+        variable("p_arg", arg);
+        output(",");
+    }
+    if (op == 14 && nodeNext(first) == 0) output("0,");
+    if (managed(nodeType(node))) {
+        emitHome(ambientDomain());
+        output(",");
+    }
+    cSite(nodeToken(node));
+    output(");})");
+}
+
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
     let fn = nodeA(node);
@@ -792,6 +813,10 @@ function cCall(node: i32): void {
     }
     if (nodeKind(node) == 47) {
         childCall(node);
+        return;
+    }
+    if (nodeKind(node) == 48) {
+        networkCall(node);
         return;
     }
     const isClock = nodeKind(node) == 18;
@@ -1119,6 +1144,12 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
         if (nodeB(node) != 0) effectFlow(memoryEffect(1, 2), token);
     }
+    if (kind == 48) {
+        effectFlow(2, token);
+        effectFlow(memoryEffect(1, 2), token);
+        if (managed(ty)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+        if (nodeA(node) == 8 || nodeA(node) == 13) dropFlow(nodeType(nodeB(node)), 0, token);
+    }
     if (kind == 47) {
         effectFlow(2, token);
         effectFlow(memoryEffect(1, 2), token);
@@ -1194,7 +1225,7 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -1561,6 +1592,18 @@ function emitAggregate(ty: i32, origin: i32): void {
         return;
     }
     const token = aggregateName(ty);
+    if (socketRecord(ty) || packetRecord(ty)) {
+        if (socketRecord(ty)) output("typedef P_NetSocket *");
+        else output("typedef P_NetDatagram *");
+        cType(ty);
+        output(";\n");
+        let bytes = 8;
+        if (packetRecord(ty)) bytes = 24;
+        store(6, row, 8, bytes);
+        store(6, row, 9, 8);
+        store(6, row, 7, 2);
+        return;
+    }
     if (childRecord(ty)) {
         output("typedef PaperChildResult *");
         cType(ty);
@@ -1776,6 +1819,14 @@ function closureOwnership(ty: i32): void {
 }
 
 function ownershipBodies(ty: i32): void {
+    if (socketRecord(ty)) {
+        ownershipSignature(ty, 0);
+        output("{P_net_drop(value);}\n");
+        ownershipSignature(ty, 1);
+        output("{return P_net_copy(value,home,at);}\n");
+        takeAndCleanup(ty);
+        return;
+    }
     const dynamic = aggregateKind(ty) == 4;
     ownershipSignature(ty, 0);
     output("{if(!value)return;");
@@ -2005,6 +2056,7 @@ export function preamble(entry: i32): void {
     if (processEnabled()) output("#define P_PROCESS 1\n");
     if (childProcessEnabled()) output("#define P_CHILD_PROCESS 1\n");
     if (childProcessAsync()) output("#define P_CHILD_ASYNC 1\n");
+    if (netEnabled()) output("#define P_NET 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");

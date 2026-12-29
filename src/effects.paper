@@ -1,3 +1,4 @@
+import { socketRecord } from "./net";
 import { word, store, output, startDiagnostic, endDiagnostic } from "./platform";
 import { size } from "./table";
 import { tokenFile, tokenStart, outputToken } from "./lexer";
@@ -37,6 +38,7 @@ export function recordEffectAccess(fn: i32, mode: i32, context: i32): void {
 // Each payload is visited at most once per function, including recursively
 // nested owners. Destructors execute in the destroyed object's domain.
 export function recordDropEffects(fn: i32, ty: i32): void {
+    if (socketRecord(ty)) markEffect(fn, 2);
     if (managed(ty)) markEffect(fn, memoryEffect(2, 2));
     else if (managerType(ty)) markEffect(fn, memoryEffect(2, 3));
     else if (promiseType(ty)) markEffect(fn, 0);

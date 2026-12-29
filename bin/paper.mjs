@@ -61,6 +61,7 @@ function runtimeArguments(source, target) {
     ["P_PATH", "path.c"],
     ["P_PROCESS", "process.c"],
     ["P_CHILD_PROCESS", "child_process.c"],
+    ["P_NET", "net.c"],
   ]) {
     if (!features.has("#define " + define + " 1")) continue;
     args.push(join(root, "runtime", file));
@@ -73,6 +74,7 @@ function runtimeArguments(source, target) {
   if (target === linuxTarget && ["P_SYNCHRONIZATION", "P_PROCESS", "P_CHILD_PROCESS"].some(uses)) {
     args.push("-pthread");
   }
+  if (uses("P_NET")) args.push(...(target === windowsTarget ? ["-lws2_32", "-ldnsapi"] : ["-lresolv"]));
   if (target === linuxTarget) args.push("-ldl");
   return args;
 }

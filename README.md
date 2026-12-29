@@ -91,6 +91,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:time` | `Time`, `Instant`, `Duration` |
 | `std:json` | `JSON`, `JsonValue`, `JsonParseResult` |
 | `std:path` | `path`, `posix`, `win32` and named path functions |
+| `std:process` | `process`, `argv`, `env`, `cwd`, `chdir`, `platform`, `exit`, `system` |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
 | `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
@@ -140,6 +141,31 @@ function main(): void {
 All seven functions take strings and return a string. `join` and `resolve` take any number of path segments. `normalize` collapses redundant separators and dot segments. `resolve` returns an absolute path using the process working directory when needed, and `relative(from, to)` works between two resolved paths. `dirname` extracts the parent path, `basename` extracts the final component with an optional suffix to strip, and `extname` returns the last extension including its leading dot.
 
 These are lexical operations, including for nonexistent paths and symbolic links. `resolve` and `relative` infer the `io` effect because they can read the working directory. Results use the active memory domain and follow its string export rules. For manual C or LLVM linking, include `runtime/path.c`.
+
+### Processes
+
+Import `process` from `std:process` or `std`. The dedicated module also exposes every member as a named import.
+
+```typescript
+import { process } from "std:process";
+
+function main(): void {
+    const args = process.argv;
+    print(process.platform);
+    print(process.cwd());
+    if (args.length > 1) print(args[1]);
+    process.env.PAPER_MODE = "demo";
+    print(process.env.get("PAPER_MODE"));
+}
+```
+
+Run with `./bin/paper run example.paper -- "hello world"`. `argv` is a `string[]` snapshot with the native executable invocation at index zero and user arguments starting at index one. `platform` is `"linux"` or `"win32"`.
+
+`cwd()` reads the process working directory and `chdir(directory)` changes it. Read or assign environment variables with `env.NAME` and `env[key]`, or use `env.get(key)` and `env.set(key, value)`. Reads of missing variables return an empty string. Use `env.has(key)` to distinguish absence from an empty value and `env.unset(key)` to remove a variable.
+
+`system(command)` runs a shell command synchronously with the current working directory, environment and inherited standard streams. It returns the signed C-style status. Linux returns the wait status, so a normal exit of 7 returns 1792. Windows returns the command interpreter's exit code. The shell interprets the command as code, including its quoting and expansions.
+
+`exit(code)` flushes standard I/O and terminates the process immediately, bypassing Paper scope and task cleanup. The default exit code is zero. For manual C or LLVM linking, include `runtime/process.c` and add `-municode` on Windows or `-pthread` on Linux. Include `runtime/memory.c` when using `argv` or other memory-domain features.
 
 ### Effect analysis and IR
 

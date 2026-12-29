@@ -1,3 +1,4 @@
+import { processMember } from "./process";
 import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
 import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
@@ -391,7 +392,8 @@ function readImport(): void {
     const fs = stringToken(path, "std:fs");
     const fsPromises = stringToken(path, "std:fs/promises");
     const pathModule = stringToken(path, "std:path");
-    if (both || math || console || time || json || fs || fsPromises || pathModule) {
+    const processModule = stringToken(path, "std:process");
+    if (both || math || console || time || json || fs || fsPromises || pathModule || processModule) {
         if (extensionImport) tokenError(path, "extension imports require an exported Paper function");
         for (let row = begin; row <= size(3); row++) {
             const imported = word(3, row, 2);
@@ -411,7 +413,13 @@ function readImport(): void {
             else if ((both || pathModule) && tokenText(imported, "path")) store(3, row, 4, 13);
             else if (pathModule && tokenText(imported, "posix")) store(3, row, 4, 14);
             else if (pathModule && tokenText(imported, "win32")) store(3, row, 4, 15);
-            else if (pathModule) {
+            else if ((both || processModule) && tokenText(imported, "process")) store(3, row, 4, 16);
+            else if (processModule && tokenText(imported, "env")) store(3, row, 4, 17);
+            else if (processModule) {
+                const op = processMember(imported);
+                if (op == 0) tokenError(imported, "symbol is not available in this standard module");
+                store(3, row, 4, 400 + op);
+            } else if (pathModule) {
                 const op = pathMethod(imported);
                 if (op == 0) tokenError(imported, "symbol is not available in this standard module");
                 store(3, row, 4, 300 + op);

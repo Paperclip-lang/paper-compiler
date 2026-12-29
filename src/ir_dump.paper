@@ -240,6 +240,7 @@ function expressionKind(kind: i32): string {
     if (kind == 43) return "call.indirect";
     if (kind == 44) return "fs";
     if (kind == 45) return "path";
+    if (kind == 46) return "process";
     return "json";
 }
 
@@ -295,6 +296,11 @@ function expression(node: i32): void {
     else if (kind == 43) {
         optionalId("target", a);
         nodeList("args", b, false);
+    } else if (kind == 46) {
+        output(",\"operation\":");
+        outputNumber(a);
+        if (a == 11) optionalId("key", b);
+        else nodeList("args", b, false);
     } else if (kind == 44) {
         output(",\"async\":");
         jsonBool(a < 0);
@@ -474,7 +480,8 @@ function blocks(): void {
         const yes = word(10, block, 2);
         const no = word(10, block, 3);
         if (word(10, block, 8) != 0) {
-            output("return\"");
+            if (word(10, block, 8) == 2) output("exit\"");
+            else output("return\"");
             optionalId("value", word(10, block, 9));
         } else if (word(10, block, 10) != 0) {
             output("suspend\"");

@@ -2,6 +2,7 @@
 #define _XOPEN_SOURCE 700
 #endif
 #include "path.h"
+#include "os_cwd.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -300,62 +301,35 @@ static wchar_t *wide(Context context, PaperPath path, int *length) {
     return result;
 }
 
-static Buffer utf8_cwd(Context context, const wchar_t *cwd, DWORD length) {
-    if (length > INT_MAX) fail(context, "working directory exceeds Windows string limit");
-    int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, cwd, (int)length, NULL, 0, NULL, NULL);
-    if (!bytes) fail(context, "cannot convert the working directory to UTF-8");
-    Buffer out = {.data = resize(context, NULL, (size_t)bytes + 1, 1), .length = bytes, .capacity = (size_t)bytes + 1};
-    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, cwd, (int)length, out.data, bytes, NULL, NULL);
-    out.data[bytes] = 0;
-    return out;
-}
-
-static Buffer current_directory(Context context, Root device) {
-    if (context.windows && device.kind == ROOT_DRIVE) {
-        wchar_t key[] = {L'=', ascii_lower(device.first.data[0]) - 'a' + 'A', L':', 0};
-        DWORD size = GetEnvironmentVariableW(key, NULL, 0);
-        if (size) {
-            wchar_t *directory = resize(context, NULL, size, sizeof(*directory));
-            DWORD length = GetEnvironmentVariableW(key, directory, size);
-            if (length && length < size) {
-                Buffer out = utf8_cwd(context, directory, length);
-                free(directory);
-                return out;
-            }
-            free(directory);
-        }
+static char *drive_directory(Context context, Root device) {
+    if (!context.windows || device.kind != ROOT_DRIVE) return NULL;
+    wchar_t key[] = {L'=', ascii_lower(device.first.data[0]) - 'a' + 'A', L':', 0};
+    DWORD size = GetEnvironmentVariableW(key, NULL, 0);
+    if (!size) return NULL;
+    wchar_t *directory = resize(context, NULL, size, sizeof(*directory));
+    DWORD length = GetEnvironmentVariableW(key, directory, size);
+    char *result = NULL;
+    if (length && length < size) {
+        result = paper_os_utf8(directory);
+        if (!result) fail(context, "cannot convert the working directory to UTF-8");
     }
-    for (;;) {
-        DWORD size = GetCurrentDirectoryW(0, NULL);
-        if (!size) fail(context, "cannot read the working directory");
-        wchar_t *directory = resize(context, NULL, size, sizeof(*directory));
-        DWORD length = GetCurrentDirectoryW(size, directory);
-        if (!length) fail(context, "cannot read the working directory");
-        if (length < size) {
-            Buffer out = utf8_cwd(context, directory, length);
-            free(directory);
-            return out;
-        }
-        free(directory);
-    }
-}
-#else
-static Buffer current_directory(Context context, Root device) {
-    (void)device;
-    Buffer out = {0};
-    size_t size = 256;
-    for (;;) {
-        out.data = resize(context, out.data, size, 1);
-        if (getcwd(out.data, size)) {
-            out.length = strlen(out.data);
-            out.capacity = size;
-            return out;
-        }
-        if (errno != ERANGE || size > SIZE_MAX / 2) fail(context, "cannot read the working directory");
-        size *= 2;
-    }
+    free(directory);
+    return result;
 }
 #endif
+
+static Buffer current_directory(Context context, Root device) {
+    char *directory = NULL;
+#ifdef _WIN32
+    directory = drive_directory(context, device);
+#else
+    (void)device;
+#endif
+    if (!directory) directory = paper_os_cwd();
+    if (!directory) fail(context, "cannot read the working directory");
+    size_t length = strlen(directory);
+    return (Buffer){.data = directory, .length = length, .capacity = length + 1};
+}
 
 static bool equal_component(Context context, PaperPath a, PaperPath b) {
     if (equal(a, b)) return true;

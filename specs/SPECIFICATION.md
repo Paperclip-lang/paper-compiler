@@ -412,6 +412,16 @@ The scheduler may wait for worker progress after all runnable tasks have blocked
 
 Path operations work on strings without accessing the referenced filesystem entries. `resolve` and `relative` may read the process working directory and therefore infer `io`. Returned strings are owned by the active memory domain. Input bytes carried into the result are subject to the string export policy.
 
+### 6.5 Process state and shell execution
+
+`std:process` exports the `process` namespace and its individual members. `std` also exports the namespace. `argv: string[]` is a snapshot of the native argument vector with the executable invocation at index zero. `platform: string` identifies the compilation target as `"linux"` or `"win32"`.
+
+`cwd(): string` and `chdir(directory: string): void` access the process-wide working directory. `env` accesses the process-wide environment. It supports reads and plain assignments with dot or string index syntax, and methods `get(key): string`, `set(key, value): void`, `has(key): bool` and `unset(key): void`. A missing key reads as an empty string. `has` distinguishes an unset key from an empty value. Environment keys must be nonempty and cannot contain `=` or NUL. Values, paths and commands passed to the OS cannot contain NUL. Native operation errors for the working directory and environment produce source-located runtime errors.
+
+`system(command: string): i32` waits for the system shell with the process environment, working directory and standard streams. Linux returns the C `system` result, including the encoded wait status. Windows runs the command through the Windows command interpreter and returns its exit code. `exit(code?: i32)` terminates control flow, flushes native I/O and ends the process with code zero by default. It bypasses Paper cleanup and task cancellation.
+
+Strings and argument snapshots use the active memory domain. Argument and environment reads, working directory operations, shell execution and exit infer `io`. Working directory and environment mutations, shell execution and exit also infer `local` and are rejected in OS thread entry points. `platform` requires no I/O.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

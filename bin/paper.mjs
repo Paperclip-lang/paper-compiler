@@ -11,7 +11,7 @@ const clang = process.env.PAPER_CLANG || "clang";
 const usage = [
   "Usage",
   "  paper check <source.paper>",
-  "  paper run <source.paper> [-O0|-O2]",
+  "  paper run <source.paper> [-O0|-O2] [-- arguments...]",
   "  paper build <source.paper> [-O0|-O2] [--emit native|c|llvm-ir|llvm-bc] [-o output] [--target triple]",
   "  paper emit-ir <source.paper> [--stage hir|mir|c|llvm] [-O0|-O2] [--target triple]",
 ].join("\n");
@@ -23,9 +23,13 @@ function options(args) {
   if (extname(source) !== ".paper" || !statSync(source).isFile()) {
     throw new Error("expected a .paper file");
   }
-  const opts = { command, source, target: compilerTarget, opt: "-O0", format: "native", stage: "llvm" };
+  const opts = { command, source, target: compilerTarget, opt: "-O0", format: "native", stage: "llvm", args: [] };
   while (flags.length) {
     const flag = flags.shift();
+    if (flag === "--" && command === "run") {
+      opts.args = flags;
+      break;
+    }
     if (flag === "-O0" || flag === "-O2") opts.opt = flag;
     else if (flag === "-o" && command === "build" && flags.length) opts.output = resolve(flags.shift());
     else if (flag === "--emit" && command === "build" && flags.length) opts.format = flags.shift();
@@ -55,10 +59,12 @@ function runtimeArguments(source, target) {
     ["P_JSON", "json.c"],
     ["P_FS", "fs.c"],
     ["P_PATH", "path.c"],
+    ["P_PROCESS", "process.c"],
   ]) {
     if (!features.has("#define " + define + " 1")) continue;
     args.push(join(root, "runtime", file));
     if (define === "P_SYNCHRONIZATION" && target === linuxTarget) args.push("-pthread");
+    if (define === "P_PROCESS") args.push(target === windowsTarget ? "-municode" : "-pthread");
   }
   if (target === linuxTarget) args.push("-ldl");
   return args;
@@ -108,7 +114,7 @@ function paper(args) {
     if (opts.command === "run") {
       const binary = join(work, "program" + nativeSuffix);
       run(clang, [...cc, ...runtimeArguments(source, opts.target), "-o", binary]);
-      return execute(binary, opts.target, { acceptFailure: true });
+      return execute(binary, opts.target, { acceptFailure: true, args: opts.args });
     }
     if (opts.command === "emit-ir") {
       if (opts.stage === "llvm") return run(clang, [...cc, "-S", "-emit-llvm", "-o", "-"]);

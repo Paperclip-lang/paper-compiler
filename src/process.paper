@@ -1,0 +1,16 @@
+import { word, store } from "./platform";
+import { tokenText } from "./lexer";
+
+export function processEnabled(): bool { return word(0, 13, 0) != 0; }
+export function enableProcess(): void { store(0, 13, 0, 1); }
+
+// Operation numbers are shared by imports, expression lowering and IR dumps.
+export function processMember(token: i32): i32 {
+    if (tokenText(token, "argv")) return 1;
+    if (tokenText(token, "platform")) return 2;
+    if (tokenText(token, "cwd")) return 3;
+    if (tokenText(token, "chdir")) return 4;
+    if (tokenText(token, "exit")) return 5;
+    if (tokenText(token, "system")) return 6;
+    return 0;
+}

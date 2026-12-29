@@ -10,8 +10,8 @@ import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from
 import { contractMethod, scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
 import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
-import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
-import { expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
+import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowExit, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
+import { assignEnvironment, expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
 import { fullExpr, returnExpr, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
@@ -105,10 +105,10 @@ function binding(mutable: bool, canAwait: bool): void {
     endStatement(parent);
 }
 
-function simple(allowBinding: bool, canAwait: bool): void {
+function simple(allowBinding: bool, canAwait: bool): bool {
     if (allowBinding && (at("let") || at("const"))) {
         binding(tokenText(next(), "let"), canAwait);
-        return;
+        return true;
     }
     if (canAwait && startsAwait()) {
         const parent = beginStatement(4, cursor());
@@ -118,12 +118,23 @@ function simple(allowBinding: bool, canAwait: bool): void {
         statementData(node, 0, 0);
         statementFlow(4, node, 0, nodeToken(node));
         endStatement(parent);
-        return;
+        return true;
     }
     const lhs = expression(-1);
     const op = cursor();
     if (at("=") || at("+=") || at("-=") || at("*=") || at("/=") || at("%=") || at("++") || at("--")) {
         next();
+        if (nodeKind(lhs) == 46 && nodeA(lhs) == 11) {
+            if (!tokenText(op, "=")) tokenError(op, "environment variables require a plain assignment");
+            const parent = beginStatement(4, op);
+            const value = expression(14);
+            const call = assignEnvironment(lhs, op, value);
+            fullExpr(call, true);
+            statementData(call, 0, 0);
+            statementFlow(4, call, 0, op);
+            endStatement(parent);
+            return true;
+        }
         const parent = beginStatement(3, op);
         writable(lhs);
         const ty = nodeType(lhs);
@@ -152,7 +163,12 @@ function simple(allowBinding: bool, canAwait: bool): void {
         statementData(lhs, 0, 0);
         statementFlow(4, lhs, 0, nodeToken(lhs));
         endStatement(parent);
+        if (nodeKind(lhs) == 46 && nodeA(lhs) == 5) {
+            flowExit(lhs);
+            return false;
+        }
     }
+    return true;
 }
 
 function consumeParameters(): void {
@@ -671,10 +687,10 @@ function statement(): bool {
         flowReturn(result);
         return false;
     }
-    simple(true, true);
+    const falls = simple(true, true);
     need(";");
     output(";\n");
-    return true;
+    return falls;
 }
 
 function arrowBody(fn: i32): void {

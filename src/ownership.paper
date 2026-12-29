@@ -95,6 +95,14 @@ export function flowReturn(node: i32): void {
     selectFlow(0);
 }
 
+export function flowExit(node: i32): void {
+    if (state(9) != 0) {
+        store(10, state(9), 8, 2);
+        store(10, state(9), 9, node);
+    }
+    selectFlow(0);
+}
+
 export function suspendFlow(node: i32, token: i32): void {
     if (event(7, node, token) == 0) return;
     store(10, state(9), 10, node);

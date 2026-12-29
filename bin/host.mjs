@@ -51,7 +51,8 @@ export function run(command, args, { cwd, env, output, acceptFailure = false } =
 
 export function execute(path, target, options) {
   const runner = winRunner(target);
-  return runner ? run(runner, [path], options) : run(path, [], options);
+  const args = options?.args ?? [];
+  return runner ? run(runner, [path, ...args], options) : run(path, args, options);
 }
 
 export function compilerRun(path, target, source, options = {}) {

@@ -1,3 +1,4 @@
+import { processMember, enableProcess } from "./process";
 import { pathMethod, enablePath } from "./path";
 import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
@@ -39,7 +40,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46;
 }
 
 export function rootOf(node: i32): i32 {
@@ -537,6 +538,78 @@ function pathMember(space: i32): i32 {
     return pathCall(op, flavor, member);
 }
 
+function processCall(op: i32, token: i32): i32 {
+    enableProcess();
+    if (op == 1) {
+        enableDomains();
+        return make(46, arrayType(14, -1, token), token, op, 0);
+    }
+    if (op == 2) return make(46, 14, token, op, 0);
+    need("(");
+    let args = 0;
+    let result = 0;
+    if (op == 3) {
+        if (!at(")")) tokenError(token, "process.cwd expects no arguments");
+        result = 14;
+    }
+    else if (op == 5) {
+        if (!at(")")) args = expression(4);
+    } else {
+        if (at(")")) tokenError(token, "process operation expects one argument");
+        args = expression(14);
+        if (op == 6) result = 4;
+    }
+    if (args != 0) accept(",");
+    if (!at(")")) tokenError(token, "process operation accepts at most one argument");
+    need(")");
+    return make(46, result, token, op, args);
+}
+
+function environmentMember(token: i32): i32 {
+    enableProcess();
+    if (accept("[")) {
+        const key = expression(14);
+        need("]");
+        return make(46, 14, token, 11, key);
+    }
+    need(".");
+    const member = name();
+    if (!accept("(")) return make(46, 14, member, 11, make(4, 14, member, 1, 0));
+    const key = expression(14);
+    let op = 7;
+    let result = 14;
+    if (tokenText(member, "has")) {
+        op = 8;
+        result = 1;
+    } else if (tokenText(member, "set")) {
+        op = 9;
+        result = 0;
+        need(",");
+        store(9, key, 6, expression(14));
+    } else if (tokenText(member, "unset")) {
+        op = 10;
+        result = 0;
+    } else if (!tokenText(member, "get")) tokenError(member, "unknown process.env method");
+    accept(",");
+    need(")");
+    return make(46, result, member, op, key);
+}
+
+export function assignEnvironment(target: i32, token: i32, value: i32): i32 {
+    const key = nodeB(target);
+    store(9, key, 6, value);
+    return make(46, 0, token, 9, key);
+}
+
+function processNamespace(token: i32): i32 {
+    need(".");
+    const member = name();
+    if (tokenText(member, "env")) return environmentMember(token);
+    const op = processMember(member);
+    if (op == 0) tokenError(member, "unknown process member");
+    return processCall(op, member);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -830,11 +903,14 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 400) return processCall(space - 400, token);
             if (space >= 300) return pathCall(space - 300, 0, token);
             if (space >= 200) return fsCall(space - 200, true, token);
             if (space >= 100) return fsCall(space - 100, false, token);
             if (space == 9 || space == 10 || space == 12) return fsMember(space);
             if (space >= 13 && space <= 15) return pathMember(space);
+            if (space == 16) return processNamespace(token);
+            if (space == 17) return environmentMember(token);
             if (space != 0) return standardMember(space);
             if (accept("(")) return call(token, hint);
             const fn = findFunction(currentFile(), token);

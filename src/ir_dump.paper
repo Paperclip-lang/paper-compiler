@@ -1,7 +1,7 @@
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
-import { anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
+import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
          foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          dropReceiver, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
@@ -82,6 +82,8 @@ function compositeName(kind: i32): string {
     if (kind == 8) return "rwlock";
     if (kind == 9) return "atomic";
     if (kind == 11) return "function";
+    if (kind == 12) return "closure";
+    if (kind == 13) return "scoped-closure";
     return "thread";
 }
 
@@ -110,7 +112,7 @@ function dumpType(ty: i32): void {
     } else {
         output(compositeName(kind));
         output("\"");
-        if (kind == 11) {
+        if (callable(ty)) {
             output(",\"result\":");
             dumpType(element(ty));
             output(",\"parameters\":[");
@@ -277,7 +279,10 @@ function expression(node: i32): void {
     else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41) {
         if ((kind == 9 || kind == 34) && a > 0) optionalId("callee", a);
         nodeList("args", b, false);
-    } else if (kind == 42) optionalId("function", a);
+    } else if (kind == 42) {
+        optionalId("function", a);
+        if (closureType(nodeType(node))) nodeList("captures", b, false);
+    }
     else if (kind == 43) {
         optionalId("target", a);
         nodeList("args", b, false);
@@ -364,6 +369,7 @@ function dumpLocal(id: i32): void {
     dumpType(word(22, id, 1));
     output(",\"at\":");
     location(token);
+    optionalId("capture", word(22, id, 7));
     output(",\"mutable\":");
     jsonBool(word(22, id, 2) != 0);
     output(",\"root\":");
@@ -507,6 +513,26 @@ function signature(fn: i32): void {
     jsonBool(functionThread(fn));
     output(",\"local\":");
     jsonBool(functionLocal(fn));
+    if (firstCapture(fn) != 0) {
+        output(",\"captures\":[");
+        for (let id = firstCapture(fn); id != 0; id = nextCapture(id)) {
+            if (id != firstCapture(fn)) output(",");
+            output("{\"id\":");
+            outputNumber(id);
+            optionalId("local", captureSlot(id));
+            output(",\"name\":");
+            quotedToken(captureName(id));
+            output(",\"type\":");
+            dumpType(captureType(id));
+            output(",\"mode\":\"");
+            const mode = captureMode(id);
+            if (mode == 0) output("snapshot");
+            else if (mode == 1) output("borrow");
+            else output("move");
+            output("\"}");
+        }
+        output("]");
+    }
     output(",\"params\":[");
     for (let i = 0; i < arity(fn); i++) {
         if (i != 0) output(",");

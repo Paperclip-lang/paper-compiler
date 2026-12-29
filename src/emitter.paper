@@ -7,10 +7,10 @@ import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } 
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
 import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
-import { callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
+import { functionValueType, closureType, scopedClosure, functionClosure, firstCapture, lastCapture, nextCapture, previousCapture, captureType, captureMode, callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
-import { localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
+import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
 
@@ -48,6 +48,13 @@ export function cField(field: i32): void {
 }
 
 export function slotName(row: i32): void {
+    if (row < 0) {
+        output("((");
+        variable("P_env", state(2));
+        output(" *)p_env)->");
+        variable("p_capture", -row);
+        return;
+    }
     if (guardMode(row) != 0) {
         output("(*(");
         cType(localType(row));
@@ -104,7 +111,10 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeB(node));
     }
     if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43) {
-        if (kind == 43) collectTemporaries(nodeA(node));
+        if (kind == 43) {
+            temporary(nodeA(node));
+            collectTemporaries(nodeA(node));
+        }
         let index = 0;
         for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
             if (borrowsArgument(node, index, arg)) temporary(arg);
@@ -448,12 +458,66 @@ function stringCall(node: i32): void {
     output(");})");
 }
 
+function keepClosure(node: i32, token: i32): void {
+    if (!scopedClosure(nodeType(node))) return;
+    if (nodeKind(node) == 42) keepClosureInputs(nodeB(node), token);
+    else if (nodeKind(node) == 5) keepClosureSlot(nodeA(node), token);
+}
+
+function closureValue(node: i32): void {
+    const fn = nodeA(node);
+    const token = nodeToken(node);
+    effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+    output("({");
+    variable("P_env", fn);
+    output(" *env=");
+    if (domainsEnabled()) {
+        output("paper_domain_alloc(");
+        emitHome(ambientDomain());
+        output(",sizeof(*env),");
+        runtimeSite(token);
+    } else {
+        output("P_allocate(sizeof(*env),");
+        cSite(token);
+    }
+    output(");env->base.invoke=");
+    variable("p_fn", fn);
+    output(";env->base.drop=");
+    variable("P_drop_env", fn);
+    output(";");
+    if (!scopedClosure(nodeType(node))) {
+        output("env->base.clone=");
+        variable("P_clone_env", fn);
+        output(";");
+    }
+    let capture = firstCapture(fn);
+    for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
+        const mode = captureMode(capture);
+        output("env->");
+        variable("p_capture", capture);
+        output("=");
+        emitExpr(arg);
+        output(";");
+        if (mode == 1) store(9, arg, 8, startBorrow(rootOf(arg), nodeToken(arg), 0));
+        if (mode == 2 && domainsEnabled()) {
+            output("paper_domain_require(env->");
+            variable("p_capture", capture);
+            output(",paper_domain_of(env),");
+            runtimeSite(token);
+            output(");");
+        }
+        capture = nextCapture(capture);
+    }
+    output("&env->base;})");
+}
+
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
     let fn = nodeA(node);
     const args = nodeB(node);
     let signature = 0;
     let input = 0;
+    let calleeLoan = 0;
     output("({");
     if (indirect) {
         const callee = fn;
@@ -464,7 +528,8 @@ function cCall(node: i32): void {
         output(" ");
         variable("p_callee", node);
         output("=");
-        emitExpr(callee);
+        emitBorrow(callee);
+        calleeLoan = startBorrow(rootOf(callee), nodeToken(callee), 0);
         output(";");
     }
     let index = 0;
@@ -489,6 +554,11 @@ function cCall(node: i32): void {
     }
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         keepFlow(word(9, arg, 8), nodeToken(node));
+        keepClosure(arg, nodeToken(node));
+    }
+    if (indirect) {
+        keepFlow(calleeLoan, nodeToken(node));
+        keepClosure(nodeA(node), nodeToken(node));
     }
     if (nodeKind(node) == 16) {
         let stream = "stdout";
@@ -540,6 +610,7 @@ function cCall(node: i32): void {
     if (indirect) {
         indirectCallFlow(node, signature, effectDomain(ambientDomain()), nodeToken(node));
         variable("p_callee", node);
+        if (closureType(signature)) output("->invoke");
     } else if (isClock) {
         if (fn == 3) output("P_time_");
         else output("P_duration_");
@@ -561,6 +632,10 @@ function cCall(node: i32): void {
         else output("P_print_string");
     }
     output("(");
+    if (closureType(signature)) {
+        variable("p_callee", node);
+        if (args != 0 || domainsEnabled()) output(",");
+    }
     if (spawns) {
         runtimeSite(nodeToken(node));
         if (args != 0) output(",");
@@ -888,7 +963,10 @@ export function emitExpr(node: i32): void {
         }
         output(")");
     } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43) cCall(node);
-    else if (kind == 42) variable("p_fn", nodeA(node));
+    else if (kind == 42) {
+        if (closureType(ty)) closureValue(node);
+        else variable("p_fn", nodeA(node));
+    }
     else if (kind == 40) outputNumber(nodeA(node));
     else if (kind == 17) { output("P_math_"); outputToken(token); }
     else if (kind == 10 && domainsEnabled() && domainAddressable(node)) domainRead(node);
@@ -1258,25 +1336,45 @@ function emitAggregate(ty: i32, origin: i32): void {
         store(6, row, 7, 2);
         return;
     }
-    if (aggregateKind(ty) == 11) {
+    if (aggregateKind(ty) == 11 || closureType(ty)) {
         const result = element(ty);
         const first = callableParameters(ty);
         emitAggregate(result, token);
         for (let param = first; param != 0; param = callableNext(param)) {
             emitAggregate(callableInput(param), token);
         }
-        output("typedef ");
+        const closure = closureType(ty);
+        if (closure) output("typedef struct {");
+        else output("typedef ");
         cType(result);
         output(" (*");
-        cType(ty);
+        if (closure) output("invoke");
+        else cType(ty);
         output(")(");
-        if (domainsEnabled()) output("PaperDomain *");
-        else if (first == 0) output("void");
+        if (closure) output("void *");
+        if (domainsEnabled()) {
+            if (closure) output(",");
+            output("PaperDomain *");
+        } else if (first == 0 && !closure) output("void");
         for (let param = first; param != 0; param = callableNext(param)) {
-            if (param != first || domainsEnabled()) output(",");
+            if (param != first || domainsEnabled() || closure) output(",");
             cType(callableInput(param));
         }
-        output(");\n");
+        output(");");
+        if (closure) {
+            output("void (*drop)(void *);");
+            if (!scopedClosure(ty)) {
+                output("void *(*clone)(void *");
+                if (domainsEnabled()) output(",PaperDomain *");
+                output(",P_site);");
+            }
+            output("} ");
+            variable("P_closure", ty);
+            output(",*");
+            cType(ty);
+            output(";");
+        }
+        output("\n");
         store(6, row, 8, 8);
         store(6, row, 9, 8);
         store(6, row, 7, 2);
@@ -1361,6 +1459,7 @@ function ownershipSignature(ty: i32, operation: i32): void {
 function ownershipDeclarations(ty: i32): void {
     const count = 4;
     for (let op = 0; op < count; op++) {
+        if ((op == 1 || op == 2) && scopedClosure(ty)) continue;
         ownershipSignature(ty, op);
         output(";\n");
     }
@@ -1384,6 +1483,33 @@ function domainSequenceCopy(ty: i32): void {
         cType(inner);
         output("),site);");
     }
+}
+
+function takeAndCleanup(ty: i32): void {
+    if (!scopedClosure(ty)) {
+        ownershipSignature(ty, 2);
+        output("{");
+        cType(ty);
+        output(" value=*slot;*slot=NULL;return value;}\n");
+    }
+    ownershipSignature(ty, 3);
+    output("{");
+    variable("P_drop", ty);
+    output("(*slot);}\n");
+}
+
+function closureOwnership(ty: i32): void {
+    ownershipSignature(ty, 0);
+    output("{if(value)value->drop(value);}\n");
+    if (!scopedClosure(ty)) {
+        ownershipSignature(ty, 1);
+        output("{if(!value)return NULL;");
+        if (domainsEnabled()) output("paper_domain_export(value,home,P_location(at));");
+        output("return value->clone(value,");
+        if (domainsEnabled()) output("home,");
+        output("at);}\n");
+    }
+    takeAndCleanup(ty);
 }
 
 function ownershipBodies(ty: i32): void {
@@ -1470,14 +1596,7 @@ function ownershipBodies(ty: i32): void {
     }
     output("return result;}\n");
 
-    ownershipSignature(ty, 2);
-    output("{");
-    cType(ty);
-    output(" value=*slot;*slot=NULL;return value;}\n");
-    ownershipSignature(ty, 3);
-    output("{");
-    variable("P_drop", ty);
-    output("(*slot);}\n");
+    takeAndCleanup(ty);
     if (dynamic) {
         ownershipSignature(ty, 4);
         if (domainsEnabled()) {
@@ -1492,6 +1611,65 @@ function ownershipBodies(ty: i32): void {
     }
 }
 
+function closureEnvironment(fn: i32): void {
+    const ty = functionValueType(fn, functionName(fn), -1);
+    output("typedef struct {");
+    variable("P_closure", ty);
+    output(" base;");
+    for (let capture = firstCapture(fn); capture != 0; capture = nextCapture(capture)) {
+        cType(captureType(capture));
+        output(" ");
+        variable("p_capture", capture);
+        output(";");
+    }
+    output("} ");
+    variable("P_env", fn);
+    output(";\nstatic void ");
+    variable("P_drop_env", fn);
+    output("(void *value){");
+    for (let capture = lastCapture(fn); capture != 0; capture = previousCapture(capture)) {
+        if (captureMode(capture) != 2) continue;
+        variable("P_drop", captureType(capture));
+        output("(((");
+        variable("P_env", fn);
+        output(" *)value)->");
+        variable("p_capture", capture);
+        output(");");
+    }
+    if (domainsEnabled()) output("paper_domain_free(value);}\n");
+    else output("free(value);}\n");
+    if (scopedClosure(ty)) return;
+
+    output("static void *");
+    variable("P_clone_env", fn);
+    output("(void *value,");
+    if (domainsEnabled()) output("PaperDomain *home,");
+    output("P_site at){");
+    variable("P_env", fn);
+    output(" *source=value,*result=");
+    if (domainsEnabled()) output("paper_domain_alloc(home,sizeof(*result),P_location(at));");
+    else output("P_allocate(sizeof(*result),at);");
+    output("result->base=source->base;");
+    for (let capture = firstCapture(fn); capture != 0; capture = nextCapture(capture)) {
+        output("result->");
+        variable("p_capture", capture);
+        output("=");
+        const moves = captureMode(capture) == 2;
+        if (moves) {
+            variable("P_copy", captureType(capture));
+            output("(");
+        }
+        output("source->");
+        variable("p_capture", capture);
+        if (moves) {
+            if (domainsEnabled()) output(",home");
+            output(",at)");
+        }
+        output(";");
+    }
+    output("return &result->base;}\n");
+}
+
 export function declaration(fn: i32): void {
     output("static ");
     if (functionAsync(fn)) output("Task *");
@@ -1499,10 +1677,14 @@ export function declaration(fn: i32): void {
     output(" ");
     variable("p_fn", fn);
     output("(");
-    if (domainsEnabled()) output("PaperDomain *p_home");
-    else if (arity(fn) == 0) output("void");
+    const closure = functionClosure(fn);
+    if (closure) output("void *p_env");
+    if (domainsEnabled()) {
+        if (closure) output(",");
+        output("PaperDomain *p_home");
+    } else if (arity(fn) == 0 && !closure) output("void");
     for (let i = 0; i < arity(fn); i++) {
-        if (i != 0 || domainsEnabled()) output(",");
+        if (i != 0 || domainsEnabled() || closure) output(",");
         const param = parameter(fn, i);
         cType(parameterType(param));
         output(" ");
@@ -1565,9 +1747,11 @@ export function preamble(entry: i32): void {
         if (managed(ty)) ownershipDeclarations(ty);
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (managed(ty)) ownershipBodies(ty);
+        if (closureType(ty)) closureOwnership(ty);
+        else if (managed(ty)) ownershipBodies(ty);
     }
     for (let fn = 1; fn <= size(4); fn++) {
+        if (functionClosure(fn)) closureEnvironment(fn);
         if (libraryName(fn) != 0) foreign(fn);
     }
     if (asyncEnabled()) {

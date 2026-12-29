@@ -1,4 +1,4 @@
-import { irStage, beginStatement, endStatement, statementData, recordIrLocal, resetIrRecords } from "./ir_records";
+import { irStage, beginStatement, endStatement, statementData, recordIrLocal, recordIrCapture, resetIrRecords } from "./ir_records";
 import { emitIrFunction } from "./ir_dump";
 import { inAsyncBody, recordFrameLocal, cleanupFrameLocal, beginAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
 import { memoryEffect } from "./effects";
@@ -7,11 +7,11 @@ import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText, tokenKind } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
-import { anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
+import { scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
-import { localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
-import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowCase, keepFlow, statementFlow } from "./ownership";
-import { expression, nodeKind, nodeType, nodeA, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
+import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
+import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
+import { expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
 import { fullExpr, returnExpr, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
@@ -55,6 +55,7 @@ function binding(mutable: bool, canAwait: bool): void {
         tokenError(token, "declaration requires an initializer or a typed let");
     }
     if (ty == 0) tokenError(token, "cannot store a void result");
+    if (scopedClosure(ty) && mutable) tokenError(token, "a scoped closure requires a const binding");
     const row = declareLocal(token, ty, mutable, state(6));
     let owned = managerType(ty);
     let borrowedFrom = 0;
@@ -95,6 +96,7 @@ function binding(mutable: bool, canAwait: bool): void {
         output("=");
         fullExpr(init, false);
         if (borrowedFrom != 0) bindAlias(row, borrowedFrom, token);
+        if (scopedClosure(ty) && nodeKind(init) == 42) setClosureInputs(row, nodeB(init));
         markInitialized(row, token);
     } else if (owned && !inAsyncBody()) output("={0}");
     recordIrLocal(row);
@@ -648,7 +650,7 @@ function statement(): bool {
         } else {
             if (ty == 0) tokenError(cursor(), "void function cannot return a value");
             result = rightHand(ty, true);
-            if (handleType(nodeType(result))) tokenError(nodeToken(result), "handles cannot be returned");
+            requireReturnType(nodeType(result), nodeToken(result));
             if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
             if (ty < 0) setState(8, nodeType(result));
             if (managed(nodeType(result))) {
@@ -683,7 +685,7 @@ function arrowBody(fn: i32): void {
     const returnParent = beginStatement(10, token);
     const result = expression(state(8));
     const ty = nodeType(result);
-    if (handleType(ty)) tokenError(nodeToken(result), "handles cannot be returned");
+    requireReturnType(ty, nodeToken(result));
     setState(8, ty);
     if (managed(ty)) {
         requireOwned(result);
@@ -726,7 +728,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     const priorBase = state(7);
     const priorCaptureFloor = word(0, 9, 1);
     let captureFloor = 0;
-    if (anonymousFunction(fn)) {
+    if (anonymousFunction(fn) && inferResult) {
         captureFloor = priorBase + 1;
         if (priorCaptureFloor != 0) captureFloor = priorCaptureFloor;
     }
@@ -761,6 +763,13 @@ function compileFunction(fn: i32, inferResult: bool): void {
             setLocalDomain(row, -1);
         }
         recordIrLocal(row);
+    }
+    for (let capture = firstCapture(fn); capture != 0; capture = nextCapture(capture)) {
+        const slot = state(5) + 1;
+        setState(5, slot);
+        setCaptureSlot(capture, slot);
+        initializeFlow(slot, captureName(capture));
+        recordIrCapture(capture, slot);
     }
     if (functionAsync(fn)) cancelScope(state(7));
     seek(functionBody(fn));

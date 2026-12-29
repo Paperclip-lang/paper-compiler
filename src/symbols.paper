@@ -108,6 +108,44 @@ export function expressionBody(fn: i32): bool { return word(25, fn, 0) == 2; }
 export function literalEnd(fn: i32): i32 { return word(25, fn, 1); }
 export function setLiteralEnd(fn: i32, end: i32): void { store(25, fn, 1, end); }
 
+// Table 27 lists environments in order of first use. Capture modes are
+// snapshot (0), shared borrow (1), and explicit ownership transfer (2).
+export function firstCapture(fn: i32): i32 { return word(25, fn, 4); }
+export function lastCapture(fn: i32): i32 { return word(25, fn, 5); }
+export function movesCaptures(fn: i32): bool { return word(25, fn, 6) != 0; }
+export function functionClosure(fn: i32): bool { return closureType(word(25, fn, 2)); }
+export function captureName(id: i32): i32 { return word(27, id, 1); }
+export function captureType(id: i32): i32 { return word(27, id, 2); }
+export function captureMode(id: i32): i32 { return word(27, id, 3); }
+export function captureSlot(id: i32): i32 { return word(27, id, 4); }
+export function setCaptureSlot(id: i32, slot: i32): void { store(27, id, 4, slot); }
+export function nextCapture(id: i32): i32 { return word(27, id, 0); }
+export function previousCapture(id: i32): i32 { return word(27, id, 5); }
+
+export function findCapture(fn: i32, token: i32): i32 {
+    for (let id = firstCapture(fn); id != 0; id = nextCapture(id)) {
+        if (sameToken(captureName(id), token)) return id;
+    }
+    return 0;
+}
+
+export function addCapture(fn: i32, token: i32, ty: i32): i32 {
+    const id = word(0, 9, 2) + 1;
+    store(0, 9, 2, id);
+    store(27, id, 1, token);
+    store(27, id, 2, ty);
+    if (managed(ty)) {
+        if (movesCaptures(fn)) store(27, id, 3, 2);
+        else store(27, id, 3, 1);
+    }
+    const last = lastCapture(fn);
+    store(27, id, 5, last);
+    if (last == 0) store(25, fn, 4, id);
+    else store(27, last, 0, id);
+    store(25, fn, 5, id);
+    return id;
+}
+
 export function functionName(id: i32): i32 { return word(4, id, 0); }
 export function functionFile(id: i32): i32 { return word(4, id, 1); }
 export function functionResult(id: i32): i32 { return word(4, id, 4); }
@@ -136,7 +174,15 @@ export function aggregateKind(ty: i32): i32 {
     if (ty <= 14 || temporal(ty) || managerType(ty)) return 0;
     return word(6, ty - 14, 0);
 }
-export function callable(ty: i32): bool { return aggregateKind(ty) == 11; }
+export function callable(ty: i32): bool {
+    const kind = aggregateKind(ty);
+    return kind >= 11 && kind <= 13;
+}
+export function closureType(ty: i32): bool {
+    const kind = aggregateKind(ty);
+    return kind == 12 || kind == 13;
+}
+export function scopedClosure(ty: i32): bool { return aggregateKind(ty) == 13; }
 export function callableParameters(ty: i32): i32 { return firstField(ty); }
 export function callableNext(param: i32): i32 { return word(26, param, 2); }
 export function callableInput(param: i32): i32 { return word(26, param, 0); }
@@ -177,7 +223,7 @@ export function firstField(ty: i32): i32 { return word(6, ty - 14, 5); }
 export function classDrop(ty: i32): i32 { return word(6, ty - 14, 11); }
 export function managed(ty: i32): bool {
     const kind = aggregateKind(ty);
-    return ty == 14 || kind == 3 || kind == 4;
+    return ty == 14 || kind == 3 || kind == 4 || kind == 12 || kind == 13;
 }
 export function fieldName(id: i32): i32 { return word(7, id, 0); }
 export function fieldType(id: i32): i32 { return word(7, id, 1); }
@@ -457,13 +503,13 @@ function sameCallableInputs(left: i32, right: i32): bool {
     return a == b;
 }
 
-function callableType(token: i32, inputs: i32, result: i32): i32 {
+function callableType(token: i32, inputs: i32, result: i32, kind: i32): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
-        if (callable(ty) && element(ty) == result && sameCallableInputs(inputs, callableParameters(ty))) return ty;
+        if (aggregateKind(ty) == kind && element(ty) == result && sameCallableInputs(inputs, callableParameters(ty))) return ty;
     }
     const row = append(6);
-    store(6, row, 0, 11);
+    store(6, row, 0, kind);
     store(6, row, 1, token);
     store(6, row, 3, result);
     store(6, row, 5, inputs);
@@ -493,7 +539,7 @@ export function exclusiveAccess(mode: i32): bool {
     return false;
 }
 
-export function functionValueType(fn: i32, token: i32): i32 {
+export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
     const cached = word(25, fn, 2);
     if (cached != 0) return cached;
     if (functionAsync(fn) || functionThread(fn) || libraryName(fn) != 0) {
@@ -508,14 +554,24 @@ export function functionValueType(fn: i32, token: i32): i32 {
         tail = addCallableInput(ty, parameterConsumes(param), tail);
         if (inputs == 0) inputs = tail;
     }
-    const ty = callableType(token, inputs, functionResult(fn));
+    let kind = 11;
+    if (anonymousFunction(fn)) {
+        if (firstCapture(fn) != 0 || closureType(hint)) kind = 12;
+        let transfers = false;
+        for (let id = firstCapture(fn); id != 0; id = nextCapture(id)) {
+            if (captureMode(id) == 1) kind = 13;
+            if (captureMode(id) == 2) transfers = true;
+        }
+        if (scopedClosure(hint) && !transfers) kind = 13;
+    }
+    const ty = callableType(token, inputs, functionResult(fn), kind);
     store(25, fn, 2, ty);
     store(25, fn, 3, callableTarget(ty));
     store(6, ty - 14, 12, fn);
     return ty;
 }
 
-function readCallableType(token: i32): i32 {
+function readCallableType(token: i32, kind: i32): i32 {
     let inputs = 0;
     let tail = 0;
     while (!at(")")) {
@@ -524,6 +580,7 @@ function readCallableType(token: i32): i32 {
         if (tokenText(start + 1, ":")) { name(); need(":"); }
         const ty = readType(false);
         if (handleType(ty)) tokenError(start, "function values cannot take handles as parameters");
+        if (consumes && scopedClosure(ty)) tokenError(start, "a scoped closure cannot be moved");
         tail = addCallableInput(ty, consumes, tail);
         if (inputs == 0) inputs = tail;
         if (!accept(",")) break;
@@ -531,8 +588,8 @@ function readCallableType(token: i32): i32 {
     need(")");
     need("=>");
     const result = readType(true);
-    if (handleType(result)) tokenError(token, "handles cannot be returned");
-    return callableType(token, inputs, result);
+    requireReturnType(result, token);
+    return callableType(token, inputs, result, kind);
 }
 
 function readNamedType(): i32 {
@@ -547,6 +604,7 @@ function readNamedType(): i32 {
         const item = readType(kind == 5 || kind == 10);
         need(">");
         if (handleType(item)) tokenError(token, "handles cannot be nested");
+        if (scopedClosure(item)) tokenError(token, "a scoped closure cannot be stored in a container");
         if (kind >= 7 && kind <= 9 && managed(item)) tokenError(token, "synchronization requires a copyable payload");
         if (kind == 9 && item != 1 && !integer(item)) tokenError(token, "Atomic requires an integer or bool");
         if (kind == 10 && managed(item)) tokenError(token, "thread results require copyable data");
@@ -562,15 +620,23 @@ function readNamedType(): i32 {
 export function readType(allowVoid: bool): i32 {
     const token = cursor();
     let ty = 0;
+    if (tokenText(token + 1, "(") && (at("closure") || at("scoped"))) {
+        let kind = 12;
+        if (at("scoped")) kind = 13;
+        next();
+        need("(");
+        return readCallableType(token, kind);
+    }
     if (accept("(")) {
         const close = closingToken(token, "(", ")");
-        if (close != 0 && tokenText(close + 1, "=>")) return readCallableType(token);
+        if (close != 0 && tokenText(close + 1, "=>")) return readCallableType(token, 11);
         ty = readType(allowVoid);
         need(")");
     } else ty = readNamedType();
     if (ty == 0 && !allowVoid) tokenError(token, "void is only valid as a function result");
     while (accept("[")) {
         if (ty == 0 || handleType(ty)) tokenError(token, "arrays cannot contain void or handles");
+        if (scopedClosure(ty)) tokenError(token, "a scoped closure cannot be stored in an array");
         if (accept("]")) {
             ty = arrayType(ty, -1, token);
             continue;
@@ -621,6 +687,7 @@ function readFields(ty: i32): void {
         need(":");
         const item = readType(false);
         if (handleType(item)) tokenError(token, "handles cannot be stored in fields");
+        if (scopedClosure(item)) tokenError(token, "a scoped closure cannot be stored in a field");
         if (aggregateKind(ty) == 1 && managed(item)) tokenError(token, "value structs require copyable fields");
         const id = append(7);
         store(7, id, 0, token);
@@ -650,6 +717,7 @@ function readParameters(id: i32, hint: i32, single: bool): void {
         else tokenError(token, "expected a parameter type");
         if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
         if (linearHandle(ty)) tokenError(token, "linear handles cannot be passed as arguments");
+        if (scopedClosure(ty) && (consumes || functionAsync(id))) tokenError(token, "a scoped closure needs a synchronous borrowing parameter");
         if (sharedType(ty) && consumes) tokenError(token, "synchronization parameters share their handle");
         if (functionThread(id) && (managed(ty) || channelType(ty))) tokenError(token, "thread parameters require copyable data or synchronization handles");
         if (channelType(ty) && (!functionAsync(id) || consumes)) tokenError(token, "channel parameters require an async function and retain their own endpoint");
@@ -682,7 +750,7 @@ function readSignature(id: i32): void {
     let result = -1;
     if (accept(":") && !accept("auto")) result = readType(true);
     if (functionAsync(id) && promiseType(result)) result = element(result);
-    if (handleType(result)) tokenError(functionName(id), "handles cannot be returned");
+    requireReturnType(result, functionName(id));
     if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     store(4, id, 4, result);
@@ -705,12 +773,18 @@ function readSignature(id: i32): void {
     }
 }
 
-export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool): i32 {
+export function requireReturnType(ty: i32, token: i32): void {
+    if (handleType(ty)) tokenError(token, "handles cannot be returned");
+    if (scopedClosure(ty)) tokenError(token, "a scoped closure cannot escape through a return");
+}
+
+export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool, moveCaptures: bool): i32 {
     const fn = append(4);
     store(1, token, 6, fn);
     store(4, fn, 0, token);
     store(4, fn, 1, currentFile());
     store(25, fn, 0, 1);
+    if (moveCaptures) store(25, fn, 6, 1);
     readParameters(fn, hint, single);
     let result = -1;
     if (callable(hint)) result = element(hint);
@@ -718,7 +792,7 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool)
         if (accept("auto")) result = -1;
         else result = readType(true);
     }
-    if (handleType(result)) tokenError(token, "handles cannot be returned");
+    requireReturnType(result, token);
     if (arrow) need("=>");
     if (arrow && !at("{")) store(25, fn, 0, 2);
     else if (!at("{")) need("{");

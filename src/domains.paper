@@ -39,5 +39,6 @@ export function requireManager(row: i32, token: i32): void {
 export function setLocalDomain(row: i32, domain: i32): void { store(8, row, 9, domain); }
 export function localDomain(row: i32): i32 {
     if (row == 0) return ambientDomain();
+    if (row < 0) return -1;
     return word(8, row, 9);
 }

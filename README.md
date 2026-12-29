@@ -44,7 +44,7 @@ Ownership is checked on a control-flow graph. A backward analysis keeps borrows 
 
 ### Function values
 
-Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32) => x + 1` as a typed callback. Named functions can also be stored, passed and returned. Function literals support non-capturing bodies. [Function value syntax and semantics](specs/SPECIFICATION.md#25-function-values)
+Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32) => x + 1` as a typed callback. Named functions can also be stored, passed and returned. Literals capture copyable locals by value and borrow managed locals until last use. Prefix a literal with `move` to transfer its managed captures into an owning closure. [Capture syntax and lifetimes](specs/SPECIFICATION.md#26-captures-and-closure-lifetimes)
 
 ### Strings
 

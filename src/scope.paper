@@ -1,21 +1,38 @@
 import { effectDomain } from "./effects";
-import { counterKind, localDomain } from "./domains";
+import { counterKind, localDomain, managerType } from "./domains";
 import { word, store } from "./platform";
 import { append, size, state, setState } from "./table";
 import { sameToken, tokenText, tokenError } from "./lexer";
-import { managed, concurrencyName } from "./symbols";
+import { managed, concurrencyName, handleType, scopedClosure, captureName, captureType, captureSlot, findCapture, addCapture } from "./symbols";
 import { initializeFlow, forgetFlow, useFlow, accessFlow, beginFlow, keepFlow, cancelDropFlow } from "./ownership";
 
 // Table 8 stores active lexical locals. Row numbers can be reused after scope exit;
 // the ownership graph and emitted C use a function-wide identity instead.
-export function localName(row: i32): i32 { return word(8, row, 0); }
-export function localType(row: i32): i32 { return word(8, row, 1); }
-export function localMutable(row: i32): bool { return word(8, row, 2) != 0; }
-export function localId(row: i32): i32 { return word(8, row, 4); }
-export function owner(row: i32): bool { return word(8, row, 5) != 0; }
+// Negative row numbers denote immutable environment fields. Keeping them
+// outside table 8 leaves lexical declarations free to shadow captured names.
+export function localName(row: i32): i32 {
+    if (row < 0) return captureName(-row);
+    return word(8, row, 0);
+}
+export function localType(row: i32): i32 {
+    if (row < 0) return captureType(-row);
+    return word(8, row, 1);
+}
+export function localMutable(row: i32): bool { return row > 0 && word(8, row, 2) != 0; }
+export function localId(row: i32): i32 {
+    if (row < 0) return captureSlot(-row);
+    return word(8, row, 4);
+}
+export function owner(row: i32): bool { return row > 0 && word(8, row, 5) != 0; }
 
-function aliasRoot(row: i32): i32 { return word(8, row, 6); }
-function borrowParameter(row: i32): i32 { return word(8, row, 8); }
+function aliasRoot(row: i32): i32 {
+    if (row < 0) return 0;
+    return word(8, row, 6);
+}
+function borrowParameter(row: i32): i32 {
+    if (row < 0) return 0;
+    return word(8, row, 8);
+}
 
 function ownerRoot(row: i32): i32 {
     const root = aliasRoot(row);
@@ -23,7 +40,10 @@ function ownerRoot(row: i32): i32 {
     return row;
 }
 
-export function guardMode(row: i32): i32 { return word(8, row, 10); }
+export function guardMode(row: i32): i32 {
+    if (row < 0) return 0;
+    return word(8, row, 10);
+}
 export function markGuard(row: i32, mode: i32): void { store(8, row, 10, mode); }
 
 export function markOwner(row: i32): void { store(8, row, 5, 1); }
@@ -40,15 +60,25 @@ export function findLocal(token: i32): i32 {
     return 0;
 }
 
-export function rejectCapture(token: i32): void {
+export function resolveLocal(token: i32): i32 {
+    const row = findLocal(token);
+    if (row != 0) return row;
+    const fn = state(2);
+    const capture = findCapture(fn, token);
+    if (capture != 0) return -capture;
     const floor = word(0, 9, 1);
-    if (floor == 0) return;
-    for (let row = state(7); row >= floor; row--) {
-        const current = localName(row);
+    if (floor == 0) return 0;
+    for (let outer = state(7); outer >= floor; outer--) {
+        const current = localName(outer);
         if ((current == 0 && tokenText(token, "this")) || (current != 0 && sameToken(token, current))) {
-            tokenError(token, "function literals cannot capture outer locals; pass the value as an argument");
+            const ty = localType(outer);
+            if (managerType(ty) || handleType(ty) || scopedClosure(ty) || guardMode(outer) != 0) {
+                tokenError(token, "cannot capture a memory manager, handle, lock guard or scoped closure");
+            }
+            return -addCapture(fn, token, ty);
         }
     }
+    return 0;
 }
 
 export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i32 {
@@ -69,6 +99,7 @@ export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i3
     store(8, row, 8, 0);
     store(8, row, 9, 0);
     store(8, row, 10, 0);
+    store(8, row, 11, 0);
     if (mutable) store(8, row, 2, 1);
     forgetFlow(id, token);
     return row;
@@ -81,7 +112,7 @@ export function markInitialized(row: i32, token: i32): void {
 export function startBorrow(row: i32, token: i32, mode: i32): i32 {
     if (row == 0 || !managed(localType(row))) return 0;
     const root = ownerRoot(row);
-    return beginFlow(localId(root), token, mode, root != row, borrowParameter(root), effectDomain(localDomain(root)));
+    return beginFlow(localId(root), token, mode, root < 0 || root != row, borrowParameter(root), effectDomain(localDomain(root)));
 }
 
 export function bindAlias(row: i32, origin: i32, token: i32): void {
@@ -92,12 +123,25 @@ export function bindAlias(row: i32, origin: i32, token: i32): void {
 function access(row: i32, token: i32, mode: i32): void {
     if (row == 0 || !managed(localType(row))) return;
     const root = ownerRoot(row);
-    accessFlow(localId(root), token, mode, root != row, borrowParameter(root), effectDomain(localDomain(root)));
+    accessFlow(localId(root), token, mode, root < 0 || root != row, borrowParameter(root), effectDomain(localDomain(root)));
+}
+
+export function setClosureInputs(row: i32, inputs: i32): void { store(8, row, 11, inputs); }
+
+export function keepClosureInputs(inputs: i32, token: i32): void {
+    for (let arg = inputs; arg != 0; arg = word(9, arg, 6)) keepFlow(word(9, arg, 8), token);
+}
+
+export function keepClosureSlot(row: i32, token: i32): void {
+    if (row > 0 && scopedClosure(localType(row))) {
+        keepClosureInputs(word(8, ownerRoot(row), 11), token);
+    }
 }
 
 export function readSlot(row: i32, token: i32): void {
     useFlow(localId(row), token);
-    keepFlow(word(8, row, 7), token);
+    if (row > 0) keepFlow(word(8, row, 7), token);
+    keepClosureSlot(row, token);
     access(row, token, 0);
 }
 

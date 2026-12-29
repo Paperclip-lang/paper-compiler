@@ -84,13 +84,8 @@ test("indirect calls preserve argument ownership, order and the ambient domain",
   assert.equal(run.stdout.replaceAll("\r\n", "\n"), "text\n1\n2\n3\n0\n");
 });
 
-test("indirect calls reject incompatible types, escaping locals and forbidden effects", () => {
+test("indirect calls reject incompatible types and forbidden effects", () => {
   const invalid = [
-    ["capture", `function main(): void {
-        const bias = 1;
-        const f = (n: i32) => n + bias;
-        print(f(3));
-      }`, /cannot capture outer locals/],
     ["arity", `function main(): void { const f = (n: i32) => n; f(); }`, /wrong number of function arguments/],
     ["signature", `function main(): void { const f: (i32) => i32 = (n: bool) => 0; }`, /incompatible type/],
     ["effect", `pure function invoke(f: (i32) => void): void { f(1); }
@@ -129,4 +124,144 @@ test("callback access summaries propagate through a wrapper", () => {
   const result = paper("exclusive", write, "check");
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /read-only alias cannot supply exclusive access/);
+});
+
+test("closures return snapshots and move-owned environments, and support nested capture", () => {
+  const source = `
+    class Item { n: i32; drop(): void { print(this.n); } }
+    function make(initial: i32): closure () => i32 {
+      let n = initial;
+      const snapshot = () => n;
+      n = 100;
+      return move function () { return snapshot() + 1; };
+    }
+    function takeItem(): closure () => i32 {
+      const item = new Item(9);
+      return move () => item.n + 1;
+    }
+    function nested(n: i32): closure () => closure () => i32 {
+      return () => () => n;
+    }
+    function main(): void {
+      const f = make(4);
+      print(f());
+      const g = takeItem();
+      const copied = copy g;
+      print(g());
+      print(copied());
+      print(nested(7)()());
+    }`;
+  for (const opt of ["-O0", "-O2"]) {
+    const run = paper("owning-closures", source, "run", opt);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.replaceAll("\r\n", "\n"), "5\n10\n10\n7\n9\n9\n");
+  }
+  for (const stage of ["hir", "mir"]) {
+    const result = paper("owning-closures", source, "emit-ir", "--stage", stage);
+    assert.equal(result.status, 0, result.stderr);
+    const ir = JSON.parse(result.stdout);
+    assert.ok(ir.functions.some(fn => fn.captures?.some(capture => capture.mode === "move" && capture.name === "item")));
+    assert.ok(ir.functions.some(fn => fn.captures?.some(capture => capture.mode === "snapshot" && capture.name === "n")));
+  }
+});
+
+test("scoped closures borrow through the last call, including through aliases and wrappers", () => {
+  const source = `
+    class Item { n: i32; drop(): void { print(this.n); } }
+    function invoke(f: scoped () => i32): i32 { return f(); }
+    function consume(move item: Item): void {}
+    function branch(flag: bool): void {
+      const item = new Item(7);
+      const f = () => item.n + 1;
+      const alias = f;
+      if (flag) print(invoke(alias));
+      consume(move item);
+    }
+    function main(): void {
+      branch(true);
+      branch(false);
+      const text = "box";
+      print((() => text.length)());
+      print(invoke(() => (text.length as i32)));
+    }`;
+  const run = paper("borrow-closures", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "8\n7\n7\n3\n3\n");
+});
+
+test("moved closure environments use the selected memory domain and are cleaned up", () => {
+  const source = `
+    function take(move text: string): closure () => usize {
+      return move () => text.length;
+    }
+    function main(): void {
+      const storage = new OpaqueMemory();
+      memory (storage) {
+        const f = take("text");
+        const g = copy f;
+        print(f());
+        print(g());
+      }
+      print(memoryLogical(storage));
+    }`;
+  const run = paper("closure-domain", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "4\n4\n0\n");
+});
+
+test("closure ownership rejects invalid escapes, live loan conflicts and moved captures", () => {
+  const cases = [
+    ["escape", `function create(move s: string) { return () => s.length; }`, /scoped closure cannot escape/],
+    ["copy-scoped", `const s = "abc"; const f = () => s.length; const g = copy f;`, /scoped closure cannot be moved or copied/],
+    ["write-capture", `const box = new Item(7); const f = () => { box.n = 2; };`, /captured variables are read-only/],
+    ["use-after-move", `const box = new Item(7); const f = move () => box.n; print(box.n);`, /already moved/],
+    ["live-loan", `const box = new Item(7); const f = () => box.n; box.n = 2; print(f());`, /conflicting access/],
+    ["move-borrowed", `const box = new Item(7); const view = box; const f = move () => view.n;`, /move requires an owning local/],
+    ["later-argument", `const box = new Item(7);
+      print(use(() => box.n, move box));`, /conflicting access/],
+    ["across-await", `await yieldNow();`, /live borrow cannot cross await/],
+    ["drop-effect", `pure function discard(move f: closure () => i32): void {}`, /pure.+io/],
+  ];
+  for (const [name, content, message] of cases) {
+    let source = `
+      class Item { n: i32; drop(): void { print(this.n); } }
+      function use(f: scoped () => i32, move box: Item): i32 { return f(); }
+      function main(): void { ${content} }
+    `;
+    if (name === "escape") source = content + "\nfunction main(): void {}";
+    if (name === "across-await") source = `async function main(): void {
+        const s = "abc";
+        const f = () => s.length;
+        ${content}
+        print(f());
+      }`;
+    if (name === "drop-effect") source = content + `
+        class Item { n: i32; drop(): void { print(this.n); } }
+        function main(): void { const box = new Item(7); discard(move () => box.n); }`;
+    const result = paper(name, source, "check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message, name);
+  }
+});
+
+test("owned closure captures survive suspension and are dropped on task cancellation", () => {
+  const source = `
+    class Message { text: string; drop(): void { print(this.text); } }
+    async function length(move f: closure () => usize): usize {
+      await yieldNow();
+      return f();
+    }
+    async function main(): void {
+      const completed = new Message("done");
+      const f = move () => completed.text.length;
+      const task = length(move f);
+      const result = await task;
+      print(result);
+      const abandoned = new Message("cancelled");
+      const scheduled = length(move () => abandoned.text.length);
+      cancel(scheduled);
+    }`;
+  const run = paper("async-closures", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "done\n4\ncancelled\n");
 });

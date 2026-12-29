@@ -1,3 +1,4 @@
+import { captureName, captureType } from "./symbols";
 import { word, store } from "./platform";
 
 // The current function's statement tree uses table 21. Local declarations
@@ -53,4 +54,18 @@ export function recordIrLocal(row: i32): void {
     store(22, id, 4, root);
     store(22, id, 5, word(8, row, 9));
     store(22, id, 6, word(8, row, 10));
+    store(22, id, 7, 0);
+}
+
+
+export function recordIrCapture(capture: i32, slot: i32): void {
+    if (irStage() == 0) return;
+    store(22, slot, 0, captureName(capture));
+    store(22, slot, 1, captureType(capture));
+    store(22, slot, 2, 0);
+    store(22, slot, 3, 0);
+    store(22, slot, 4, slot);
+    store(22, slot, 5, -1);
+    store(22, slot, 6, 0);
+    store(22, slot, 7, capture);
 }

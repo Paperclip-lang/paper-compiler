@@ -167,7 +167,39 @@ A function type has the form `(ParameterTypes) => ResultType`. Parameter names a
 
 The callee is evaluated before its arguments, which are evaluated from left to right. Borrowing and `move` follow the same rules as named calls. An indirect call takes the union of effects and parameter access requirements of all functions used as values with that signature in the program, including where the compiler cannot narrow the call to a single target.
 
-The current implementation supports non-capturing literals. Refer to an outer value by passing it as a parameter. Async, thread and extern declarations use their dedicated call mechanisms. Function values cannot take concurrency handles as parameters.
+Async, thread and extern declarations use their dedicated call mechanisms. Function values cannot take concurrency handles as parameters.
+
+### 2.6 Captures and closure lifetimes
+
+A literal captures an outer local when its body refers to that name. A copyable local is captured by value at closure creation. A managed local is captured through a shared borrow by default. Write `move` before an arrow or anonymous `function` to transfer ownership of its managed captures once, at creation. Each transfer requires an initialized owning local in the destination memory domain. Copyable captures are snapshots in either form.
+
+```typescript
+function addTo(base: i32): closure (i32) => i32 {
+    return (value: i32) => base + value;
+}
+
+function measured(move text: string): closure () => usize {
+    return move () => text.length;
+}
+
+function measureNow(f: scoped () => usize): usize {
+    return f();
+}
+
+function main(): void {
+    const text = "Paper";
+    print(measureNow(() => text.length));
+    const measure = measured(move text);
+    print(measure());
+    print(addTo(10)(32));
+}
+```
+
+`(T) => R` is the type of a function without an environment. `closure (T) => R` is an owning closure. It follows the usual ownership rules for bindings, parameters and returns. Moving it transfers the environment. Copying it deep-copies the owned captures into the destination domain, subject to the source domain's export policy. Destruction releases owned captures once in reverse capture order. The order of captures is the order in which the literal body first refers to them.
+
+`scoped (T) => R` is a closure with a scoped lifetime. It can be used as a temporary, stored in a `const` local, or passed as a borrowing argument to a synchronous function. A shared capture remains live through the last use of the closure or its aliases, including argument evaluation and the call itself. On paths with no later use, ownership transfers and writes to the original place can proceed. A live capture borrow cannot cross `await`. Scoped closures cannot be moved, copied, returned, stored inside another value or captured by another closure.
+
+Captured places are read-only in the body, including moved captures. Calls can borrow them, or copy them when their type supports copying. Memory managers, concurrency handles and lock guards cannot be captured. Creating a closure with an environment allocates in the current memory domain. Effects include that allocation, the possible call targets and cleanup of owned captures.
 
 ## 3. Type system and inference
 

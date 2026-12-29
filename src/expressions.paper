@@ -5,10 +5,10 @@ import { word, store } from "./platform";
 import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError } from "./lexer";
 import { cursor, seek, currentFile, at, next, accept, need, name, switchKeyword, closingToken } from "./cursor";
-import { callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
+import { scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
          arity, findFunction, findExtension, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
-import { rejectCapture, findLocal, localType, localId, guardMode } from "./scope";
+import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
 
 // Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
 // as an item in an argument or aggregate list.
@@ -37,7 +37,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 43;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43;
 }
 
 export function rootOf(node: i32): i32 {
@@ -137,7 +137,7 @@ function argumentsFor(fn: i32, receiver: i32): i32 {
 function zeroable(ty: i32): bool {
     if (ty <= 0 || managed(ty) || handleType(ty) || ty == instantType()) return false;
     const kind = aggregateKind(ty);
-    if (kind == 11) return false;
+    if (callable(ty)) return false;
     if (kind == 0) return true;
     const row = ty - 14;
     const previous = word(6, row, 10);
@@ -556,6 +556,7 @@ function construct(token: i32): i32 {
 // label belongs to the switch unless it is followed by a return type and arrow.
 function typeEnd(start: i32): i32 {
     let token = start;
+    if ((tokenText(token, "closure") || tokenText(token, "scoped")) && tokenText(token + 1, "(")) token++;
     if (tokenText(token, "(")) {
         const close = closingToken(token, "(", ")");
         if (close == 0) return start;
@@ -588,15 +589,37 @@ function startsArrow(open: i32): bool {
     return tokenText(close + 1, ":") && tokenText(typeEnd(close + 2), "=>");
 }
 
-function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool): i32 {
+function moveLiteral(token: i32): bool {
+    if (tokenText(token + 1, "(")) return startsArrow(token + 1);
+    if (tokenText(token + 1, "function") && tokenText(token + 2, "(")) return true;
+    return tokenKind(token + 1) == 1 && tokenText(token + 2, "=>");
+}
+
+function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves: bool): i32 {
     let fn = literalFunction(token);
     if (fn == 0) {
         if (arrow) seek(token);
-        fn = declareLiteral(token, hint, arrow, single);
+        fn = declareLiteral(token, hint, arrow, single, moves);
         discoverLiteral(fn);
     }
     seek(literalEnd(fn));
-    return make(42, functionValueType(fn, token), token, fn, 0);
+    const ty = functionValueType(fn, token, hint);
+    let inputs = 0;
+    let tail = 0;
+    for (let capture = firstCapture(fn); capture != 0; capture = nextCapture(capture)) {
+        const name = captureName(capture);
+        const row = resolveLocal(name);
+        let value = make(5, localType(row), name, row, 0);
+        if (captureMode(capture) == 2) {
+            value = make(21, localType(row), name, value, 0);
+            requireDomain(value, ambientDomain());
+        }
+        store(9, value, 8, 0);
+        if (tail == 0) inputs = value;
+        else store(9, tail, 6, value);
+        tail = value;
+    }
+    return make(42, ty, token, fn, inputs);
 }
 
 function indirectCall(callee: i32, token: i32): i32 {
@@ -639,9 +662,14 @@ function primary(hint: i32): i32 {
     if (tokenText(token, "yieldNow")) tokenError(token, "use await yieldNow()");
     if (tokenText(token, "true")) return make(3, 1, token, 1, 0);
     if (tokenText(token, "false")) return make(3, 1, token, 0, 0);
-    if (tokenText(token, "function") && at("(")) return functionLiteral(token, hint, false, false);
+    if (tokenText(token, "move") && moveLiteral(token)) {
+        const intro = next();
+        if (tokenText(intro, "function")) return functionLiteral(intro, hint, false, false, true);
+        return functionLiteral(intro, hint, true, !tokenText(intro, "("), true);
+    }
+    if (tokenText(token, "function") && at("(")) return functionLiteral(token, hint, false, false, false);
     if (tokenText(token, "(")) {
-        if (startsArrow(token)) return functionLiteral(token, hint, true, false);
+        if (startsArrow(token)) return functionLiteral(token, hint, true, false, false);
         const value = parse(1, hint);
         need(")");
         return value;
@@ -649,17 +677,16 @@ function primary(hint: i32): i32 {
     if (tokenText(token, "[")) return aggregate(token, hint, true);
     if (tokenText(token, "{")) return aggregate(token, hint, false);
     if (kind == 1) {
-        if (at("=>")) return functionLiteral(token, hint, true, true);
-        const row = findLocal(token);
+        if (at("=>")) return functionLiteral(token, hint, true, true, false);
+        const row = resolveLocal(token);
         if (row == 0) {
-            rejectCapture(token);
             const space = standardNamespace(currentFile(), token);
             if (space != 0) return standardMember(space);
             if (accept("(")) return call(token, hint);
             const fn = findFunction(currentFile(), token);
             if (fn == 0) tokenError(token, "unknown value");
             if (functionResult(fn) < 0) inferFunction(fn, token);
-            return make(42, functionValueType(fn, token), token, fn, 0);
+            return make(42, functionValueType(fn, token, -1), token, fn, 0);
         }
         if (managerType(localType(row))) tokenError(token, "memory managers can only select a memory block or be read by a memory counter");
         return make(5, localType(row), token, row, 0);
@@ -761,11 +788,12 @@ function stringMember(receiver: i32, member: i32): i32 {
 }
 
 function prefix(hint: i32): i32 {
-    if (at("move") || at("copy")) {
+    if ((at("move") && !moveLiteral(cursor())) || at("copy")) {
         const operator = next();
         const value = prefix(hint);
         const ty = nodeType(value);
         if (ty == 0) tokenError(operator, "cannot transfer void");
+        if (scopedClosure(ty)) tokenError(operator, "a scoped closure cannot be moved or copied");
         if (channelType(ty) || sharedType(ty)) tokenError(operator, "shared handles are retained through parameters");
         if (promiseType(ty) && tokenText(operator, "copy")) tokenError(operator, "cannot copy a task");
         if (threadType(ty) && tokenText(operator, "copy")) tokenError(operator, "cannot copy a thread");
@@ -966,6 +994,7 @@ export function expression(hint: i32): i32 {
 
 export function writable(node: i32): void {
     if (nodeKind(node) == 5) {
+        if (nodeA(node) < 0) tokenError(nodeToken(node), "captured variables are read-only");
         if (guardMode(nodeA(node)) == 1) tokenError(nodeToken(node), "cannot write through a read lock");
         return;
     }

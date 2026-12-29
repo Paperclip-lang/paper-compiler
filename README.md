@@ -1,10 +1,12 @@
-# Paper compiler written in Paper
+# Paper compiler
 
-This repository contains a native bootstrap compiler for the Paper language. The scanner, module resolver, type checker, ownership analysis and C emitter are written in Paper. Clang turns the generated C into native code, LLVM text or bitcode.
+This repository is the primary implementation of Paper. The compiler is self-hosted. The scanner, module resolver, type checker, ownership analysis and C emitter are written in Paper. Clang turns the generated C into native code, LLVM text or bitcode.
+
+The [Paper Language and Runtime Specification](specs/SPECIFICATION.md) is maintained here. See [Implemented language](#implemented-language) for current compiler support.
 
 ## Build and verify
 
-Use Linux or Windows x86-64, Node.js 20+ and Clang 17+. On Windows use the LLVM-MinGW driver. Check out [paper-lang](https://github.com/nedobylskiy/paper-lang/tree/paper/compiler-v0.1) beside this repository for the initial compiler. The bootstrap was verified with reference commit `28c398f`.
+Use Linux or Windows x86-64, Node.js 20+ and Clang 17+. On Windows use the LLVM-MinGW driver. Check out [paper-lang](https://github.com/nedobylskiy/paper-lang/tree/paper/compiler-v0.1) beside this repository for the original TypeScript compiler used to seed bootstrap and run differential tests. The bootstrap was verified with reference commit `28c398f`.
 
 ### Linux
 

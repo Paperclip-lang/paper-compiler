@@ -43,7 +43,7 @@ function runtimeArguments(source, target) {
   let features;
   try {
     const header = Buffer.alloc(256);
-    features = new Set(header.subarray(0, readSync(fd, header)).toString().split("\n", 4));
+    features = new Set(header.subarray(0, readSync(fd, header)).toString().split("\n"));
   } finally {
     closeSync(fd);
   }
@@ -53,6 +53,7 @@ function runtimeArguments(source, target) {
     ["P_ASYNC", "async.c"],
     ["P_SYNCHRONIZATION", "synchronization.c"],
     ["P_JSON", "json.c"],
+    ["P_FS", "fs.c"],
   ]) {
     if (!features.has("#define " + define + " 1")) continue;
     args.push(join(root, "runtime", file));

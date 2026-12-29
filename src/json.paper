@@ -1,3 +1,4 @@
+import { fsRecord } from "./fs";
 import { word, store } from "./platform";
 import { size, append } from "./table";
 import { tokenText, tokenError } from "./lexer";
@@ -106,7 +107,7 @@ export function jsonShapeNeeded(ty: i32): bool { return word(18, ty, 0) != 0; }
 
 export function requireJsonShape(ty: i32, token: i32): void {
     const kind = aggregateKind(ty);
-    if (ty != 1 && ty != 14 && !numeric(ty) && jsonRecord(ty) != 1 && kind != 1 && kind != 2 && kind != 4) {
+    if (fsRecord(ty) || (ty != 1 && ty != 14 && !numeric(ty) && jsonRecord(ty) != 1 && kind != 1 && kind != 2 && kind != 4)) {
         tokenError(token, "cannot stringify this type");
     }
     if (jsonShapeNeeded(ty)) return;

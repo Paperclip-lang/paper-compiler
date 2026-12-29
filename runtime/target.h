@@ -113,6 +113,9 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
 #include "domain_target.h"
 #endif
 #include "string_target.h"
+#ifdef P_FS
+#include "fs_target.h"
+#endif
 
 #ifdef P_JSON
 #include "json.h"

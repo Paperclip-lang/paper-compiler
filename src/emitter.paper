@@ -1,3 +1,4 @@
+import { fsEnabled, fsAsyncEnabled, fsRecord, fsFieldName } from "./fs";
 import { effectDomain, memoryEffect } from "./effects";
 import { jsonEnabled, jsonRecord, jsonFieldName, jsonSymbol } from "./json";
 import { emitJsonShapes } from "./json_emit";
@@ -43,7 +44,8 @@ export function variable(prefix: string, id: i32): void {
 
 export function cField(field: i32): void {
     const code = word(7, field, 2);
-    if (code != 0) output(jsonFieldName(code));
+    if (code >= 8) output(fsFieldName(code));
+    else if (code != 0) output(jsonFieldName(code));
     else variable("f", field);
 }
 
@@ -110,7 +112,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44) {
         if (kind == 43) {
             temporary(nodeA(node));
             collectTemporaries(nodeA(node));
@@ -512,6 +514,83 @@ function closureValue(node: i32): void {
     output("&env->base;})");
 }
 
+function fsArgumentField(field: i32): string {
+    if (field == 1) return "path";
+    if (field == 2) return "other";
+    if (field == 3) return "data";
+    if (field == 4) return "number";
+    if (field == 5) return "encoding";
+    if (field == 6) return "flag";
+    if (field == 7) return "mode";
+    if (field == 8) return "recursive";
+    if (field == 9) return "force";
+    return "link_type";
+}
+
+function fsCall(node: i32): void {
+    const operation = nodeA(node);
+    const token = nodeToken(node);
+    const asynchronous = operation < 0;
+    output("PaperFsJob *job=P_fs_job(");
+    if (asynchronous) outputNumber(-operation);
+    else outputNumber(operation);
+    output(",");
+    cSite(token);
+    output(");");
+    for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
+        const field = nodeField(arg);
+        output("job->");
+        output(fsArgumentField(field));
+        output("=");
+        const buffer = managed(nodeType(arg));
+        if (buffer) {
+            if (field == 3) output("(unsigned char *)");
+            output("P_fs_argument(job,");
+        }
+        variable("p_arg", arg);
+        if (buffer) {
+            if (field == 3) output(",true,");
+            else output(",false,");
+            cSite(nodeToken(arg));
+            output(")");
+        }
+        output(";");
+    }
+    const ty = nodeType(node);
+    if (asynchronous) {
+        const result = element(ty);
+        output("P_fs_start(job,");
+        if (result == 0) output("0");
+        else {
+            output("sizeof(");
+            cType(result);
+            output(")");
+        }
+        output(",");
+        if (managed(result)) variable("p_async_drop", result);
+        else output("NULL");
+        output(",");
+        cSite(token);
+        output(");})");
+        return;
+    }
+    output("paper_fs_run(job);");
+    if (ty != 0) {
+        cType(ty);
+        output(" result;");
+    }
+    output("P_fs_result(job,");
+    if (ty == 0) output("NULL,");
+    else output("&result,");
+    emitHome(ambientDomain());
+    output(",");
+    cSite(token);
+    output(");");
+    if (ty == 0) output("(void)0;");
+    else output("result;");
+    output("})");
+}
+
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
     let fn = nodeA(node);
@@ -603,6 +682,10 @@ function cCall(node: i32): void {
     }
     if (nodeKind(node) == 39) {
         jsonCall(node);
+        return;
+    }
+    if (nodeKind(node) == 44) {
+        fsCall(node);
         return;
     }
     const isClock = nodeKind(node) == 18;
@@ -906,6 +989,16 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
     }
     if (kind == 24) effectFlow(memoryEffect(1, 3), token);
     if ((kind == 9 && nodeA(node) < 0) || kind == 16) effectFlow(2, token);
+    if (kind == 44) {
+        effectFlow(2, token);
+        effectFlow(memoryEffect(1, 2), token);
+        let result = ty;
+        if (nodeA(node) < 0) {
+            effectFlow(0, token);
+            result = element(ty);
+        }
+        if (managed(result)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+    }
     if (kind == 18 && nodeA(node) == 3 && !tokenText(token, "between")) effectFlow(6, token);
     if (kind == 27 || kind == 29) effectFlow(1, token);
     if (kind == 28) dropFlow(nodeType(nodeA(node)), 0, token);
@@ -963,7 +1056,7 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -1330,6 +1423,15 @@ function emitAggregate(ty: i32, origin: i32): void {
         return;
     }
     const token = aggregateName(ty);
+    if (fsRecord(ty)) {
+        output("typedef PaperFsStats ");
+        cType(ty);
+        output(";\n_Static_assert(sizeof(PaperFsStats)==40 && _Alignof(PaperFsStats)==8,\"invalid fs stats ABI\");\n");
+        store(6, row, 8, 40);
+        store(6, row, 9, 8);
+        store(6, row, 7, 2);
+        return;
+    }
     if (domainsEnabled() && aggregateKind(ty) == 4) {
         output("typedef PaperSequence *");
         cType(ty);
@@ -1730,6 +1832,8 @@ export function preamble(entry: i32): void {
     if (asyncEnabled()) output("#define P_ASYNC 1\n");
     if (synchronizationEnabled()) output("#define P_SYNCHRONIZATION 1\n");
     if (jsonEnabled()) output("#define P_JSON 1\n");
+    if (fsEnabled()) output("#define P_FS 1\n");
+    if (fsAsyncEnabled()) output("#define P_FS_ASYNC 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");

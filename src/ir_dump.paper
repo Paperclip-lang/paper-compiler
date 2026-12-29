@@ -1,3 +1,4 @@
+import { fsRecord, fsFieldName } from "./fs";
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
@@ -132,6 +133,7 @@ function dumpType(ty: i32): void {
             output(",\"name\":");
             if (jsonRecord(ty) == 1) output("\"JsonValue\"");
             else if (jsonRecord(ty) == 2) output("\"JsonParseResult\"");
+            else if (fsRecord(ty)) output("\"Stats\"");
             else quotedToken(aggregateName(ty));
         } else {
             output(",\"element\":");
@@ -160,6 +162,10 @@ function recordType(ty: i32): void {
         if (jsonRecord(ty) != 0) {
             output("\"");
             output(jsonFieldName(word(7, field, 2)));
+            output("\"");
+        } else if (fsRecord(ty)) {
+            output("\"");
+            output(fsFieldName(word(7, field, 2)));
             output("\"");
         } else quotedToken(fieldName(field));
         output(",\"type\":");
@@ -231,6 +237,7 @@ function expressionKind(kind: i32): string {
     if (kind == 41) return "string";
     if (kind == 42) return "function.value";
     if (kind == 43) return "call.indirect";
+    if (kind == 44) return "fs";
     return "json";
 }
 
@@ -285,6 +292,10 @@ function expression(node: i32): void {
     }
     else if (kind == 43) {
         optionalId("target", a);
+        nodeList("args", b, false);
+    } else if (kind == 44) {
+        output(",\"async\":");
+        jsonBool(a < 0);
         nodeList("args", b, false);
     } else if (kind == 13 || kind == 20) nodeList("items", a, true);
     else if (kind == 10 || kind == 11 || kind == 12 || kind == 22) {

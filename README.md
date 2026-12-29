@@ -86,6 +86,8 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:console` | `console` |
 | `std:time` | `Time`, `Instant`, `Duration` |
 | `std:json` | `JSON`, `JsonValue`, `JsonParseResult` |
+| `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
+| `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
 `Math` provides the constants `PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT1_2` and `SQRT2`. Its functions take and return `f64` and can be called from `pure` functions. The functions are `abs`, `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `floor`, `ceil`, `trunc`, `round`, `min` and `max`. `round` breaks ties toward positive infinity and preserves negative zero. `min` and `max` accept two arguments and propagate NaN.
 
@@ -100,6 +102,21 @@ Import `JSON`, `JsonValue` and `JsonParseResult` from `std:json` or `std`. `JSON
 Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a parsed value. Missing entries return JSON null, and `get` uses the last occurrence of a repeated key. `asString`, `asBool` and `numberText` extract scalar values. `JSON.stringify` produces compact JSON from parsed values, strings, booleans, numbers, supported value structs and arrays. Parsed values preserve number spelling and object key order. Paper integer values serialize exactly, and nonfinite floats serialize as JSON null.
 
 Run the [JSON example](examples/json.paper) with `./bin/paper run examples/json.paper`. JSON values own their text in the active memory domain and follow its export policy. Native builds link the JSON runtime from `paper-lang` at `28c398f` automatically. When manually linking IR or bitcode, include `runtime/json.c` and `runtime/memory.c`.
+
+### Filesystem
+
+`std:fs` follows Node's naming for path-based and whole-file operations. The synchronous methods end in `Sync`. Use `await fs.promises.readFile(path, "utf8")` or import `readFile` from `std:fs/promises` inside an async function. Named imports and aliases work for both forms.
+
+| Methods available in both forms | Options and results |
+| --- | --- |
+| `readFile`, `writeFile`, `appendFile` | `readFile` returns `u8[]` by default, or `string` with `"utf8"`, `"utf-8"` or an inline `{ encoding: "utf8" }` option. Writes accept `string` or `u8[]` and support inline `encoding`, `mode` and `flag` options. Write flags include `w`, `wx`, `a`, `ax` and `r+`. |
+| `readdir`, `mkdir`, `rmdir`, `rm`, `mkdtemp` | `readdir` returns entry names as `string[]` in filesystem order. `mkdir` accepts a numeric mode or inline `recursive` and `mode` options and returns `void`. `rmdir` removes an empty directory. `rm` accepts inline `recursive` and `force` options. `mkdtemp` returns the created directory path. |
+| `stat`, `lstat`, `access`, `realpath` | `Stats` exposes `size`, `mode`, `atimeMs`, `mtimeMs`, `ctimeMs` and the methods `isFile()`, `isDirectory()`, `isSymbolicLink()`. `access` accepts `F_OK`, `R_OK`, `W_OK` and `X_OK` from `fs.constants`. |
+| `rename`, `copyFile`, `unlink`, `truncate`, `link`, `readlink`, `symlink` | `copyFile` accepts `fs.constants.COPYFILE_EXCL`. `truncate` takes an optional length in bytes and defaults to zero. `symlink` accepts an optional `"file"` or `"dir"` type for Windows. |
+
+`fs.existsSync(path)` returns a Boolean. Other failures terminate with a source-located diagnostic containing the error code, operation and path. On Windows, creating symbolic links requires the appropriate system permission. Synchronous methods block the caller. Asynchronous methods copy their arguments at submission, run on OS workers and return Paper's linear `Promise<T>`. Cancelling a task discards its result after the submitted filesystem operation finishes.
+
+Run the [filesystem example](examples/fs.paper) with `./bin/paper run examples/fs.paper`. Native builds link the filesystem runtime automatically. For manual C or LLVM linking, include `runtime/fs.c` and `runtime/memory.c`. Async filesystem methods also need `runtime/async.c` and `runtime/synchronization.c`, with `-pthread` on Linux.
 
 ### Effect analysis and IR
 

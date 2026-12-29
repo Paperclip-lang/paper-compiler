@@ -6,6 +6,7 @@
 
 #include <stdalign.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,6 +47,8 @@ struct Thread {
     void (*run)(void *);
     void *frame;
     size_t result_size;
+    bool observed;
+    atomic_bool done;
 };
 
 static void fail(const char *at, const char *message) {
@@ -144,6 +147,41 @@ void *paper_thread_frame_new(size_t size, const char *at) {
     return allocate(size, at);
 }
 
+// Observed workers signal the async executor without touching its task queue.
+static uint64_t worker_progress;
+#ifdef _WIN32
+static SRWLOCK worker_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE worker_changed = CONDITION_VARIABLE_INIT;
+static void lock_workers(void) { AcquireSRWLockExclusive(&worker_lock); }
+static void unlock_workers(void) { ReleaseSRWLockExclusive(&worker_lock); }
+static void wait_workers(void) { SleepConditionVariableSRW(&worker_changed, &worker_lock, INFINITE, 0); }
+static void signal_workers(void) { WakeAllConditionVariable(&worker_changed); }
+#else
+static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t worker_changed = PTHREAD_COND_INITIALIZER;
+static void lock_workers(void) { pthread_mutex_lock(&worker_lock); }
+static void unlock_workers(void) { pthread_mutex_unlock(&worker_lock); }
+static void wait_workers(void) { pthread_cond_wait(&worker_changed, &worker_lock); }
+static void signal_workers(void) { pthread_cond_broadcast(&worker_changed); }
+#endif
+
+uint64_t paper_thread_progress(void) {
+    lock_workers();
+    uint64_t progress = worker_progress;
+    unlock_workers();
+    return progress;
+}
+
+void paper_thread_wait_progress(uint64_t progress) {
+    lock_workers();
+    while (worker_progress == progress) wait_workers();
+    unlock_workers();
+}
+
+int paper_thread_ready(Thread *thread) {
+    return atomic_load_explicit(&thread->done, memory_order_acquire);
+}
+
 #ifdef _WIN32
 static unsigned __stdcall run_thread(void *argument) {
 #else
@@ -151,14 +189,23 @@ static void *run_thread(void *argument) {
 #endif
     Thread *thread = argument;
     thread->run(thread->frame);
+    if (thread->observed) {
+        lock_workers();
+        atomic_store_explicit(&thread->done, true, memory_order_release);
+        worker_progress++;
+        signal_workers();
+        unlock_workers();
+    }
     return 0;
 }
 
-Thread *paper_thread_start(void *frame, void (*run)(void *), size_t result_size, const char *at) {
+static Thread *start_thread(void *frame, void (*run)(void *), size_t result_size, bool observed, const char *at) {
     Thread *thread = allocate(sizeof(Thread), at);
     thread->frame = frame;
     thread->run = run;
     thread->result_size = result_size;
+    thread->observed = observed;
+    atomic_init(&thread->done, false);
 #ifdef _WIN32
     thread->os_thread = (HANDLE)_beginthreadex(NULL, 0, run_thread, thread, 0, NULL);
     if (!thread->os_thread) fail(at, "cannot create OS thread");
@@ -166,6 +213,14 @@ Thread *paper_thread_start(void *frame, void (*run)(void *), size_t result_size,
     if (pthread_create(&thread->os_thread, NULL, run_thread, thread)) fail(at, "cannot create OS thread");
 #endif
     return thread;
+}
+
+Thread *paper_thread_start(void *frame, void (*run)(void *), size_t result_size, const char *at) {
+    return start_thread(frame, run, result_size, false, at);
+}
+
+Thread *paper_thread_start_observed(void *frame, void (*run)(void *), const char *at) {
+    return start_thread(frame, run, 0, true, at);
 }
 
 void paper_thread_join(Thread *thread, void *result, const char *at) {

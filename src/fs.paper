@@ -1,0 +1,106 @@
+import { word, store } from "./platform";
+import { size, append } from "./table";
+import { tokenByte, tokenEnd, tokenStart, tokenText } from "./lexer";
+import { enableDomains } from "./domains";
+
+export function fsEnabled(): bool { return word(0, 10, 0) != 0; }
+export function fsAsyncEnabled(): bool { return word(0, 10, 1) != 0; }
+export function fsStats(): i32 { return word(0, 10, 2); }
+export function fsRecord(ty: i32): bool { return ty != 0 && ty == fsStats(); }
+
+export function enableFs(asynchronous: bool): void {
+    store(0, 10, 0, 1);
+    enableDomains();
+    if (asynchronous) store(0, 10, 1, 1);
+}
+
+function statsField(code: i32, ty: i32): void {
+    const field = append(7);
+    store(7, field, 1, ty);
+    store(7, field, 2, code);
+}
+
+export function ensureFsStats(token: i32): i32 {
+    if (fsStats() != 0) return fsStats();
+    enableFs(false);
+    const row = append(6);
+    store(6, row, 0, 1);
+    store(6, row, 1, token);
+    store(6, row, 4, 8);
+    store(6, row, 5, size(7) + 1);
+    store(0, 10, 2, row + 14);
+    statsField(8, 9);
+    statsField(9, 13);
+    statsField(10, 13);
+    statsField(11, 13);
+    statsField(12, 8);
+    statsField(13, 1);
+    statsField(14, 1);
+    statsField(15, 1);
+    return row + 14;
+}
+
+export function fsFieldName(code: i32): string {
+    if (code == 8) return "size";
+    if (code == 9) return "atimeMs";
+    if (code == 10) return "mtimeMs";
+    if (code == 11) return "ctimeMs";
+    if (code == 12) return "mode";
+    if (code == 13) return "isFile";
+    if (code == 14) return "isDirectory";
+    return "isSymbolicLink";
+}
+
+// Operation IDs match PaperFsOperation in runtime/fs.h.
+export function fsName(op: i32): string {
+    if (op == 1) return "readFile";
+    if (op == 2) return "writeFile";
+    if (op == 3) return "appendFile";
+    if (op == 4) return "exists";
+    if (op == 5) return "access";
+    if (op == 6) return "mkdir";
+    if (op == 7) return "rmdir";
+    if (op == 8) return "rm";
+    if (op == 9) return "readdir";
+    if (op == 10) return "stat";
+    if (op == 11) return "lstat";
+    if (op == 12) return "rename";
+    if (op == 13) return "copyFile";
+    if (op == 14) return "unlink";
+    if (op == 15) return "truncate";
+    if (op == 16) return "realpath";
+    if (op == 17) return "mkdtemp";
+    if (op == 18) return "link";
+    if (op == 19) return "readlink";
+    if (op == 20) return "symlink";
+    return "";
+}
+
+export function fsMethod(token: i32, asynchronous: bool): i32 {
+    const length = tokenEnd(token) - tokenStart(token);
+    let prefix = length;
+    if (!asynchronous) {
+        prefix -= 4;
+        if (prefix < 1 || tokenByte(token, prefix) != 83 || tokenByte(token, prefix + 1) != 121 ||
+            tokenByte(token, prefix + 2) != 110 || tokenByte(token, prefix + 3) != 99) return 0;
+    }
+    for (let op = 1; op <= 20; op++) {
+        if (asynchronous && op == 4) continue;
+        const method = fsName(op);
+        if ((prefix as usize) != method.length) continue;
+        let equal = true;
+        for (let i = 0; i < prefix; i++) {
+            if (tokenByte(token, i) != (method[i] as i32)) equal = false;
+        }
+        if (equal) return op;
+    }
+    return 0;
+}
+
+export function fsConstant(token: i32): i32 {
+    if (tokenText(token, "F_OK")) return 0;
+    if (tokenText(token, "X_OK") || tokenText(token, "COPYFILE_EXCL")) return 1;
+    if (tokenText(token, "W_OK")) return 2;
+    if (tokenText(token, "R_OK")) return 4;
+    return -1;
+}

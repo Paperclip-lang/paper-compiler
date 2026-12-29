@@ -10,6 +10,7 @@ struct Task {
     void *frame, *result;
     size_t result_size;
     Step step;
+    void (*wait)(void *);
     Drop drop_result;
     int queued, done;
 };
@@ -71,6 +72,10 @@ void *paper_task_frame(Task *task) {
     return task->frame;
 }
 
+void paper_task_set_wait(Task *task, void (*wait)(void *)) {
+    task->wait = wait;
+}
+
 void paper_task_drop(Task *task) {
     if (!task) return;
     unlink_task(task);
@@ -96,7 +101,14 @@ int paper_task_take(Task **owner, void *result) {
 int paper_task_run(Task *root, void *result, const char *site) {
     size_t idle = 0;
     // Poll in FIFO order. Retrying a blocked task does not count as progress.
-    while (!root->done && !closed_receive && first && idle < queued) {
+    while (!root->done && !closed_receive && first) {
+        if (idle >= queued) {
+            Task *pending = first;
+            while (pending && !pending->wait) pending = pending->next;
+            if (!pending) break;
+            pending->wait(pending->frame);
+            idle = 0;
+        }
         Task *task = first;
         unlink_task(task);
         size_t before = generation;

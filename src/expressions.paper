@@ -1,3 +1,4 @@
+import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction, discoverLiteral } from "./statements";
@@ -37,7 +38,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44;
 }
 
 export function rootOf(node: i32): i32 {
@@ -389,6 +390,114 @@ function jsonMember(method: i32): i32 {
     return make(39, jsonReturnType(operation), method, operation, first);
 }
 
+function fsArgument(tail: i32, arg: i32, field: i32): i32 {
+    if (tail != 0) store(9, tail, 6, arg);
+    store(9, arg, 7, field);
+    return arg;
+}
+
+function fsOption(op: i32, token: i32): i32 {
+    if ((op <= 3 || op == 9 || op == 16 || op == 19) && tokenText(token, "encoding")) return 5;
+    if ((op == 2 || op == 3) && tokenText(token, "flag")) return 6;
+    if ((op == 2 || op == 3 || op == 6) && tokenText(token, "mode")) return 7;
+    if ((op == 6 || op == 8) && tokenText(token, "recursive")) return 8;
+    if (op == 8 && tokenText(token, "force")) return 9;
+    tokenError(token, "unsupported fs option for this method");
+    return 0;
+}
+
+function fsOptions(op: i32, previous: i32): bool {
+    let tail = previous;
+    let text = false;
+    while (!at("}")) {
+        const key = name();
+        const field = fsOption(op, key);
+        for (let arg = nodeNext(previous); arg != 0; arg = nodeNext(arg)) {
+            if (nodeField(arg) == field) tokenError(key, "duplicate fs option");
+        }
+        need(":");
+        let ty = 14;
+        if (field == 7) ty = 8;
+        if (field == 8 || field == 9) ty = 1;
+        tail = fsArgument(tail, expression(ty), field);
+        if (field == 5) text = true;
+        if (!accept(",")) break;
+    }
+    need("}");
+    return text;
+}
+
+function fsCall(op: i32, asynchronous: bool, token: i32): i32 {
+    if (asynchronous) {
+        requireAsync(token, "fs promises require an async function");
+        enableSynchronization();
+    }
+    enableFs(asynchronous);
+    need("(");
+    const head = fsArgument(0, expression(14), 1);
+    let tail = head;
+    if (op == 12 || op == 13 || op == 18 || op == 20) {
+        need(",");
+        tail = fsArgument(tail, expression(14), 2);
+    }
+    if (op == 2 || op == 3) {
+        need(",");
+        const bytes = arrayType(6, -1, token);
+        let hint = -1;
+        if (tokenText(ungroupedToken(), "[")) hint = bytes;
+        const data = expression(hint);
+        if (nodeType(data) != 14 && nodeType(data) != bytes) tokenError(nodeToken(data), "fs data must be string or u8[]");
+        tail = fsArgument(tail, data, 3);
+    }
+    let text = false;
+    if (accept(",") && !at(")")) {
+        if (op == 5 || op == 13) fsArgument(tail, expression(4), 4);
+        else if (op == 15) fsArgument(tail, expression(9), 4);
+        else if (op == 20) fsArgument(tail, expression(14), 10);
+        else if (accept("{")) text = fsOptions(op, tail);
+        else if (op <= 3 || op == 9 || op == 16 || op == 19) {
+            fsArgument(tail, expression(14), 5);
+            text = true;
+        } else if (op == 6) fsArgument(tail, expression(8), 7);
+        else tokenError(cursor(), "unexpected fs argument");
+        accept(",");
+    }
+    need(")");
+    let result = 0;
+    if (op == 1) {
+        if (text) result = 14;
+        else result = arrayType(6, -1, token);
+    } else if (op == 4) result = 1;
+    else if (op == 9) result = arrayType(14, -1, token);
+    else if (op == 10 || op == 11) result = ensureFsStats(token);
+    else if (op == 16 || op == 17 || op == 19) result = 14;
+    if (asynchronous) return make(44, containerType(5, result, 0, token), token, -op, head);
+    return make(44, result, token, op, head);
+}
+
+function fsMember(initialSpace: i32): i32 {
+    let space = initialSpace;
+    need(".");
+    let member = name();
+    if (space == 9 && tokenText(member, "promises")) {
+        space = 10;
+        need(".");
+        member = name();
+    } else if (space == 9 && tokenText(member, "constants")) {
+        space = 12;
+        need(".");
+        member = name();
+    }
+    if (space == 12) {
+        const value = fsConstant(member);
+        if (value < 0) tokenError(member, "unknown fs constant");
+        return make(40, 4, member, value, 0);
+    }
+    const op = fsMethod(member, space == 10);
+    if (op == 0) tokenError(member, "unknown fs method");
+    return fsCall(op, space == 10, member);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -681,6 +790,9 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 200) return fsCall(space - 200, true, token);
+            if (space >= 100) return fsCall(space - 100, false, token);
+            if (space == 9 || space == 10 || space == 12) return fsMember(space);
             if (space != 0) return standardMember(space);
             if (accept("(")) return call(token, hint);
             const fn = findFunction(currentFile(), token);
@@ -849,8 +961,13 @@ function prefix(hint: i32): i32 {
                 const kind = aggregateKind(ty);
                 let field = 0;
                 if (kind == 1 || kind == 3) field = findField(ty, member);
-                if (field != 0) value = make(10, fieldType(field), member, value, field);
-                else {
+                if (field != 0) {
+                    if (fsRecord(ty) && word(7, field, 2) >= 13) {
+                        need("(");
+                        need(")");
+                    }
+                    value = make(10, fieldType(field), member, value, field);
+                } else {
                     let extension = 0;
                     if (at("(")) extension = findExtension(currentFile(), member, ty);
                     if (extension == 0) {
@@ -1000,6 +1117,9 @@ export function writable(node: i32): void {
     }
     if (nodeKind(node) == 10 || (nodeKind(node) == 11 && nodeType(nodeA(node)) != 14)) {
         if (jsonRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "JSON values and parse results are read-only");
+        if (nodeKind(node) == 10 && fsRecord(nodeType(nodeA(node))) && word(7, nodeB(node), 2) >= 13) {
+            tokenError(nodeToken(node), "assignment requires a writable place");
+        }
         writable(nodeA(node));
         return;
     }

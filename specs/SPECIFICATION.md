@@ -357,6 +357,14 @@ An async function lowers to a state machine with owned frame fields for values t
 
 Scheduling, timers, event loops and I/O executors are replaceable runtime/library services. The language only requires the async semantic contract used by that program; a target without an executor cannot link code requiring it rather than quietly reinterpret semantics.
 
+### 6.3 Filesystem I/O
+
+The `std:fs` module provides Node-style synchronous path operations and an asynchronous namespace imported through `fs.promises` or `std:fs/promises`. Operations have the `io` effect. The asynchronous forms also have the `async` effect and produce linear promises. An operation snapshots its path, options and input bytes before submission. OS workers operate on private native buffers. The Paper executor materializes the result in its default domain after completion, while synchronous calls use the selected domain.
+
+Paths are UTF-8 strings relative to the process working directory or absolute paths. The implementation uses wide path APIs on Windows. A path containing a NUL byte is invalid. File data can contain any byte. Reading with UTF-8 encoding replaces malformed sequences with U+FFFD. Ordinary filesystem failures terminate with a source-located runtime error. The existence predicate returns false on failure.
+
+The scheduler may wait for worker progress after all runnable tasks have blocked. Cancelling an asynchronous filesystem task waits for the submitted operation to finish and releases its native buffers. Operations that modify the filesystem may take effect even if their result is cancelled. Recursive removal handles symbolic links as directory entries without traversing their targets. Operation names, available options and an executable example are listed in the [filesystem documentation](../README.md#filesystem).
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

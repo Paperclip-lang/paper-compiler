@@ -1,3 +1,4 @@
+import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
 import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerKind, counterKind } from "./domains";
 import { word, store, fileCount, openImport } from "./platform";
@@ -234,6 +235,8 @@ export function findField(ty: i32, token: i32): i32 {
         if (jsonRecord(ty) != 0) {
             const code = word(7, field, 2);
             if (code > 1 && tokenText(token, jsonFieldName(code))) return field;
+        } else if (fsRecord(ty)) {
+            if (tokenText(token, fsFieldName(word(7, field, 2)))) return field;
         } else if (sameToken(token, fieldName(field))) return field;
     }
     return 0;
@@ -249,7 +252,7 @@ function directFunction(file: i32, token: i32, exported: bool): i32 {
 function directType(file: i32, token: i32, exported: bool): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
-        if (jsonRecord(ty) != 0) continue;
+        if (jsonRecord(ty) != 0 || fsRecord(ty)) continue;
         if ((aggregateKind(ty) == 1 || aggregateKind(ty) == 3) && word(6, row, 2) == file &&
             (!exported || word(6, row, 6) != 0) && sameToken(token, aggregateName(ty))) return ty;
     }
@@ -300,6 +303,7 @@ function findType(file: i32, token: i32): i32 {
         if (space == 5) return durationType();
         if (space == 7) return jsonValueType();
         if (space == 8) return jsonResultType();
+        if (space == 11) return fsStats();
         return 0;
     }
     return directType(word(3, alias, 1), word(3, alias, 2), true);
@@ -341,7 +345,9 @@ function readImport(): void {
     const console = stringToken(path, "std:console");
     const time = stringToken(path, "std:time");
     const json = stringToken(path, "std:json");
-    if (both || math || console || time || json) {
+    const fs = stringToken(path, "std:fs");
+    const fsPromises = stringToken(path, "std:fs/promises");
+    if (both || math || console || time || json || fs || fsPromises) {
         if (extensionImport) tokenError(path, "extension imports require an exported Paper function");
         for (let row = begin; row <= size(3); row++) {
             const imported = word(3, row, 2);
@@ -357,6 +363,18 @@ function readImport(): void {
             } else if ((both || json) && tokenText(imported, "JsonParseResult")) {
                 ensureJsonTypes(imported);
                 store(3, row, 4, 8);
+            } else if ((both || fs) && tokenText(imported, "fs")) store(3, row, 4, 9);
+            else if ((fs || fsPromises) && tokenText(imported, "promises")) store(3, row, 4, 10);
+            else if ((fs || fsPromises) && tokenText(imported, "Stats")) {
+                ensureFsStats(imported);
+                store(3, row, 4, 11);
+            } else if (fs && tokenText(imported, "constants")) store(3, row, 4, 12);
+            else if (fs || fsPromises) {
+                const op = fsMethod(imported, fsPromises);
+                if (op == 0) tokenError(imported, "symbol is not available in this standard module");
+                let base = 100;
+                if (fsPromises) base = 200;
+                store(3, row, 4, base + op);
             } else tokenError(imported, "symbol is not available in this standard module");
             store(3, row, 1, -1);
         }
@@ -803,7 +821,7 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
 
 export function resolveSignatures(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (jsonRecord(ty) == 0 && (aggregateKind(ty) == 1 || aggregateKind(ty) == 3)) readFields(ty);
+        if (jsonRecord(ty) == 0 && !fsRecord(ty) && (aggregateKind(ty) == 1 || aggregateKind(ty) == 3)) readFields(ty);
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);
     for (let row = 1; row <= size(3); row++) {

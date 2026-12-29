@@ -1,4 +1,7 @@
 #include "paper_http.h"
+#include "paper_tls.h"
+
+#include <stdatomic.h>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -14,6 +17,12 @@ enum {
 
 typedef struct {
     PaperSocket *socket;
+    PaperTls *tls;
+    atomic_size_t references;
+} Connection;
+
+typedef struct {
+    Connection *connection;
     const char *at;
     char data[8192];
     size_t begin, end;
@@ -31,7 +40,7 @@ typedef struct {
 
 struct PaperHttpInput { Reader reader; Body body; };
 struct PaperHttpOutput {
-    PaperSocket *socket;
+    Connection *connection;
     char *method;
     bool ended, received;
 };
@@ -44,10 +53,46 @@ static _Noreturn void protocol_error(const char *at, const char *error) {
 typedef struct {
     char *host, *authority, *target;
     int port;
+    bool secure;
 } Url;
 
 static _Noreturn void no_memory(const char *at) {
     protocol_error(at, "out of memory");
+}
+
+static Connection *own_connection(PaperSocket *socket, PaperTls *tls, const char *at) {
+    Connection *connection = malloc(sizeof(*connection));
+    if (!connection) no_memory(at);
+    connection->socket = socket;
+    connection->tls = tls;
+    atomic_init(&connection->references, 1);
+    return connection;
+}
+
+static Connection *plain_connection(PaperSocket *socket, const char *at) {
+    paper_net_retain(socket);
+    return own_connection(socket, NULL, at);
+}
+
+static void retain_connection(Connection *connection) {
+    atomic_fetch_add_explicit(&connection->references, 1, memory_order_relaxed);
+}
+
+static void release_connection(Connection *connection) {
+    if (atomic_fetch_sub_explicit(&connection->references, 1, memory_order_acq_rel) != 1) return;
+    if (connection->tls) paper_tls_close(connection->tls);
+    paper_net_release(connection->socket);
+    free(connection);
+}
+
+static size_t read_connection(Connection *connection, char *data, size_t limit, const char *at) {
+    if (connection->tls) return paper_tls_read(connection->tls, data, limit, at);
+    return paper_net_read(connection->socket, data, limit, at);
+}
+
+static void write_connection(Connection *connection, const char *data, size_t length, const char *at) {
+    if (connection->tls) paper_tls_write(connection->tls, data, length, at);
+    else paper_net_write(connection->socket, data, length, at);
 }
 
 static bool append(PaperHttpBytes *bytes, const char *data, size_t size, size_t limit, const char *at) {
@@ -132,11 +177,15 @@ static void free_url(Url url) {
 }
 
 static const char *parse_url(const char *input, Url *url, const char *at) {
-    static const char scheme[] = "http://";
     size_t n = strlen(input);
-    if (n > LINE_LIMIT || n < sizeof(scheme) || !same(input, sizeof(scheme) - 1, scheme))
-        return "expected an http:// URL";
-    const char *authority = input + sizeof(scheme) - 1;
+    if (n > LINE_LIMIT) return "HTTP URL exceeds limit";
+    size_t prefix;
+    if (n >= 8 && same(input, 8, "https://")) {
+        url->secure = true;
+        prefix = 8;
+    } else if (n >= 7 && same(input, 7, "http://")) prefix = 7;
+    else return "expected an http:// or https:// URL";
+    const char *authority = input + prefix;
     const char *tail = authority + strcspn(authority, "/?#");
     if (authority == tail) return "URL is missing a host";
     const char *host = authority, *end = tail, *port = NULL;
@@ -161,7 +210,7 @@ static const char *parse_url(const char *input, Url *url, const char *at) {
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
               (*authority == '[' && c == ':'))) return "invalid URL host";
     }
-    url->port = 80;
+    url->port = url->secure ? 443 : 80;
     if (port) {
         size_t length = (size_t)(tail - port);
         char digits[6];
@@ -189,7 +238,7 @@ static const char *parse_url(const char *input, Url *url, const char *at) {
 static size_t available(Reader *reader) {
     if (reader->begin == reader->end) {
         reader->begin = 0;
-        reader->end = paper_net_read(reader->socket, reader->data, sizeof(reader->data), reader->at);
+        reader->end = read_connection(reader->connection, reader->data, sizeof(reader->data), reader->at);
     }
     return reader->end - reader->begin;
 }
@@ -370,7 +419,7 @@ static const char *buffer_body(Reader *reader, Body *body, PaperHttpBytes *bytes
 static PaperHttpInput *stream_body(Reader *reader, Body body) {
     PaperHttpInput *input = malloc(sizeof(*input));
     if (!input) no_memory(reader->at);
-    paper_net_retain(reader->socket);
+    retain_connection(reader->connection);
     *input = (PaperHttpInput){*reader, body};
     return input;
 }
@@ -393,7 +442,7 @@ size_t paper_http_stream_read(void *state, char *data, size_t limit, const char 
 void paper_http_input_drop(void *state) {
     if (!state) return;
     PaperHttpInput *input = state;
-    paper_net_release(input->reader.socket);
+    release_connection(input->reader.connection);
     free(input);
 }
 
@@ -401,8 +450,8 @@ static bool http_version(const char *text) {
     return !strcmp(text, "HTTP/1.1") || !strcmp(text, "HTTP/1.0");
 }
 
-static PaperHttpMessage read_request(PaperSocket *socket, PaperHttpInput **input, const char *at) {
-    Reader reader = {.socket = socket, .at = at};
+static PaperHttpMessage read_request(Connection *connection, PaperHttpInput **input, const char *at) {
+    Reader reader = {.connection = connection, .at = at};
     PaperHttpMessage message = {0};
     char line[LINE_LIMIT + 1];
     size_t size;
@@ -435,12 +484,15 @@ static PaperHttpMessage read_request(PaperSocket *socket, PaperHttpInput **input
     return message;
 }
 
-PaperHttpMessage paper_http_read_request(PaperSocket *socket, const char *at) {
-    return read_request(socket, NULL, at);
+PaperHttpMessage paper_http_read_request_stream(PaperSocket *socket, PaperHttpInput **body, const char *at) {
+    Connection *connection = plain_connection(socket, at);
+    PaperHttpMessage message = read_request(connection, body, at);
+    release_connection(connection);
+    return message;
 }
 
-PaperHttpMessage paper_http_read_request_stream(PaperSocket *socket, PaperHttpInput **body, const char *at) {
-    return read_request(socket, body, at);
+PaperHttpMessage paper_http_read_request(PaperSocket *socket, const char *at) {
+    return paper_http_read_request_stream(socket, NULL, at);
 }
 
 static bool response_status(char *line, size_t size, int *status) {
@@ -506,7 +558,7 @@ static const char *write_headers(PaperHttpBytes *envelope, char *const *headers,
     return NULL;
 }
 
-static PaperSocket *open_request(const char *method, const char *url, size_t length, enum OutFraming framing,
+static Connection *open_request(const char *method, const char *url, size_t length, enum OutFraming framing,
                                  char *const *headers, size_t count, const char **error, const char *at) {
     size_t method_size = strlen(method);
     if (method_size > 64 || !token(method, method_size) || same(method, method_size, "CONNECT")) {
@@ -528,19 +580,24 @@ static PaperSocket *open_request(const char *method, const char *url, size_t len
             *error = write_headers(&envelope, headers, count, length, framing, at);
         }
     }
-    PaperSocket *socket = NULL;
+    Connection *connection = NULL;
     if (!*error) {
-        socket = paper_net_open(parsed.host, parsed.port, PAPER_NET_CONNECT, at);
-        paper_net_write(socket, envelope.data, envelope.length, at);
+        PaperSocket *socket = paper_net_open(parsed.host, parsed.port, PAPER_NET_CONNECT, at);
+        PaperTls *tls = parsed.secure ? paper_tls_connect(socket, parsed.host, error) : NULL;
+        if (*error) paper_net_release(socket);
+        else {
+            connection = own_connection(socket, tls, at);
+            write_connection(connection, envelope.data, envelope.length, at);
+        }
     }
     free(envelope.data);
     free_url(parsed);
-    return socket;
+    return connection;
 }
 
-static PaperHttpMessage response_from(PaperSocket *socket, const char *method, PaperHttpInput **body, const char *at) {
+static PaperHttpMessage response_from(Connection *connection, const char *method, PaperHttpInput **body, const char *at) {
     PaperHttpMessage message = {0};
-    Reader reader = {.socket = socket, .at = at};
+    Reader reader = {.connection = connection, .at = at};
     message.error = read_response(&reader, &message, method, body);
     if (message.error) message.status = 0;
     return message;
@@ -553,21 +610,21 @@ PaperHttpMessage paper_http_request(const char *method, const char *url, const c
         message.error = "HTTP body exceeds limit";
         return message;
     }
-    PaperSocket *socket = open_request(method, url, length, CONTENT_LENGTH, headers, count, &message.error, at);
-    if (!socket) return message;
-    if (length) paper_net_write(socket, body, length, at);
-    message = response_from(socket, method, NULL, at);
-    paper_net_release(socket);
+    Connection *connection = open_request(method, url, length, CONTENT_LENGTH, headers, count, &message.error, at);
+    if (!connection) return message;
+    if (length) write_connection(connection, body, length, at);
+    message = response_from(connection, method, NULL, at);
+    release_connection(connection);
     return message;
 }
 
 PaperHttpMessage paper_http_get_stream(const char *url, char *const *headers, size_t count,
                                       PaperHttpInput **body, const char *at) {
     PaperHttpMessage message = {0};
-    PaperSocket *socket = open_request("GET", url, 0, CONTENT_LENGTH, headers, count, &message.error, at);
-    if (!socket) return message;
-    message = response_from(socket, "GET", body, at);
-    paper_net_release(socket);
+    Connection *connection = open_request("GET", url, 0, CONTENT_LENGTH, headers, count, &message.error, at);
+    if (!connection) return message;
+    message = response_from(connection, "GET", body, at);
+    release_connection(connection);
     return message;
 }
 
@@ -615,19 +672,19 @@ const char *paper_http_respond(PaperSocket *socket, int status, const char *body
     return error;
 }
 
-static PaperHttpOutput *stream_output(PaperSocket *socket, char *method, const char *at) {
+static PaperHttpOutput *stream_output(Connection *connection, char *method, const char *at) {
     PaperHttpOutput *output = malloc(sizeof(*output));
     if (!output) no_memory(at);
-    *output = (PaperHttpOutput){.socket = socket, .method = method};
+    *output = (PaperHttpOutput){.connection = connection, .method = method};
     return output;
 }
 
 PaperHttpOutput *paper_http_open_request(const char *method, const char *url,
                                         char *const *headers, size_t count, const char *at) {
     const char *error;
-    PaperSocket *socket = open_request(method, url, 0, CHUNKED, headers, count, &error, at);
+    Connection *connection = open_request(method, url, 0, CHUNKED, headers, count, &error, at);
     if (error) protocol_error(at, error);
-    return stream_output(socket, duplicate(method, strlen(method), at), at);
+    return stream_output(connection, duplicate(method, strlen(method), at), at);
 }
 
 PaperHttpOutput *paper_http_respond_stream(PaperSocket *socket, int status,
@@ -635,8 +692,7 @@ PaperHttpOutput *paper_http_respond_stream(PaperSocket *socket, int status,
     if (bodyless(status)) protocol_error(at, "this HTTP response status cannot carry a streamed body");
     const char *error = send_response_headers(socket, status, 0, CHUNKED, headers, count, at);
     if (error) protocol_error(at, error);
-    paper_net_retain(socket);
-    return stream_output(socket, NULL, at);
+    return stream_output(plain_connection(socket, at), NULL, at);
 }
 
 void paper_http_stream_write(void *state, const char *data, size_t length, const char *at) {
@@ -644,21 +700,21 @@ void paper_http_stream_write(void *state, const char *data, size_t length, const
     if (!length) return;
     char line[sizeof(length) * 2 + 3];
     int count = snprintf(line, sizeof(line), "%zx\r\n", length);
-    paper_net_write(output->socket, line, (size_t)count, at);
-    paper_net_write(output->socket, data, length, at);
-    paper_net_write(output->socket, "\r\n", 2, at);
+    write_connection(output->connection, line, (size_t)count, at);
+    write_connection(output->connection, data, length, at);
+    write_connection(output->connection, "\r\n", 2, at);
 }
 
 void paper_http_stream_end(void *state, const char *at) {
     PaperHttpOutput *output = state;
-    paper_net_write(output->socket, "0\r\n\r\n", 5, at);
+    write_connection(output->connection, "0\r\n\r\n", 5, at);
     output->ended = true;
-    if (!output->method) paper_net_shutdown(output->socket, at);
+    if (!output->method) paper_net_shutdown(output->connection->socket, at);
 }
 
 void paper_http_output_drop(void *state) {
     PaperHttpOutput *output = state;
-    paper_net_release(output->socket);
+    release_connection(output->connection);
     free(output->method);
     free(output);
 }
@@ -667,7 +723,7 @@ PaperHttpMessage paper_http_read_response_stream(PaperHttpOutput *output, PaperH
     if (!output->method || !output->ended || output->received)
         protocol_error(at, "readResponse requires a finished upload whose response has not been read");
     output->received = true;
-    return response_from(output->socket, output->method, body, at);
+    return response_from(output->connection, output->method, body, at);
 }
 
 void paper_http_free(PaperHttpMessage message) {

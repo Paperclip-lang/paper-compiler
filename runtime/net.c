@@ -228,23 +228,30 @@ void paper_net_shutdown(PaperSocket *socket, const char *at) {
     if (shutdown(socket->fd, SHUT_WRITE)) native_fail(at, "net.shutdown", NET_ERROR());
 }
 
-size_t paper_net_read(PaperSocket *socket, char *data, size_t limit, const char *at) {
-    int count;
-    do count = (int)recv(socket->fd, data, (int)limit, 0);
+int paper_net_recv_some(PaperSocket *socket, char *data, size_t limit) {
+    int count, chunk = limit > INT_MAX ? INT_MAX : (int)limit;
+    do count = (int)recv(socket->fd, data, chunk, 0);
     while (count < 0 && NET_ERROR() == INTERRUPTED);
+    return count;
+}
+
+int paper_net_send_some(PaperSocket *socket, const char *data, size_t limit) {
+    int count, chunk = limit > INT_MAX ? INT_MAX : (int)limit;
+    do count = (int)send(socket->fd, data, chunk, SEND_FLAGS);
+    while (count < 0 && NET_ERROR() == INTERRUPTED);
+    return count;
+}
+
+size_t paper_net_read(PaperSocket *socket, char *data, size_t limit, const char *at) {
+    int count = paper_net_recv_some(socket, data, limit);
     if (count < 0) native_fail(at, "net.read", NET_ERROR());
     return (size_t)count;
 }
 
 void paper_net_write(PaperSocket *socket, const char *data, size_t length, const char *at) {
     while (length) {
-        int chunk = length > INT_MAX ? INT_MAX : (int)length;
-        int count = (int)send(socket->fd, data, chunk, SEND_FLAGS);
-        if (count < 0) {
-            int error = NET_ERROR();
-            if (error == INTERRUPTED) continue;
-            native_fail(at, "net.write", error);
-        }
+        int count = paper_net_send_some(socket, data, length);
+        if (count < 0) native_fail(at, "net.write", NET_ERROR());
         if (!count) net_fail(at, "net.write", "socket made no progress");
         data += count;
         length -= (size_t)count;

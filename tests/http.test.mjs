@@ -3,21 +3,24 @@ import { spawn } from "node:child_process";
 import { createReadStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { request as httpRequest, createServer as createHttpServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 
+import { nativeTarget, programPath, windowsTarget } from "../bin/host.mjs";
+
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dir = mkdtempSync(join(root, "build", "paper-http-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
-function paper(name, source, command = "run") {
+function paper(name, source, command = "run", env = process.env) {
   const path = join(dir, name + ".paper");
   writeFileSync(path, source);
   const child = spawn(process.execPath, [join(root, "bin", "paper.mjs"), command, path],
-    { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       child.kill();
@@ -200,7 +203,7 @@ test("HTTP rejects invalid URL and headers and checks message field and socket t
   const result = await paper("errors", `
     import { http } from "std:http";
     function main(): void {
-      const invalid = http.get("https://example.test");
+      const invalid = http.get("ftp://example.test");
       print(invalid.status);
       print(invalid.error);
       const header = http.request("GET", "http://127.0.0.1", "", ["Host: forged.test"]);
@@ -209,7 +212,7 @@ test("HTTP rejects invalid URL and headers and checks message field and socket t
     }
   `);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "0\nexpected an http:// URL\n0\nreserved outgoing HTTP header\n");
+  assert.equal(result.stdout, "0\nexpected an http:// or https:// URL\n0\nreserved outgoing HTTP header\n");
 
   const prelude = 'import { http } from "std:http"; import { net } from "std:net";\n';
   for (const [body, message] of [
@@ -363,6 +366,88 @@ test("HTTP download streams decode framing and report malformed bodies during tr
       assert.equal(bad.status, 1, bad.stderr);
       assert.match(bad.stderr, new RegExp(name + "\\.paper:\\d+:\\d+: runtime error: HTTP: " + error));
     }
+  } finally {
+    await server.close();
+  }
+});
+
+test("HTTPS verifies the peer and reuses the buffered and streaming HTTP APIs", async () => {
+  const fixtures = join(root, "tests", "fixtures");
+  const targetsWindows = nativeTarget === windowsTarget || !!process.env.PAPER_WINDOWS_RUNNER;
+  const target = targetsWindows ? windowsTarget : nativeTarget;
+  const trusted = { ...process.env, SSL_CERT_FILE: programPath(join(fixtures, "https-ca.pem"), target) };
+  const clean = { ...process.env };
+  delete clean.SSL_CERT_FILE;
+  const data = Buffer.alloc(524_313);
+  for (let i = 0; i < data.length; i++) data[i] = i & 255;
+  writeFileSync(join(dir, "https-upload.bin"), data);
+  const observed = [];
+  const server = await listen(createHttpsServer({
+    cert: readFileSync(join(fixtures, "https-server.pem")),
+    key: readFileSync(join(fixtures, "https-server-key.pem")), // Public test fixture.
+  }, (request, response) => {
+    observed.push([request.method, request.url, request.socket.servername]);
+    if (request.url === "/metadata") {
+      const metadata = '{"name":"example","version":"1.0.0"}';
+      response.writeHead(200, { "Content-Type": "application/json", "Content-Length": metadata.length });
+      response.end(metadata);
+    } else if (request.method === "PUT") {
+      const chunks = [];
+      request.on("data", chunk => chunks.push(chunk));
+      request.on("end", () => response.end(Buffer.concat(chunks)));
+    } else {
+      response.writeHead(200, { "Content-Length": data.length });
+      response.end(data);
+    }
+  }));
+  try {
+    const url = "https://localhost:" + server.port;
+    const run = await paper("https", `
+      import { http } from "std:http";
+      import { io, pipe } from "std:io";
+      import { JSON } from "std:json";
+      async function main(): void {
+        const metadata = http.get("${url}/metadata");
+        print(metadata.status);
+        const parsed = JSON.parse(metadata.body);
+        print(JSON.asString(JSON.get(parsed.value, "version")));
+        const response = http.getStream("${url}/archive");
+        const archive = io.openWrite("https-download.bin");
+        const received = await pipe(response.body, archive);
+        print(received);
+        const file = io.openRead("https-upload.bin");
+        const upload = http.openRequest("PUT", "${url}/archive");
+        const sent = await pipe(file, upload);
+        print(sent);
+        const result = http.readResponse(upload);
+        const echo = io.openWrite("https-echo.bin");
+        const echoed = await pipe(result.body, echo);
+        print(echoed);
+      }
+    `, "run", trusted);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, `200\n1.0.0\n${data.length}\n${data.length}\n${data.length}\n`);
+    assert.deepEqual(readFileSync(join(dir, "https-download.bin")), data);
+    assert.deepEqual(readFileSync(join(dir, "https-echo.bin")), data);
+    assert.deepEqual(observed, [
+      ["GET", "/metadata", "localhost"], ["GET", "/archive", "localhost"], ["PUT", "/archive", "localhost"],
+    ]);
+
+    const check = (name, host, env) => paper(name, `
+      import { getStream } from "std:http";
+      function main(): void {
+        const bad = getStream("https://${host}:${server.port}/metadata");
+        print(bad.status);
+        print(bad.error);
+      }
+    `, "run", env);
+    const wrongName = await check("https-identity", "127.0.0.1", trusted);
+    assert.equal(wrongName.status, 0, wrongName.stderr);
+    assert.match(wrongName.stdout, /^0\nIP address mismatch\n$/);
+    const unknownCa = await check("https-untrusted", "localhost", clean);
+    assert.equal(unknownCa.status, 0, unknownCa.stderr);
+    assert.match(unknownCa.stdout, /^0\n.*(?:certificate|trust roots|issuer).*\n$/i);
+    assert.equal(observed.length, 3);
   } finally {
     await server.close();
   }

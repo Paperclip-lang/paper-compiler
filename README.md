@@ -235,9 +235,9 @@ Native builds link the network runtime automatically. For manual C or LLVM linki
 
 ### HTTP
 
-`std:http` provides HTTP/1.1 over TCP. Start the [example server](examples/network/http-server.paper) with `./bin/paper run examples/network/http-server.paper`. In a second terminal, run the [example client](examples/network/http-client.paper) with `./bin/paper run examples/network/http-client.paper`. The client prints `200` and `Hello over HTTP!`.
+`std:http` provides HTTP/1.1 over TCP and supports HTTPS for client requests. Start the [example server](examples/network/http-server.paper) with `./bin/paper run examples/network/http-server.paper`. In a second terminal, run the [example client](examples/network/http-client.paper) with `./bin/paper run examples/network/http-client.paper`. The client prints `200` and `Hello over HTTP!`.
 
-- `http.get(url)` and `http.request(method, url, body?, headers?)` return an `HttpResponse` with `status`, `headers`, `body` and `error`. Use an `http://` URL with an ASCII hostname and percent-encoded non-ASCII path or query bytes. The client returns redirect statuses for the caller to handle.
+- `http.get(url)` and `http.request(method, url, body?, headers?)` return an `HttpResponse` with `status`, `headers`, `body` and `error`. Use an `http://` or `https://` URL with an ASCII hostname and percent-encoded non-ASCII path or query bytes. The client returns redirect statuses for the caller to handle.
 - `http.readRequest(socket)` reads one request from an accepted TCP socket. An `HttpRequest` has `method`, `target`, `headers`, `body` and `error`. `http.respond(socket, status, body, headers?)` writes a response and closes the socket's write half. Supply an empty body when responding to HEAD.
 - Outgoing custom headers are a `string[]` of lines such as `"Content-Type: application/json"`. The runtime supplies the framing headers. For incoming headers, `http.header(message.headers, name)` returns the first matching value, ignoring case. A missing header returns an empty string.
 
@@ -253,7 +253,11 @@ Streaming reads support Content-Length, HTTP chunking, and EOF-delimited respons
 
 Run the [file transfer example](examples/network/http-file.paper) with `./bin/paper run examples/network/http-file.paper -- get http://localhost:8080/file download.bin`. For an upload to a server that accepts chunked PUT, pass `put http://localhost:8080/file upload.bin reply.bin`.
 
-For manual C or LLVM linking, include `runtime/http.c`, `runtime/net.c` and `runtime/memory.c`, along with the networking libraries for your target. For streaming bodies also link the [stream runtime](#streams-and-pipes).
+HTTPS uses TLS 1.2 or newer and verifies the certificate chain and the hostname or IP address from the URL. It uses the OpenSSL default CA paths on Linux and the Windows ROOT certificate store on Windows. Set `SSL_CERT_FILE` at runtime to use a PEM bundle for a private CA or local tests.
+
+Native builds that use `std:http` link OpenSSL 3 statically. On Linux, install the OpenSSL development package with `libssl.a` and `libcrypto.a` and make its `pkg-config` metadata available. On Windows or when cross-compiling Windows programs, set `PAPER_OPENSSL_ROOT` to an OpenSSL prefix built with LLVM-MinGW and `no-shared no-module`. The prefix must contain `include/openssl/ssl.h` and the two archives under `lib` or `lib64`. A target-specific prefix can also be supplied on Linux.
+
+For manual C or LLVM linking, include `runtime/http.c`, `runtime/tls.c`, `runtime/net.c` and `runtime/memory.c`, along with the static OpenSSL archives and target networking libraries. Windows also needs the system libraries `crypt32`, `bcrypt`, `advapi32` and `user32`. On Linux, include the dependencies reported by `pkg-config --static --libs openssl` and select the two OpenSSL archives explicitly. For streaming bodies also link the [stream runtime](#streams-and-pipes).
 
 ### Byte buffers
 

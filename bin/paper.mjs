@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync,
   realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -42,6 +43,27 @@ function options(args) {
   return opts;
 }
 
+function openSslArguments(target) {
+  const configured = process.env.PAPER_OPENSSL_ROOT;
+  const windows = target === windowsTarget;
+  const prefix = configured || (windows ? join(root, "build", "openssl", "windows") : "");
+  if (prefix) {
+    const headers = join(prefix, "include");
+    const directory = ["lib", "lib64"].map(name => join(prefix, name)).find(path =>
+      existsSync(join(path, "libssl.a")) && existsSync(join(path, "libcrypto.a")));
+    if (!directory || !existsSync(join(headers, "openssl", "ssl.h"))) {
+      throw new Error("PAPER_OPENSSL_ROOT must point to a target OpenSSL installation with static archives");
+    }
+    const libraries = [join(directory, "libssl.a"), join(directory, "libcrypto.a")];
+    const system = windows ? ["-lcrypt32", "-lbcrypt", "-ladvapi32", "-luser32", "-lws2_32"] : ["-pthread", "-ldl"];
+    return ["-I", headers, ...libraries, ...system];
+  }
+  const metadata = spawnSync("pkg-config", ["--static", "--cflags", "--libs", "openssl"], { encoding: "utf8" });
+  if (metadata.status !== 0) throw new Error("install the OpenSSL development package and pkg-config or set PAPER_OPENSSL_ROOT");
+  return metadata.stdout.trim().split(/\s+/).map(argument =>
+    argument === "-lssl" || argument === "-lcrypto" ? "-l:lib" + argument.slice(2) + ".a" : argument);
+}
+
 function runtimeArguments(source, target) {
   const fd = openSync(source, "r");
   let features;
@@ -77,6 +99,7 @@ function runtimeArguments(source, target) {
     args.push("-pthread");
   }
   if (uses("P_NET")) args.push(...(target === windowsTarget ? ["-lws2_32", "-ldnsapi"] : ["-lresolv"]));
+  if (uses("P_HTTP")) args.push(join(root, "runtime", "tls.c"), ...openSslArguments(target));
   if (target === linuxTarget) args.push("-ldl");
   return args;
 }

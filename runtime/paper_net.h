@@ -14,6 +14,9 @@ void paper_net_retain(PaperSocket *socket);
 void paper_net_release(PaperSocket *socket);
 int paper_net_port(PaperSocket *socket, const char *at);
 void paper_net_shutdown(PaperSocket *socket, const char *at);
+// Blocking socket I/O for protocol adapters. Negative results preserve the native error.
+int paper_net_recv_some(PaperSocket *socket, char *data, size_t limit);
+int paper_net_send_some(PaperSocket *socket, const char *data, size_t limit);
 size_t paper_net_read(PaperSocket *socket, char *data, size_t limit, const char *at);
 void paper_net_write(PaperSocket *socket, const char *data, size_t length, const char *at);
 void paper_net_send(PaperSocket *socket, const char *data, size_t length,

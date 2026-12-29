@@ -7,7 +7,7 @@ import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText, tokenKind } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
-import { scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
+import { contractMethod, scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
 import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
@@ -823,7 +823,7 @@ export function discoverLiteral(fn: i32): void {
 export function inferSignatures(): void {
     muteOutput(true);
     for (let fn = 1; fn <= size(4); fn++) {
-        if (libraryName(fn) != 0 || anonymousFunction(fn)) continue;
+        if (libraryName(fn) != 0 || anonymousFunction(fn) || contractMethod(fn)) continue;
         if (functionResult(fn) < 0) inferFunction(fn, functionName(fn));
         else if (!inferring(fn)) compileFunction(fn, true);
     }
@@ -853,7 +853,7 @@ export function inferAccess(): void {
 export function compileFunctions(): void {
     setState(14, 1);
     for (let fn = 1; fn <= size(4); fn++) {
-        if (libraryName(fn) == 0) compileFunction(fn, false);
+        if (libraryName(fn) == 0 && !contractMethod(fn)) compileFunction(fn, false);
     }
     setState(14, 0);
 }

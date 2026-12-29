@@ -4,10 +4,10 @@ import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, co
 import { inferFunction, discoverLiteral } from "./statements";
 import { word, store } from "./platform";
 import { append, state } from "./table";
-import { tokenKind, tokenText, tokenError } from "./lexer";
+import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
 import { cursor, seek, currentFile, at, next, accept, need, name, switchKeyword, closingToken } from "./cursor";
-import { scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
-         arity, findFunction, findExtension, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
+import { baseClass, fieldAt, methodReceiver, firstMethod, nextMethod, matchingMethod, scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
+         arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
 
@@ -643,7 +643,7 @@ function construct(token: i32): i32 {
     let count = 0;
     while (!at(")")) {
         if (count >= length(ty)) tokenError(cursor(), "too many class initializer arguments");
-        const field = firstField(ty) + count;
+        const field = fieldAt(ty, count);
         const item = expression(fieldType(field));
         if (managed(nodeType(item))) {
             requireOwned(item);
@@ -759,6 +759,7 @@ function primary(hint: i32): i32 {
     const token = next();
     const kind = tokenKind(token);
     if (switchKeyword(token)) tokenError(token, "expected an expression");
+    if (tokenText(token, "super")) return superCall(token);
     if (kind == 2 || kind == 3) return atom(token, hint);
     if (kind == 4) {
         return make(4, 14, token, 0, 0);
@@ -899,6 +900,155 @@ function stringMember(receiver: i32, member: i32): i32 {
     return 0;
 }
 
+function argumentCount(open: i32): i32 {
+    let count = 0;
+    let depth = 0;
+    let hasItem = false;
+    for (let token = open + 1; tokenKind(token) != 5; token++) {
+        if (depth == 0 && tokenText(token, ")")) {
+            if (hasItem) count++;
+            return count;
+        }
+        if (depth == 0 && tokenText(token, ",")) {
+            count++;
+            hasItem = false;
+            continue;
+        }
+        if (tokenText(token, "(") || tokenText(token, "[") || tokenText(token, "{")) depth++;
+        if (tokenText(token, ")") || tokenText(token, "]") || tokenText(token, "}")) depth--;
+        hasItem = true;
+    }
+    tokenError(open, "unterminated method arguments");
+    return 0;
+}
+
+function methodNamed(ty: i32, token: i32): bool {
+    for (let owner = ty; owner != 0; owner = baseClass(owner)) {
+        for (let fn = firstMethod(owner); fn != 0; fn = nextMethod(fn)) {
+            if (sameToken(token, functionName(fn))) return true;
+        }
+    }
+    return false;
+}
+
+function literalFits(node: i32, ty: i32): bool {
+    const kind = nodeKind(node);
+    if (kind == 2) return ty == 12 || ty == 13;
+    if (kind != 1 || !numeric(ty)) return false;
+    if (!integer(ty)) return true;
+    const negative = nodeA(node) != 0;
+    return (!negative || signedInt(ty)) && magnitude(nodeToken(node)) <= integerLimit(ty, negative);
+}
+
+function overloadArgument(hint: i32): i32 {
+    if (hint >= 0) return expression(hint);
+    let literal = cursor();
+    const negative = tokenText(literal, "-");
+    if (negative || tokenText(literal, "+")) literal++;
+    if (tokenKind(literal) == 2 && (tokenText(literal + 1, ",") || tokenText(literal + 1, ")")) &&
+        magnitude(literal) > integerLimit(5, negative)) {
+        if (negative) return expression(13);
+        return expression(9);
+    }
+    return expression(-1);
+}
+
+// The candidate table is a stack so parsing a nested argument can resolve
+// another overload without overwriting the outer call's candidates.
+function methodCall(receiver: i32, ty: i32, token: i32): i32 {
+    const count = argumentCount(cursor());
+    need("(");
+    const floor = word(0, 11, 1);
+    let last = floor;
+    for (let owner = ty; owner != 0; owner = baseClass(owner)) {
+        for (let fn = firstMethod(owner); fn != 0; fn = nextMethod(fn)) {
+            if (!sameToken(token, functionName(fn)) || arity(fn) != count + 1) continue;
+            if (matchingMethod(ty, fn) != fn) continue;
+            last++;
+            store(28, last, 0, fn);
+            store(28, last, 1, 0);
+        }
+    }
+    if (last == floor) tokenError(token, "no method overload accepts this number of arguments");
+    if (last == floor + 1) return namedCall(word(28, last, 0), token, receiver);
+    store(0, 11, 1, last);
+    let tail = receiver;
+    for (let i = 1; i <= count; i++) {
+        if (i > 1) need(",");
+        let hint = -1;
+        for (let row = floor + 1; row <= last; row++) {
+            if (word(28, row, 1) < 0) continue;
+            const wanted = parameterType(parameter(word(28, row, 0), i));
+            if (hint >= 0 && hint != wanted) {
+                hint = -1;
+                break;
+            }
+            hint = wanted;
+        }
+        // Heterogeneous candidates use an argument's independently inferred
+        // type. Bare numeric literals can also fit a nondefault numeric type.
+        const item = overloadArgument(hint);
+        store(9, tail, 6, item);
+        tail = item;
+        let matched = false;
+        for (let row = floor + 1; row <= last; row++) {
+            const score = word(28, row, 1);
+            if (score < 0) continue;
+            const wanted = parameterType(parameter(word(28, row, 0), i));
+            if (nodeType(item) == wanted) matched = true;
+            else if (literalFits(item, wanted)) {
+                store(28, row, 1, score + 1);
+                matched = true;
+            } else store(28, row, 1, -1);
+        }
+        if (!matched) tokenError(nodeToken(item), "no matching method overload for argument types");
+    }
+    accept(",");
+    need(")");
+    let winner = 0;
+    let best = count + 1;
+    let ambiguous = false;
+    for (let row = floor + 1; row <= last; row++) {
+        const score = word(28, row, 1);
+        if (score < 0) continue;
+        if (score < best) {
+            winner = word(28, row, 0);
+            best = score;
+            ambiguous = false;
+        } else if (score == best) ambiguous = true;
+    }
+    if (ambiguous) tokenError(token, "ambiguous method overload; use typed arguments");
+    store(0, 11, 1, floor);
+    tail = receiver;
+    for (let i = 1; i <= count; i++) {
+        const param = parameter(winner, i);
+        const item = nodeNext(tail);
+        const wanted = parameterType(param);
+        let value = item;
+        if (nodeType(item) != wanted) {
+            value = fitLeft(item, wanted);
+            store(9, value, 6, nodeNext(item));
+            store(9, tail, 6, value);
+        }
+        requireArgument(value, param);
+        tail = value;
+    }
+    if (functionResult(winner) < 0) inferFunction(winner, token);
+    return make(9, functionResult(winner), token, winner, receiver);
+}
+
+function superCall(token: i32): i32 {
+    const receiver = methodReceiver(state(2));
+    const base = baseClass(receiver);
+    if (base == 0) tokenError(token, "super requires a method with a base class");
+    need(".");
+    const member = name();
+    if (!methodNamed(base, member)) tokenError(member, "unknown base method");
+    // The implicit receiver is the first local in a concrete method.
+    const self = make(5, receiver, token, state(7) + 1, 0);
+    return methodCall(self, base, member);
+}
+
 function prefix(hint: i32): i32 {
     if ((at("move") && !moveLiteral(cursor())) || at("copy")) {
         const operator = next();
@@ -967,6 +1117,8 @@ function prefix(hint: i32): i32 {
                         need(")");
                     }
                     value = make(10, fieldType(field), member, value, field);
+                } else if (at("(") && kind == 3 && methodNamed(ty, member)) {
+                    value = methodCall(value, ty, member);
                 } else {
                     let extension = 0;
                     if (at("(")) extension = findExtension(currentFile(), member, ty);

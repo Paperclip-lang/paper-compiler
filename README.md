@@ -42,6 +42,10 @@ To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine e
 
 Ownership is checked on a control-flow graph. A backward analysis keeps borrows live until their last possible use. A forward analysis requires a value to be initialized on every incoming path before a read or move. Both analyses include loop back edges, short-circuit expressions, and early exits. Access checks currently use whole owners, including their projections.
 
+### Classes and interfaces
+
+Classes support methods with a borrowing `this`, overload resolution by argument count and types, and single-class inheritance with `extends`. Derived classes can call base methods with `super` and initialize inherited fields first. Interfaces declare method requirements for classes to inherit through `extends` or `implements`. The compiler resolves methods statically using the receiver's class. [Class methods, inheritance and interfaces](specs/SPECIFICATION.md#27-class-methods-inheritance-and-interfaces)
+
 ### Function values
 
 Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32) => x + 1` as a typed callback. Named functions can also be stored, passed and returned. Literals capture copyable locals by value and borrow managed locals until last use. Prefix a literal with `move` to transfer its managed captures into an owning closure. [Capture syntax and lifetimes](specs/SPECIFICATION.md#26-captures-and-closure-lifetimes)

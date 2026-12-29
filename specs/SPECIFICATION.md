@@ -201,6 +201,47 @@ function main(): void {
 
 Captured places are read-only in the body, including moved captures. Calls can borrow them, or copy them when their type supports copying. Memory managers, concurrency handles and lock guards cannot be captured. Creating a closure with an environment allocates in the current memory domain. Effects include that allocation, the possible call targets and cleanup of owned captures.
 
+### 2.7 Class methods, inheritance and interfaces
+
+A class can declare synchronous methods with an implicit borrowing receiver named `this`. A method can read its receiver, modify fields when it has exclusive access, and call other methods. Reads, writes, consuming parameters, returned values and effects use the same checks as named functions.
+
+```typescript
+interface Resettable {
+    reset(): void;
+}
+
+class Counter {
+    value: i32;
+
+    add(amount: i32): void { this.value += amount; }
+    add(): void { this.add(1); }
+}
+
+class BoundedCounter extends Counter implements Resettable {
+    limit: i32;
+
+    override add(amount: i32): void {
+        if (this.value + amount <= this.limit) super.add(amount);
+    }
+
+    reset(): void { this.value = 0; }
+}
+
+function main(): void {
+    const counter = new BoundedCounter(0, 10);
+    counter.add(3);
+    print(counter.value);
+}
+```
+
+Overloads share a name and differ by their number of explicit arguments or by exact parameter types. The receiver, result type, effects and ownership modifiers do not distinguish overloads. Resolution considers arity first and chooses a unique match for the argument types. It ranks the default type of a bare numeric literal ahead of a fitting contextual conversion. If candidates require equally ranked conversions, supply a typed argument or an explicit cast. Argument expressions are evaluated once, from left to right after the receiver.
+
+A class has at most one concrete base class. The base appears first in an `extends` list, and a class may inherit multiple interface contracts through `extends` or `implements`. Construction takes inherited fields first, from the oldest base to the derived class, and then the class's own fields. Each class contributes its overloads. A matching signature overrides the inherited implementation and preserves its result type and parameter ownership. `override` requires such a match. `super.method(...)` resolves the call starting at the direct base.
+
+Method selection is static, using the receiver's exact class type. An inherited method keeps its declaring class as the static type of `this`. An inherited call borrows the base subobject at the original allocation address, preserving the original memory domain and checking access against the whole owner. Ownership and storage retain the concrete class type. Copying a derived object deep-copies all its owned fields. Destruction runs the derived class's `drop()` and drops its fields, then repeats the process for each base in order.
+
+An `interface` declares method signatures and can extend other interfaces. Its name is used exclusively in inheritance clauses. A concrete class satisfies an inherited interface when its visible methods cover each required overload with the same result and ownership rules. A `pure` requirement also checks the implementation's inferred effects. Interface declarations carry no object layout or runtime dispatch.
+
 ## 3. Type system and inference
 
 ### 3.1 Built-in types

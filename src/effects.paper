@@ -3,7 +3,7 @@ import { size } from "./table";
 import { tokenFile, tokenStart, outputToken } from "./lexer";
 import { functionName, functionResult, functionThread, functionAsync, functionLocal, functionPure, libraryName,
          closureType, callableTarget, nextCallableTarget, firstCapture, nextCapture, captureType, captureMode, exclusiveAccess, managed, promiseType, channelType, threadType, sharedType, aggregateKind,
-         classDrop, element, length, firstField, fieldType } from "./symbols";
+         baseClass, ownFieldCount, requiresPureMethod, classDrop, element, length, firstField, fieldType } from "./symbols";
 import { managerType } from "./domains";
 
 // Scalar effects 0..7 are followed by allocation, read and write effects,
@@ -50,7 +50,8 @@ export function recordDropEffects(fn: i32, ty: i32): void {
     if (kind == 3) {
         const destructor = classDrop(ty);
         if (destructor != 0) recordEffectCall(fn, destructor, 2);
-        for (let i = 0; i < length(ty); i++) recordDropEffects(fn, fieldType(firstField(ty) + i));
+        for (let i = 0; i < ownFieldCount(ty); i++) recordDropEffects(fn, fieldType(firstField(ty) + i));
+        if (baseClass(ty) != 0) recordDropEffects(fn, baseClass(ty));
     } else if (closureType(ty)) {
         for (let target = callableTarget(ty); target != 0; target = nextCallableTarget(target)) {
             for (let capture = firstCapture(target); capture != 0; capture = nextCapture(capture)) {
@@ -151,6 +152,6 @@ export function inferEffects(): void {
     }
     for (let fn = 1; fn <= size(4); fn++) {
         if (functionThread(fn)) validateEffects(fn, true);
-        if (functionPure(fn)) validateEffects(fn, false);
+        if (functionPure(fn) || requiresPureMethod(fn)) validateEffects(fn, false);
     }
 }

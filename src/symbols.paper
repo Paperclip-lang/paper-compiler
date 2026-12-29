@@ -164,7 +164,46 @@ export function functionLocal(id: i32): bool { return word(16, id, 1) != 0; }
 export function synchronizationEnabled(): bool { return word(0, 4, 0) != 0; }
 export function enableSynchronization(): void { store(0, 4, 0, 1); }
 export function functionPure(id: i32): bool { return word(4, id, 10) != 0; }
-export function dropReceiver(id: i32): i32 { return word(4, id, 12); }
+export function methodReceiver(id: i32): i32 { return word(4, id, 12); }
+export function interfaceType(ty: i32): bool { return aggregateKind(ty) == 14; }
+export function contractMethod(id: i32): bool { return interfaceType(methodReceiver(id)); }
+
+// Class data and method lists use tables 29 and 31. Table 30 stores
+// interface inheritance edges independently of the single concrete base.
+export function baseClass(ty: i32): i32 { return word(29, ty, 0); }
+export function firstMethod(ty: i32): i32 { return word(29, ty, 1); }
+export function nextMethod(fn: i32): i32 { return word(31, fn, 0); }
+export function requiresPureMethod(fn: i32): bool { return word(31, fn, 2) != 0; }
+
+export function ownFieldCount(ty: i32): i32 {
+    if (baseClass(ty) == 0) return length(ty);
+    return length(ty) - length(baseClass(ty));
+}
+
+export function declaringClass(field: i32): i32 { return word(7, field, 3); }
+export function fieldAt(ty: i32, index: i32): i32 {
+    let owner = ty;
+    const position = index;
+    while (baseClass(owner) != 0 && position < length(baseClass(owner))) owner = baseClass(owner);
+    return firstField(owner) + position - length(baseClass(owner));
+}
+
+export function sameMethodInputs(a: i32, b: i32): bool {
+    if (!sameToken(functionName(a), functionName(b)) || arity(a) != arity(b)) return false;
+    for (let i = 1; i < arity(a); i++) {
+        if (parameterType(parameter(a, i)) != parameterType(parameter(b, i))) return false;
+    }
+    return true;
+}
+
+export function matchingMethod(ty: i32, signature: i32): i32 {
+    for (let owner = ty; owner != 0; owner = baseClass(owner)) {
+        for (let method = firstMethod(owner); method != 0; method = nextMethod(method)) {
+            if (sameMethodInputs(method, signature)) return method;
+        }
+    }
+    return 0;
+}
 export function parameterName(id: i32): i32 { return word(5, id, 0); }
 export function parameterType(id: i32): i32 { return word(5, id, 1); }
 export function parameterConsumes(id: i32): bool { return word(5, id, 2) != 0; }
@@ -219,7 +258,10 @@ export function asyncEnabled(): bool { return word(0, 3, 0) != 0; }
 
 export function aggregateName(ty: i32): i32 { return word(6, ty - 14, 1); }
 export function element(ty: i32): i32 { return word(6, ty - 14, 3); }
-export function length(ty: i32): i32 { return word(6, ty - 14, 4); }
+export function length(ty: i32): i32 {
+    if (ty == 0) return 0;
+    return word(6, ty - 14, 4);
+}
 export function firstField(ty: i32): i32 { return word(6, ty - 14, 5); }
 export function classDrop(ty: i32): i32 { return word(6, ty - 14, 11); }
 export function managed(ty: i32): bool {
@@ -231,7 +273,7 @@ export function fieldType(id: i32): i32 { return word(7, id, 1); }
 
 export function findField(ty: i32, token: i32): i32 {
     for (let i = 0; i < length(ty); i++) {
-        const field = firstField(ty) + i;
+        const field = fieldAt(ty, i);
         if (jsonRecord(ty) != 0) {
             const code = word(7, field, 2);
             if (code > 1 && tokenText(token, jsonFieldName(code))) return field;
@@ -244,7 +286,7 @@ export function findField(ty: i32, token: i32): i32 {
 
 function directFunction(file: i32, token: i32, exported: bool): i32 {
     for (let i = 1; i <= size(4); i++) {
-        if (!anonymousFunction(i) && dropReceiver(i) == 0 && functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
+        if (!anonymousFunction(i) && methodReceiver(i) == 0 && functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
     }
     return 0;
 }
@@ -253,7 +295,7 @@ function directType(file: i32, token: i32, exported: bool): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
         if (jsonRecord(ty) != 0 || fsRecord(ty)) continue;
-        if ((aggregateKind(ty) == 1 || aggregateKind(ty) == 3) && word(6, row, 2) == file &&
+        if ((aggregateKind(ty) == 1 || aggregateKind(ty) == 3 || interfaceType(ty)) && word(6, row, 2) == file &&
             (!exported || word(6, row, 6) != 0) && sameToken(token, aggregateName(ty))) return ty;
     }
     return 0;
@@ -407,17 +449,21 @@ function collect(): void {
             else { need("local"); isLocal = true; }
         }
         const foreign = accept("extern");
-        if (!isPure && !isAsync && !isThread && !isLocal && !foreign && (at("struct") || at("class"))) {
+        if (!isPure && !isAsync && !isThread && !isLocal && !foreign && (at("struct") || at("class") || at("interface"))) {
             const kind = next();
             const token = name();
             checkName(currentFile(), token, false);
             const row = append(6);
             if (tokenText(kind, "class")) store(6, row, 0, 3);
+            else if (tokenText(kind, "interface")) store(6, row, 0, 14);
             else store(6, row, 0, 1);
             store(6, row, 1, token);
             store(6, row, 2, currentFile());
             store(6, row, 3, cursor());
             if (exported) store(6, row, 6, 1);
+            if (!tokenText(kind, "struct")) {
+                while (!at("{") && tokenKind(cursor()) != 5) next();
+            }
             balanced("{", "}");
         } else if (accept("function")) {
             const token = name();
@@ -630,6 +676,7 @@ function readNamedType(): i32 {
         ty = containerType(kind, item, 0, token);
     } else if (ty < 0) {
         ty = findType(currentFile(), token);
+        if (interfaceType(ty)) tokenError(token, "interface names are only valid in inheritance clauses");
         if (ty == 0) tokenError(token, "unknown or unsupported type");
     }
     return ty;
@@ -686,19 +733,96 @@ function readDrop(ty: i32, token: i32): void {
     balanced("{", "}");
 }
 
+function addInterface(ty: i32, parent: i32, token: i32): void {
+    const first = word(29, ty, 2);
+    for (let edge = first; edge != 0; edge = word(30, edge, 1)) {
+        if (word(30, edge, 0) == parent) tokenError(token, "duplicate inherited interface");
+    }
+    const edge = word(0, 11, 0) + 1;
+    store(0, 11, 0, edge);
+    store(30, edge, 0, parent);
+    store(30, edge, 1, first);
+    store(29, ty, 2, edge);
+}
+
+function readParents(ty: i32): void {
+    seek(word(6, ty - 14, 3));
+    setFile(word(6, ty - 14, 2));
+    if (accept("extends")) {
+        let first = true;
+        while (true) {
+            const token = name();
+            const parent = findType(currentFile(), token);
+            if (interfaceType(parent)) addInterface(ty, parent, token);
+            else if (first && !interfaceType(ty) && aggregateKind(parent) == 3 && jsonRecord(parent) == 0) {
+                store(29, ty, 0, parent);
+            } else tokenError(token, "expected a single base class followed by interfaces");
+            first = false;
+            if (!accept(",")) break;
+        }
+    }
+    if (!interfaceType(ty) && accept("implements")) {
+        while (true) {
+            const token = name();
+            const parent = findType(currentFile(), token);
+            if (!interfaceType(parent)) tokenError(token, "expected an interface after implements");
+            addInterface(ty, parent, token);
+            if (!accept(",")) break;
+        }
+    }
+    store(6, ty - 14, 3, cursor());
+    need("{");
+}
+
+function readMethod(ty: i32, token: i32, pureMethod: bool, overriding: bool): void {
+    if (tokenText(token, "drop")) {
+        if (interfaceType(ty) || pureMethod || overriding) tokenError(token, "drop is a class destructor with a fixed signature");
+        readDrop(ty, token);
+        return;
+    }
+    const fn = append(4);
+    store(4, fn, 0, token);
+    store(4, fn, 1, currentFile());
+    store(4, fn, 3, cursor());
+    store(4, fn, 12, ty);
+    store(31, fn, 0, firstMethod(ty));
+    store(29, ty, 1, fn);
+    if (overriding) store(31, fn, 1, 1);
+    if (pureMethod) store(4, fn, 10, 1);
+    balanced("(", ")");
+    while (!at("{") && !at(";") && !at("}") && tokenKind(cursor()) != 5) next();
+    if (interfaceType(ty)) need(";");
+    else {
+        store(4, fn, 7, cursor());
+        balanced("{", "}");
+    }
+}
+
 function readFields(ty: i32): void {
     const row = ty - 14;
     seek(word(6, row, 3));
     setFile(word(6, row, 2));
     need("{");
+    const inherited = length(baseClass(ty));
     const first = size(7) + 1;
     let count = 0;
     while (!accept("}")) {
-        const token = name();
-        if (aggregateKind(ty) == 3 && tokenText(token, "drop") && at("(")) {
-            readDrop(ty, token);
+        let token = name();
+        let pureMethod = false;
+        let overriding = false;
+        while (aggregateKind(ty) != 1 && tokenKind(cursor()) == 1) {
+            if (tokenText(token, "pure") && !pureMethod) pureMethod = true;
+            else if (tokenText(token, "override") && !overriding) overriding = true;
+            else break;
+            token = name();
+        }
+        if (aggregateKind(ty) != 1 && at("(")) {
+            if (interfaceType(ty) && overriding) tokenError(token, "override requires a class method");
+            readMethod(ty, token, pureMethod, overriding);
             continue;
         }
+        if (interfaceType(ty) || pureMethod || overriding) tokenError(token, "expected a method declaration");
+        if (findField(baseClass(ty), token) != 0) tokenError(token, "field already declared by a base class");
         for (let field = first; field < first + count; field++) {
             if (sameToken(token, fieldName(field))) tokenError(token, "duplicate field");
         }
@@ -710,11 +834,26 @@ function readFields(ty: i32): void {
         const id = append(7);
         store(7, id, 0, token);
         store(7, id, 1, item);
+        if (aggregateKind(ty) == 3) store(7, id, 3, ty);
         count++;
         need(";");
     }
-    store(6, row, 4, count);
+    store(6, row, 4, inherited + count);
     store(6, row, 5, first);
+}
+
+function resolveMembers(ty: i32): void {
+    if (ty == 0) return;
+    const status = word(29, ty, 3);
+    if (status == 2) return;
+    if (status == 1) tokenError(aggregateName(ty), "cyclic class or interface inheritance");
+    store(29, ty, 3, 1);
+    resolveMembers(baseClass(ty));
+    for (let edge = word(29, ty, 2); edge != 0; edge = word(30, edge, 1)) {
+        resolveMembers(word(30, edge, 0));
+    }
+    readFields(ty);
+    store(29, ty, 3, 2);
 }
 
 function readParameters(id: i32, hint: i32, single: bool): void {
@@ -723,9 +862,16 @@ function readParameters(id: i32, hint: i32, single: bool): void {
     if (callable(hint)) expected = callableParameters(hint);
     const start = size(5) + 1;
     let count = 0;
+    const receiver = methodReceiver(id);
+    if (receiver != 0) {
+        const param = append(5);
+        store(5, param, 1, receiver);
+        count++;
+    }
     while (!at(")") || single) {
         const consumes = !single && accept("move");
         const token = name();
+        if (tokenText(token, "this") || tokenText(token, "super")) tokenError(token, "reserved parameter name");
         for (let i = 0; i < count; i++) {
             if (sameToken(token, parameterName(start + i))) tokenError(token, "duplicate parameter");
         }
@@ -754,8 +900,8 @@ function readParameters(id: i32, hint: i32, single: bool): void {
 }
 
 function readSignature(id: i32): void {
-    const receiver = dropReceiver(id);
-    if (receiver != 0) {
+    const receiver = methodReceiver(id);
+    if (receiver != 0 && classDrop(receiver) == id) {
         const param = append(5);
         store(5, param, 1, receiver);
         store(4, id, 5, param);
@@ -772,7 +918,10 @@ function readSignature(id: i32): void {
     if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     store(4, id, 4, result);
-    if (libraryName(id) != 0) {
+    if (contractMethod(id)) {
+        if (result < 0) tokenError(functionName(id), "interface methods require an explicit return type");
+        need(";");
+    } else if (libraryName(id) != 0) {
         if (result != 0 && result != 1 && !numeric(result)) tokenError(functionName(id), "extern result requires a C ABI scalar");
         need("from");
         const path = next();
@@ -821,12 +970,76 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
 
 export function resolveSignatures(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (jsonRecord(ty) == 0 && !fsRecord(ty) && (aggregateKind(ty) == 1 || aggregateKind(ty) == 3)) readFields(ty);
+        if (aggregateKind(ty) == 3 && jsonRecord(ty) == 0 || interfaceType(ty)) readParents(ty);
+    }
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (jsonRecord(ty) == 0 && !fsRecord(ty) &&
+            (aggregateKind(ty) == 1 || aggregateKind(ty) == 3 || interfaceType(ty))) resolveMembers(ty);
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);
+    for (let fn = 1; fn <= size(4); fn++) {
+        const receiver = methodReceiver(fn);
+        if (receiver == 0 || classDrop(receiver) == fn) continue;
+        if (findField(receiver, functionName(fn)) != 0) tokenError(functionName(fn), "method name conflicts with a field");
+        for (let other = nextMethod(fn); other != 0; other = nextMethod(other)) {
+            if (sameMethodInputs(fn, other)) tokenError(functionName(fn), "duplicate method signature");
+        }
+        if (word(31, fn, 1) != 0 && matchingMethod(baseClass(receiver), fn) == 0) {
+            tokenError(functionName(fn), "override has no matching base method");
+        }
+    }
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        const base = baseClass(ty);
+        if (base == 0) continue;
+        for (let i = length(base); i < length(ty); i++) {
+            const token = fieldName(fieldAt(ty, i));
+            for (let owner = base; owner != 0; owner = baseClass(owner)) {
+                for (let fn = firstMethod(owner); fn != 0; fn = nextMethod(fn)) {
+                    if (sameToken(functionName(fn), token)) tokenError(token, "field name conflicts with an inherited method");
+                }
+            }
+        }
+    }
     for (let row = 1; row <= size(3); row++) {
         const fn = word(3, row, 5);
         if (fn != 0 && arity(fn) == 0) tokenError(word(3, row, 2), "extension functions need a receiver parameter");
+    }
+}
+
+function checkMethodContract(actual: i32, required: i32, token: i32): void {
+    if (functionResult(actual) != functionResult(required)) tokenError(token, "method return type differs from inherited signature");
+    for (let i = 1; i < arity(actual); i++) {
+        if (parameterConsumes(parameter(actual, i)) != parameterConsumes(parameter(required, i))) {
+            tokenError(token, "method ownership differs from inherited signature");
+        }
+    }
+    if (functionPure(required)) store(31, actual, 2, 1);
+}
+
+function checkInterfaces(ty: i32, ancestor: i32): void {
+    if (ancestor == 0 || word(29, ancestor, 4) == ty) return;
+    store(29, ancestor, 4, ty);
+    if (interfaceType(ancestor)) {
+        for (let required = firstMethod(ancestor); required != 0; required = nextMethod(required)) {
+            const actual = matchingMethod(ty, required);
+            if (actual == 0) tokenError(aggregateName(ty), "class is missing a required interface method");
+            checkMethodContract(actual, required, functionName(actual));
+        }
+    }
+    checkInterfaces(ty, baseClass(ancestor));
+    for (let edge = word(29, ancestor, 2); edge != 0; edge = word(30, edge, 1)) {
+        checkInterfaces(ty, word(30, edge, 0));
+    }
+}
+
+export function validateMethodContracts(): void {
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (aggregateKind(ty) != 3 || jsonRecord(ty) != 0) continue;
+        for (let fn = firstMethod(ty); fn != 0; fn = nextMethod(fn)) {
+            const parent = matchingMethod(baseClass(ty), fn);
+            if (parent != 0) checkMethodContract(fn, parent, functionName(fn));
+        }
+        checkInterfaces(ty, ty);
     }
 }
 

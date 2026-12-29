@@ -82,7 +82,7 @@ export function resolveLocal(token: i32): i32 {
 }
 
 export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i32 {
-    if (token != 0 && (counterKind(token) >= 0 || concurrencyName(token))) tokenError(token, "reserved local name");
+    if (token != 0 && (counterKind(token) >= 0 || concurrencyName(token) || tokenText(token, "this") || tokenText(token, "super"))) tokenError(token, "reserved local name");
     for (let row = floor + 1; row <= size(8); row++) {
         if (token != 0 && localName(row) != 0 && sameToken(token, localName(row))) tokenError(token, "duplicate local");
     }

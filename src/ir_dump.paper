@@ -4,7 +4,7 @@ import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
 import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
          foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
-         dropReceiver, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
+         methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr } from "./expressions";
 import { jsonRecord, jsonFieldName } from "./json";
@@ -152,10 +152,11 @@ function recordType(ty: i32): void {
     dumpType(ty);
     output(",\"at\":");
     location(aggregateName(ty));
+    optionalId("base", baseClass(ty));
     output(",\"fields\":[");
     for (let i = 0; i < length(ty); i++) {
         if (i != 0) output(",");
-        const field = firstField(ty) + i;
+        const field = fieldAt(ty, i);
         output("{\"id\":");
         outputNumber(field);
         output(",\"name\":");
@@ -502,13 +503,15 @@ function signature(fn: i32): void {
     output("{\"id\":");
     outputNumber(fn);
     output(",\"name\":");
-    const receiver = dropReceiver(fn);
+    const receiver = methodReceiver(fn);
     if (anonymousFunction(fn)) output("\"<anonymous>\"");
     else if (receiver == 0) quotedToken(functionName(fn));
     else {
         output("\"");
         outputToken(aggregateName(receiver));
-        output(".drop\"");
+        output(".");
+        outputToken(functionName(fn));
+        output("\"");
     }
     output(",\"at\":");
     location(functionName(fn));
@@ -551,7 +554,7 @@ function signature(fn: i32): void {
         output("{\"id\":");
         outputNumber(i + 1);
         output(",\"name\":");
-        if (receiver != 0) output("\"this\"");
+        if (receiver != 0 && i == 0) output("\"this\"");
         else quotedToken(parameterName(param));
         output(",\"type\":");
         dumpType(parameterType(param));

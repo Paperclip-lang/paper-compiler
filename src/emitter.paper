@@ -8,7 +8,7 @@ import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } 
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
 import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
-import { functionValueType, closureType, scopedClosure, functionClosure, firstCapture, lastCapture, nextCapture, previousCapture, captureType, captureMode, callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
+import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, contractMethod, interfaceType, functionValueType, closureType, scopedClosure, functionClosure, firstCapture, lastCapture, nextCapture, previousCapture, captureType, captureMode, callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
@@ -47,6 +47,14 @@ export function cField(field: i32): void {
     if (code >= 8) output(fsFieldName(code));
     else if (code != 0) output(jsonFieldName(code));
     else variable("f", field);
+}
+
+function cClassField(ty: i32, field: i32): void {
+    const declared = declaringClass(field);
+    if (declared != 0) {
+        for (let owner = ty; owner != declared; owner = baseClass(owner)) output("p_base.");
+    }
+    cField(field);
 }
 
 export function slotName(row: i32): void {
@@ -729,6 +737,14 @@ function cCall(node: i32): void {
     }
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         if (arg != args) output(",");
+        else if (nodeKind(node) == 9 && fn > 0) {
+            const receiver = methodReceiver(fn);
+            if (receiver != 0 && receiver != nodeType(arg)) {
+                output("(");
+                cType(receiver);
+                output(")");
+            }
+        }
         variable("p_arg", arg);
     }
     if (isClock) {
@@ -873,7 +889,7 @@ export function emitPlace(node: i32, rebind: bool): void {
             emitPlace(base, false);
             output(").");
         }
-        cField(nodeB(node));
+        cClassField(nodeType(base), nodeB(node));
     } else {
         emitArrayIndex(node, true);
     }
@@ -926,7 +942,7 @@ function domainPlace(node: i32, rebind: bool): void {
             cType(ty);
             output(",");
         }
-        cField(nodeB(node));
+        cClassField(ty, nodeB(node));
         output("))");
         return;
     }
@@ -1070,7 +1086,7 @@ export function emitExpr(node: i32): void {
         emitBorrow(base);
         if (aggregateKind(nodeType(base)) == 3) output(")->");
         else output(").");
-        cField(nodeB(node));
+        cClassField(nodeType(base), nodeB(node));
     } else if (kind == 11) {
         if (domainsEnabled() && domainAddressable(node)) domainRead(node);
         else emitArrayIndex(node, false);
@@ -1181,7 +1197,7 @@ export function emitExpr(node: i32): void {
             variable("p_agg", node);
             if (aggregate == 3) {
                 output("->");
-                cField(nodeField(item));
+                cClassField(ty, nodeField(item));
             } else if (aggregate == 1) {
                 output(".");
                 cField(nodeField(item));
@@ -1408,7 +1424,7 @@ function alignSize(bytes: i64, alignment: i64): i64 {
 }
 
 function emitAggregate(ty: i32, origin: i32): void {
-    if (ty <= 14 || temporal(ty) || handleType(ty)) return;
+    if (ty <= 14 || temporal(ty) || handleType(ty) || interfaceType(ty)) return;
     const row = ty - 14;
     const status = word(6, row, 7);
     if (status == 2) return;
@@ -1487,7 +1503,13 @@ function emitAggregate(ty: i32, origin: i32): void {
     let alignment: i64 = 1;
     const kind = aggregateKind(ty);
     if (kind == 1 || kind == 3) {
-        for (let n = 0; n < length(ty); n++) {
+        const base = baseClass(ty);
+        if (base != 0) {
+            emitAggregate(base, token);
+            bytes = word(6, base - 14, 8) as i64;
+            alignment = word(6, base - 14, 9) as i64;
+        }
+        for (let n = 0; n < ownFieldCount(ty); n++) {
             const field = firstField(ty) + n;
             const item = fieldType(field);
             emitAggregate(item, token);
@@ -1495,8 +1517,15 @@ function emitAggregate(ty: i32, origin: i32): void {
             if (fieldAlign > alignment) alignment = fieldAlign;
             bytes = alignSize(bytes, fieldAlign) + sizeOf(item);
         }
-        output("typedef struct {");
-        for (let n = 0; n < length(ty); n++) {
+        output("typedef struct ");
+        if (kind == 3) variable("P_object", ty);
+        output("{");
+        if (base != 0) {
+            output("struct ");
+            variable("P_object", base);
+            output(" p_base;");
+        }
+        for (let n = 0; n < ownFieldCount(ty); n++) {
             const field = firstField(ty) + n;
             cType(fieldType(field));
             output(" ");
@@ -1633,23 +1662,30 @@ function ownershipBodies(ty: i32): void {
         }
         if (!domainsEnabled()) output("free(value->items);");
     } else {
-        const drop = classDrop(ty);
-        if (drop != 0) {
-            variable("p_fn", drop);
-            output("(");
-            if (domainsEnabled()) output("paper_domain_of(value),");
-            output("value);");
-        }
-        let count = length(ty);
-        while (count > 0) {
-            count--;
-            const field = firstField(ty) + count;
-            const inner = fieldType(field);
-            if (managed(inner)) {
-                variable("P_drop", inner);
-                output("(value->");
-                cField(field);
-                output(");");
+        for (let owner = ty; owner != 0; owner = baseClass(owner)) {
+            const drop = classDrop(owner);
+            if (drop != 0) {
+                variable("p_fn", drop);
+                output("(");
+                if (domainsEnabled()) output("paper_domain_of(value),");
+                if (owner != ty) {
+                    output("(");
+                    cType(owner);
+                    output(")");
+                }
+                output("value);");
+            }
+            let count = ownFieldCount(owner);
+            while (count > 0) {
+                count--;
+                const field = firstField(owner) + count;
+                const inner = fieldType(field);
+                if (managed(inner)) {
+                    variable("P_drop", inner);
+                    output("(value->");
+                    cClassField(ty, field);
+                    output(");");
+                }
             }
         }
     }
@@ -1679,9 +1715,9 @@ function ownershipBodies(ty: i32): void {
         output(",at);}");
     } else if (!dynamic) {
         for (let index = 0; index < length(ty); index++) {
-            const field = firstField(ty) + index;
+            const field = fieldAt(ty, index);
             output("result->");
-            cField(field);
+            cClassField(ty, field);
             output("=");
             const copyField = managed(fieldType(field));
             if (copyField) {
@@ -1689,7 +1725,7 @@ function ownershipBodies(ty: i32): void {
                 output("(");
             }
             output("value->");
-            cField(field);
+            cClassField(ty, field);
             if (copyField) {
                 if (domainsEnabled()) output(",home");
                 output(",at)");
@@ -1845,6 +1881,7 @@ export function preamble(entry: i32): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, functionName(entry));
     if (jsonEnabled()) emitJsonShapes();
     for (let fn = 1; fn <= size(4); fn++) {
+        if (contractMethod(fn)) continue;
         declaration(fn);
         output(";\n");
     }

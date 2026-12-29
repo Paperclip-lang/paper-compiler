@@ -1,3 +1,4 @@
+import { methodClass, staticMethod, staticInitializer, methodVisibility, fieldVisibility, firstStaticField, nextStaticField, staticFieldName, staticFieldType, staticFieldVisibility, staticFieldInitializer } from "./symbols";
 import { networkRecord, networkType, networkTypeName, packetRecord, packetFieldName } from "./net";
 import { childRecord, childFieldName } from "./child_process";
 import { fsRecord, fsFieldName } from "./fs";
@@ -158,6 +159,14 @@ function dumpType(ty: i32): void {
     output("}");
 }
 
+function memberVisibility(visibility: i32): void {
+    output(",\"visibility\":\"");
+    if (visibility == 2) output("private");
+    else if (visibility == 1) output("protected");
+    else output("public");
+    output("\"");
+}
+
 function recordType(ty: i32): void {
     output("{\"type\":");
     dumpType(ty);
@@ -192,9 +201,27 @@ function recordType(ty: i32): void {
         dumpType(fieldType(field));
         output(",\"at\":");
         location(fieldName(field));
+        if (aggregateKind(ty) == 3) memberVisibility(fieldVisibility(field));
         output("}");
     }
     output("]");
+    const first = firstStaticField(ty);
+    if (first != 0) {
+        output(",\"staticFields\":[");
+        for (let field = first; field != 0; field = nextStaticField(field)) {
+            if (field != first) output(",");
+            output("{\"id\":");
+            outputNumber(field);
+            output(",\"name\":");
+            quotedToken(staticFieldName(field));
+            output(",\"type\":");
+            dumpType(staticFieldType(field));
+            memberVisibility(staticFieldVisibility(field));
+            optionalId("initializer", staticFieldInitializer(field));
+            output("}");
+        }
+        output("]");
+    }
     if (classDrop(ty) != 0) {
         output(",\"drop\":");
         outputNumber(classDrop(ty));
@@ -263,6 +290,7 @@ function expressionKind(kind: i32): string {
     if (kind == 47) return "child_process";
     if (kind == 48) return "network";
     if (kind == 49) return "construct";
+    if (kind == 50) return "static.field";
     return "json";
 }
 
@@ -318,7 +346,8 @@ function expression(node: i32): void {
     else if (kind == 43) {
         optionalId("target", a);
         nodeList("args", b, false);
-    } else if (kind == 49) {
+    } else if (kind == 50) optionalId("field", a);
+    else if (kind == 49) {
         optionalId("callee", a);
         nodeList("args", b, false);
     } else if (kind == 47 || kind == 48) {
@@ -541,15 +570,18 @@ function signature(fn: i32): void {
     outputNumber(fn);
     output(",\"name\":");
     const receiver = methodReceiver(fn);
+    const owner = methodClass(fn);
     if (anonymousFunction(fn)) output("\"<anonymous>\"");
-    else if (receiver == 0) quotedToken(functionName(fn));
+    else if (owner == 0) quotedToken(functionName(fn));
     else {
         output("\"");
-        outputToken(aggregateName(receiver));
+        outputToken(aggregateName(owner));
         output(".");
         outputToken(functionName(fn));
         output("\"");
     }
+    if (receiver != 0 || staticMethod(fn)) memberVisibility(methodVisibility(fn));
+    if (staticMethod(fn) || staticInitializer(fn)) output(",\"static\":true");
     output(",\"at\":");
     location(functionName(fn));
     output(",\"result\":");

@@ -1,3 +1,4 @@
+import { staticFieldCount, staticFieldType, staticFieldInitializer } from "./symbols";
 import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
 import { childRecord, childFieldName, childProcessEnabled, childProcessAsync } from "./child_process";
 import { processEnabled } from "./process";
@@ -1004,12 +1005,50 @@ function emitArrayIndex(node: i32, place: bool): void {
     if (place) output(")");
 }
 
+function staticSlot(node: i32): void {
+    const field = nodeA(node);
+    const token = nodeToken(node);
+    const initializer = staticFieldInitializer(field);
+    effectFlow(3, token);
+    if (initializer != 0) callFlow(initializer, 2, token);
+    variable("p_static_slot", field);
+    output("(");
+    cSite(token);
+    output(")");
+}
+
+function readStatic(node: i32): void {
+    const ty = nodeType(node);
+    if (managed(ty)) {
+        effectFlow(memoryEffect(0, effectDomain(ambientDomain())), nodeToken(node));
+        effectFlow(memoryEffect(1, 2), nodeToken(node));
+        variable("P_copy", ty);
+        output("(*");
+        staticSlot(node);
+        output(",");
+        if (domainsEnabled()) {
+            emitHome(ambientDomain());
+            output(",");
+        }
+        cSite(nodeToken(node));
+        output(")");
+    } else {
+        output("(*");
+        staticSlot(node);
+        output(")");
+    }
+}
+
 export function emitPlace(node: i32, rebind: bool): void {
     const kind = nodeKind(node);
     if (kind == 5) {
         const row = nodeA(node);
         if (!rebind) readSlot(row, nodeToken(node));
         slotName(row);
+    } else if (kind == 50) {
+        output("(*");
+        staticSlot(node);
+        output(")");
     } else if (kind == 10) {
         output("(");
         const base = nodeA(node);
@@ -1040,7 +1079,7 @@ function directBuffer(base: i32): bool {
 
 function domainAddressable(node: i32): bool {
     const kind = nodeKind(node);
-    if (kind == 5) return true;
+    if (kind == 5 || kind == 50) return true;
     if (kind != 10 && kind != 11) return false;
     const base = nodeA(node);
     const ty = nodeType(base);
@@ -1051,7 +1090,7 @@ function domainAddressable(node: i32): bool {
 
 function domainPlace(node: i32, rebind: bool): void {
     const kind = nodeKind(node);
-    if (kind == 5) {
+    if (kind == 5 || kind == 50) {
         output("P_local_place(&");
         emitPlace(node, rebind);
         output(")");
@@ -1233,7 +1272,8 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49) cCall(node);
+    } else if (kind == 50) readStatic(node);
+    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -1497,7 +1537,9 @@ function assignPlace(lhs: i32, op: i32, rhs: i32, initializing: bool): void {
         output("=");
         let loan = 0;
         if (nodeKind(lhs) != 5) loan = startBorrow(rootOf(lhs), op, 0);
-        emitTo(rhs, localDomain(rootOf(lhs)), "p_assign_home", lhs);
+        let destination = localDomain(rootOf(lhs));
+        if (nodeKind(lhs) == 50) destination = -1;
+        emitTo(rhs, destination, "p_assign_home", lhs);
         keepFlow(loan, op);
         output(";");
     }
@@ -1516,7 +1558,7 @@ function assignPlace(lhs: i32, op: i32, rhs: i32, initializing: bool): void {
         output(");");
     }
     if (managed(ty)) {
-        if (mapped && nodeKind(lhs) != 5 && localDomain(rootOf(lhs)) < 0 && nodeKind(rhs) != 19) {
+        if (mapped && nodeKind(lhs) != 5 && (nodeKind(lhs) == 50 || localDomain(rootOf(lhs)) < 0) && nodeKind(rhs) != 19) {
             output("paper_domain_require(");
             variable("p_new", lhs);
             output(",");
@@ -2062,6 +2104,66 @@ function foreign(fn: i32): void {
     output(");}\n");
 }
 
+function emitStaticFields(): void {
+    for (let field = 1; field <= staticFieldCount(); field++) {
+        const ty = staticFieldType(field);
+        const initializer = staticFieldInitializer(field);
+        output("static ");
+        cType(ty);
+        output(" ");
+        variable("p_static_value", field);
+        output(";\n");
+        if (initializer != 0) {
+            output("static int ");
+            variable("p_static_state", field);
+            output(";\n");
+        }
+        if (managed(ty)) {
+            output("static void ");
+            variable("p_static_cleanup", field);
+            output("(void){");
+            variable("p_static_state", field);
+            output("=3;");
+            variable("P_drop", ty);
+            output("(");
+            variable("p_static_value", field);
+            output(");}");
+            output("\n");
+        }
+        output("static ");
+        cType(ty);
+        output(" *");
+        variable("p_static_slot", field);
+        output("(P_site at){");
+        if (initializer != 0) {
+            output("if(!");
+            variable("p_static_state", field);
+            output("){");
+            variable("p_static_state", field);
+            output("=1;");
+            variable("p_static_value", field);
+            output("=");
+            variable("p_fn", initializer);
+            if (domainsEnabled()) output("(NULL);");
+            else output("();");
+            if (managed(ty)) {
+                output("if(atexit(");
+                variable("p_static_cleanup", field);
+                output("))P_panic(at,\"cannot register static field cleanup\");");
+            }
+            variable("p_static_state", field);
+            output("=2;}else if(");
+            variable("p_static_state", field);
+            output("==1)P_panic(at,\"recursive static field initialization\");else if(");
+            variable("p_static_state", field);
+            output("==3)P_panic(at,\"static field was already destroyed\");");
+        } else output("(void)at;");
+        output("return &");
+        variable("p_static_value", field);
+        output(";}\n");
+    }
+}
+
 export function preamble(entry: i32): void {
     selectSection(0);
     if (domainsEnabled()) output("#define P_MEMORY_DOMAINS 1\n");
@@ -2101,6 +2203,7 @@ export function preamble(entry: i32): void {
         if (functionClosure(fn)) closureEnvironment(fn);
         if (libraryName(fn) != 0) foreign(fn);
     }
+    emitStaticFields();
     if (asyncEnabled()) {
         asyncDropCallback(14);
         for (let ty = 15; ty <= size(6) + 14; ty++) {

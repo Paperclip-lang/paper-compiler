@@ -1,4 +1,4 @@
-import { functionConstructor, constructorClass, baseClass, methodReceiver, ownFieldCount, firstField, fieldAt, length, findField, fieldType, declaringClass } from "./symbols";
+import { staticInitializer, requireFieldAccess, functionConstructor, constructorClass, baseClass, methodReceiver, ownFieldCount, firstField, fieldAt, length, findField, fieldType, declaringClass } from "./symbols";
 import { irStage, beginStatement, endStatement, statementData, recordIrLocal, recordIrCapture, resetIrRecords } from "./ir_records";
 import { emitIrFunction } from "./ir_dump";
 import { inAsyncBody, recordFrameLocal, cleanupFrameLocal, beginAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
@@ -149,7 +149,8 @@ function simple(allowBinding: bool, canAwait: bool): bool {
         if (!tokenText(op, "++") && !tokenText(op, "--")) value = rightHand(ty, canAwait && plain && rebind);
         if (managed(ty)) {
             requireOwned(value);
-            requireDomain(value, localDomain(rootOf(lhs)));
+            if (nodeKind(lhs) == 50) requireDomain(value, 0);
+            else requireDomain(value, localDomain(rootOf(lhs)));
         }
         if (linearHandle(ty)) requireOwned(value);
         if (value != 0 && awaited(value)) emitAwait(value);
@@ -242,7 +243,9 @@ function initializeBase(ty: i32, base: i32): void {
         need("(");
         for (let i = 0; i < length(base); i++) {
             if (i != 0) need(",");
-            initializeConstructorField(ty, fieldAt(base, i), token);
+            const field = fieldAt(base, i);
+            requireFieldAccess(field, token);
+            initializeConstructorField(ty, field, token);
         }
         if (length(base) > 0) accept(",");
         need(")");
@@ -782,6 +785,7 @@ function arrowBody(fn: i32): void {
     consumeParameters();
     const returnParent = beginStatement(10, token);
     const result = expression(state(8));
+    if (staticInitializer(fn)) need(";");
     const ty = nodeType(result);
     requireReturnType(ty, nodeToken(result));
     setState(8, ty);
@@ -874,7 +878,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setFile(functionFile(fn));
     if (!inferResult && !functionAsync(fn)) declaration(fn);
     let falls = false;
-    if (expressionBody(fn)) arrowBody(fn);
+    if (expressionBody(fn) || staticInitializer(fn)) arrowBody(fn);
     else falls = block(true);
     if (anonymousFunction(fn) && inferResult) setLiteralEnd(fn, cursor());
     if (functionAsync(fn)) endAsyncBody(fn);

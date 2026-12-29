@@ -6,7 +6,7 @@ import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
 import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerKind, counterKind } from "./domains";
 import { word, store, fileCount, openImport } from "./platform";
-import { append, size } from "./table";
+import { append, size, state } from "./table";
 import { lex, tokenKind, tokenByte, tokenText, stringToken, tokenError, tokenStart, tokenEnd, firstToken, sameToken, digit } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced, closingToken } from "./cursor";
 
@@ -187,6 +187,57 @@ export function constructorClass(ty: i32, token: i32): i32 {
     return 0;
 }
 
+export function firstStaticMethod(ty: i32): i32 { return word(29, ty, 6); }
+export function firstStaticField(ty: i32): i32 { return word(29, ty, 7); }
+export function staticMethod(fn: i32): bool { return word(31, fn, 4) != 0; }
+export function staticInitializer(fn: i32): bool { return word(31, fn, 7) != 0; }
+export function methodVisibility(fn: i32): i32 { return word(31, fn, 5); }
+export function fieldVisibility(field: i32): i32 { return word(7, field, 5); }
+export function methodClass(fn: i32): i32 {
+    const owner = word(31, fn, 6);
+    if (owner != 0) return owner;
+    return methodReceiver(fn);
+}
+
+// Table 32 holds static fields separately from contiguous instance layouts.
+export function staticFieldCount(): i32 { return word(0, 16, 0); }
+export function staticFieldName(field: i32): i32 { return word(32, field, 0); }
+export function staticFieldType(field: i32): i32 { return word(32, field, 1); }
+export function staticFieldClass(field: i32): i32 { return word(32, field, 2); }
+export function staticFieldVisibility(field: i32): i32 { return word(32, field, 3); }
+export function nextStaticField(field: i32): i32 { return word(32, field, 4); }
+export function staticFieldInitializer(field: i32): i32 { return word(32, field, 5); }
+
+export function findStaticField(ty: i32, token: i32): i32 {
+    for (let owner = ty; owner != 0; owner = baseClass(owner)) {
+        for (let field = firstStaticField(owner); field != 0; field = nextStaticField(field)) {
+            if (sameToken(token, staticFieldName(field))) return field;
+        }
+    }
+    return 0;
+}
+
+export function requireMemberAccess(owner: i32, visibility: i32, token: i32): void {
+    if (visibility == 0) return;
+    const context = methodClass(state(2));
+    if (visibility == 2) {
+        if (context != owner) tokenError(token, "private member is only accessible in its declaring class");
+        return;
+    }
+    for (let ty = context; ty != 0; ty = baseClass(ty)) {
+        if (ty == owner) return;
+    }
+    tokenError(token, "protected member is only accessible in its declaring class and subclasses");
+}
+
+export function requireFieldAccess(field: i32, token: i32): void {
+    requireMemberAccess(declaringClass(field), fieldVisibility(field), token);
+}
+
+export function requireMethodAccess(fn: i32, token: i32): void {
+    requireMemberAccess(methodClass(fn), methodVisibility(fn), token);
+}
+
 export function firstMethod(ty: i32): i32 { return word(29, ty, 1); }
 export function nextMethod(fn: i32): i32 { return word(31, fn, 0); }
 export function requiresPureMethod(fn: i32): bool { return word(31, fn, 2) != 0; }
@@ -206,7 +257,9 @@ export function fieldAt(ty: i32, index: i32): i32 {
 
 export function sameMethodInputs(a: i32, b: i32): bool {
     if (!sameToken(functionName(a), functionName(b)) || arity(a) != arity(b)) return false;
-    for (let i = 1; i < arity(a); i++) {
+    let start = 1;
+    if (staticMethod(a)) start = 0;
+    for (let i = start; i < arity(a); i++) {
         if (parameterType(parameter(a, i)) != parameterType(parameter(b, i))) return false;
     }
     return true;
@@ -214,7 +267,9 @@ export function sameMethodInputs(a: i32, b: i32): bool {
 
 export function matchingMethod(ty: i32, signature: i32): i32 {
     for (let owner = ty; owner != 0; owner = baseClass(owner)) {
-        for (let method = firstMethod(owner); method != 0; method = nextMethod(method)) {
+        let first = firstMethod(owner);
+        if (staticMethod(signature)) first = firstStaticMethod(owner);
+        for (let method = first; method != 0; method = nextMethod(method)) {
             if (sameMethodInputs(method, signature)) return method;
         }
     }
@@ -306,7 +361,7 @@ export function findField(ty: i32, token: i32): i32 {
 
 function directFunction(file: i32, token: i32, exported: bool): i32 {
     for (let i = 1; i <= size(4); i++) {
-        if (!anonymousFunction(i) && methodReceiver(i) == 0 && functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
+        if (!anonymousFunction(i) && methodClass(i) == 0 && functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
     }
     return 0;
 }
@@ -354,7 +409,7 @@ export function standardNamespace(file: i32, token: i32): i32 {
     return word(3, alias, 4);
 }
 
-function findType(file: i32, token: i32): i32 {
+export function findType(file: i32, token: i32): i32 {
     const item = directType(file, token, false);
     if (item != 0) return item;
     const alias = importAlias(file, token);
@@ -854,25 +909,32 @@ function readParents(ty: i32): void {
     need("{");
 }
 
-function readMethod(ty: i32, token: i32, pureMethod: bool, overriding: bool): void {
+function readMethod(ty: i32, token: i32, pureMethod: bool, overriding: bool, isStatic: bool, visibility: i32): void {
     if (tokenText(token, "drop")) {
-        if (interfaceType(ty) || pureMethod || overriding) tokenError(token, "drop is a class destructor with a fixed signature");
+        if (interfaceType(ty) || pureMethod || overriding || isStatic || visibility != 0) tokenError(token, "drop is a public instance destructor with a fixed signature");
         readDrop(ty, token);
         return;
     }
     const isConstructor = tokenText(token, "constructor");
-    if (isConstructor && (interfaceType(ty) || pureMethod || overriding)) {
-        tokenError(token, "constructor requires a class and cannot use pure or override");
+    if (isConstructor && (interfaceType(ty) || pureMethod || overriding || isStatic)) {
+        tokenError(token, "constructor requires a class and cannot use static, pure or override");
     }
     const fn = append(4);
     store(4, fn, 0, token);
     store(4, fn, 1, currentFile());
     store(4, fn, 3, cursor());
-    store(4, fn, 12, ty);
+    store(31, fn, 5, visibility);
+    if (isStatic) {
+        store(31, fn, 4, 1);
+        store(31, fn, 6, ty);
+    } else store(4, fn, 12, ty);
     if (isConstructor) {
         store(31, fn, 0, firstConstructor(ty));
         store(31, fn, 3, 1);
         store(29, ty, 5, fn);
+    } else if (isStatic) {
+        store(31, fn, 0, firstStaticMethod(ty));
+        store(29, ty, 6, fn);
     } else {
         store(31, fn, 0, firstMethod(ty));
         store(29, ty, 1, fn);
@@ -888,6 +950,44 @@ function readMethod(ty: i32, token: i32, pureMethod: bool, overriding: bool): vo
     }
 }
 
+function visibilityCode(token: i32): i32 {
+    if (tokenText(token, "public")) return 0;
+    if (tokenText(token, "protected")) return 1;
+    if (tokenText(token, "private")) return 2;
+    return -1;
+}
+
+function readStaticField(ty: i32, token: i32, item: i32, visibility: i32): void {
+    for (let field = firstStaticField(ty); field != 0; field = nextStaticField(field)) {
+        if (sameToken(token, staticFieldName(field))) tokenError(token, "duplicate static field");
+    }
+    const field = staticFieldCount() + 1;
+    store(0, 16, 0, field);
+    store(32, field, 0, token);
+    store(32, field, 1, item);
+    store(32, field, 2, ty);
+    store(32, field, 3, visibility);
+    store(32, field, 4, firstStaticField(ty));
+    store(29, ty, 7, field);
+    if (accept("=")) {
+        const fn = append(4);
+        store(32, field, 5, fn);
+        store(4, fn, 0, token);
+        store(4, fn, 1, currentFile());
+        store(4, fn, 4, item);
+        store(4, fn, 7, cursor());
+        store(31, fn, 6, ty);
+        store(31, fn, 7, 1);
+        while (!at(";") && !at("}") && tokenKind(cursor()) != 5) {
+            if (at("(")) balanced("(", ")");
+            else if (at("[")) balanced("[", "]");
+            else if (at("{")) balanced("{", "}");
+            else next();
+        }
+    } else if (managed(item)) tokenError(token, "managed static fields need an initializer");
+    need(";");
+}
+
 function readFields(ty: i32): void {
     const row = ty - 14;
     seek(word(6, row, 3));
@@ -900,31 +1000,46 @@ function readFields(ty: i32): void {
         let token = name();
         let pureMethod = false;
         let overriding = false;
+        let isStatic = false;
+        let visibility = -1;
         while (aggregateKind(ty) != 1 && tokenKind(cursor()) == 1) {
-            if (tokenText(token, "pure") && !pureMethod) pureMethod = true;
+            const access = visibilityCode(token);
+            if (access >= 0) {
+                if (visibility >= 0) tokenError(token, "multiple access modifiers");
+                visibility = access;
+            } else if (tokenText(token, "static") && !isStatic) isStatic = true;
+            else if (tokenText(token, "pure") && !pureMethod) pureMethod = true;
             else if (tokenText(token, "override") && !overriding) overriding = true;
             else break;
             token = name();
         }
+        if (visibility < 0) visibility = 0;
         if (aggregateKind(ty) != 1 && at("(")) {
-            if (interfaceType(ty) && overriding) tokenError(token, "override requires a class method");
-            readMethod(ty, token, pureMethod, overriding);
+            if (interfaceType(ty) && (overriding || isStatic || visibility != 0)) {
+                tokenError(token, "interface members must be public instance methods");
+            }
+            readMethod(ty, token, pureMethod, overriding, isStatic, visibility);
             continue;
         }
         if (interfaceType(ty) || pureMethod || overriding) tokenError(token, "expected a method declaration");
-        if (findField(baseClass(ty), token) != 0) tokenError(token, "field already declared by a base class");
-        for (let field = first; field < first + count; field++) {
-            if (sameToken(token, fieldName(field))) tokenError(token, "duplicate field");
-        }
         need(":");
         const item = readType(false);
         if (handleType(item)) tokenError(token, "handles cannot be stored in fields");
         if (scopedClosure(item)) tokenError(token, "a scoped closure cannot be stored in a field");
         if (aggregateKind(ty) == 1 && managed(item)) tokenError(token, "value structs require copyable fields");
+        if (isStatic) {
+            readStaticField(ty, token, item, visibility);
+            continue;
+        }
+        if (findField(baseClass(ty), token) != 0) tokenError(token, "field already declared by a base class");
+        for (let field = first; field < first + count; field++) {
+            if (sameToken(token, fieldName(field))) tokenError(token, "duplicate field");
+        }
         const id = append(7);
         store(7, id, 0, token);
         store(7, id, 1, item);
         if (aggregateKind(ty) == 3) store(7, id, 3, ty);
+        store(7, id, 5, visibility);
         count++;
         need(";");
     }
@@ -990,6 +1105,7 @@ function readParameters(id: i32, hint: i32, single: bool): void {
 }
 
 function readSignature(id: i32): void {
+    if (staticInitializer(id)) return;
     const receiver = methodReceiver(id);
     if (receiver != 0 && classDrop(receiver) == id) {
         const param = append(5);
@@ -1047,6 +1163,7 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
     store(4, fn, 0, token);
     store(4, fn, 1, currentFile());
     store(25, fn, 0, 1);
+    store(31, fn, 6, methodClass(state(2)));
     if (moveCaptures) store(25, fn, 6, 1);
     readParameters(fn, hint, single);
     let result = -1;
@@ -1074,20 +1191,23 @@ export function resolveSignatures(): void {
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);
     for (let fn = 1; fn <= size(4); fn++) {
-        const receiver = methodReceiver(fn);
-        if (receiver == 0 || classDrop(receiver) == fn) continue;
+        const receiver = methodClass(fn);
+        if (receiver == 0 || classDrop(receiver) == fn || staticInitializer(fn) || anonymousFunction(fn)) continue;
         if (functionConstructor(fn)) {
             for (let other = nextMethod(fn); other != 0; other = nextMethod(other)) {
                 if (sameMethodInputs(fn, other)) tokenError(functionName(fn), "duplicate constructor signature");
             }
             continue;
         }
-        if (findField(receiver, functionName(fn)) != 0) tokenError(functionName(fn), "method name conflicts with a field");
+        if (staticMethod(fn)) {
+            if (findStaticField(receiver, functionName(fn)) != 0) tokenError(functionName(fn), "static method name conflicts with a static field");
+        } else if (findField(receiver, functionName(fn)) != 0) tokenError(functionName(fn), "method name conflicts with a field");
         for (let other = nextMethod(fn); other != 0; other = nextMethod(other)) {
             if (sameMethodInputs(fn, other)) tokenError(functionName(fn), "duplicate method signature");
         }
-        if (word(31, fn, 1) != 0 && matchingMethod(baseClass(receiver), fn) == 0) {
-            tokenError(functionName(fn), "override has no matching base method");
+        const parent = matchingMethod(baseClass(receiver), fn);
+        if (word(31, fn, 1) != 0 && (parent == 0 || methodVisibility(parent) == 2)) {
+            tokenError(functionName(fn), "override has no matching base method it can access");
         }
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) {
@@ -1102,6 +1222,14 @@ export function resolveSignatures(): void {
             }
         }
     }
+    for (let field = 1; field <= staticFieldCount(); field++) {
+        const token = staticFieldName(field);
+        for (let owner = baseClass(staticFieldClass(field)); owner != 0; owner = baseClass(owner)) {
+            for (let fn = firstStaticMethod(owner); fn != 0; fn = nextMethod(fn)) {
+                if (sameToken(functionName(fn), token)) tokenError(token, "static field name conflicts with an inherited static method");
+            }
+        }
+    }
     for (let row = 1; row <= size(3); row++) {
         const fn = word(3, row, 5);
         if (fn != 0 && arity(fn) == 0) tokenError(word(3, row, 2), "extension functions need a receiver parameter");
@@ -1110,7 +1238,9 @@ export function resolveSignatures(): void {
 
 function checkMethodContract(actual: i32, required: i32, token: i32): void {
     if (functionResult(actual) != functionResult(required)) tokenError(token, "method return type differs from inherited signature");
-    for (let i = 1; i < arity(actual); i++) {
+    let start = 1;
+    if (staticMethod(actual)) start = 0;
+    for (let i = start; i < arity(actual); i++) {
         if (parameterConsumes(parameter(actual, i)) != parameterConsumes(parameter(required, i))) {
             tokenError(token, "method ownership differs from inherited signature");
         }
@@ -1124,7 +1254,7 @@ function checkInterfaces(ty: i32, ancestor: i32): void {
     if (interfaceType(ancestor)) {
         for (let required = firstMethod(ancestor); required != 0; required = nextMethod(required)) {
             const actual = matchingMethod(ty, required);
-            if (actual == 0) tokenError(aggregateName(ty), "class is missing a required interface method");
+            if (actual == 0 || methodVisibility(actual) != 0) tokenError(aggregateName(ty), "class is missing a required interface method with public access");
             checkMethodContract(actual, required, functionName(actual));
         }
     }
@@ -1137,9 +1267,17 @@ function checkInterfaces(ty: i32, ancestor: i32): void {
 export function validateMethodContracts(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
         if (aggregateKind(ty) != 3 || jsonRecord(ty) != 0) continue;
-        for (let fn = firstMethod(ty); fn != 0; fn = nextMethod(fn)) {
-            const parent = matchingMethod(baseClass(ty), fn);
-            if (parent != 0) checkMethodContract(fn, parent, functionName(fn));
+        for (let list = 0; list < 2; list++) {
+            let first = firstMethod(ty);
+            if (list == 1) first = firstStaticMethod(ty);
+            for (let fn = first; fn != 0; fn = nextMethod(fn)) {
+                const parent = matchingMethod(baseClass(ty), fn);
+                if (parent == 0 || methodVisibility(parent) == 2) continue;
+                if (methodVisibility(fn) > methodVisibility(parent)) {
+                    tokenError(functionName(fn), "override cannot narrow member access");
+                }
+                checkMethodContract(fn, parent, functionName(fn));
+            }
         }
         checkInterfaces(ty, ty);
     }
@@ -1147,7 +1285,7 @@ export function validateMethodContracts(): void {
 
 export function entryFunction(): i32 {
     for (let id = 1; id <= size(4); id++) {
-        if (!anonymousFunction(id) && functionFile(id) == 0 && tokenText(functionName(id), "main")) {
+        if (!anonymousFunction(id) && methodClass(id) == 0 && functionFile(id) == 0 && tokenText(functionName(id), "main")) {
             const result = functionResult(id);
             if (arity(id) != 0 || (result != 0 && result != 4) || libraryName(id) != 0) {
                 tokenError(functionName(id), "main must take no parameters and return void or i32");

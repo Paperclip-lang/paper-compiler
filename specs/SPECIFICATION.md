@@ -248,6 +248,12 @@ Method selection is static, using the receiver's exact class type. An inherited 
 
 An `interface` declares method signatures and can extend other interfaces. Its name is used exclusively in inheritance clauses. A concrete class satisfies an inherited interface when its visible methods cover each required overload with the same result and ownership rules. A `pure` requirement also checks the implementation's inferred effects. Interface declarations carry no object layout or runtime dispatch.
 
+Class fields, methods and constructors can declare `public`, `protected` or `private`. Public access is the default. A private member can be used in the declaring class. A protected member can also be used in subclasses. These checks use the lexical class, including closures declared inside its methods. Implicit positional construction checks access to the fields it initializes. An override may widen visibility, and interface requirements must be satisfied by public instance methods.
+
+Static methods are called through a class name and have no implicit receiver. They support overloads and static inheritance. From a static method, `super` resolves a static member starting at the direct base class. An inherited static field refers to the same storage declared by the base. A subclass may declare a new static field of the same name to give it separate storage.
+
+Static fields have explicit types. Copyable fields without an initializer start at zero. Managed fields require an owned initializer value. An initializer runs once, on first access, in the default memory domain. A recursive initializer is a runtime error. Managed reads produce owned copies in the active domain. Assignments replace the stored value in the default domain, and managed static storage is released at process exit. Static field access has the `local` effect and includes the initializer's effects.
+
 ## 3. Type system and inference
 
 ### 3.1 Built-in types

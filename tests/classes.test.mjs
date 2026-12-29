@@ -260,3 +260,118 @@ test("constructors reject partial initialization and propagate ownership and eff
     assert.match(run.stderr, diagnostic, name);
   }
 });
+
+test("static fields and overloads work across imports, inheritance and super", () => {
+  const cwd = join(dir, "static-members");
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, "base.paper"), `
+    export class Base {
+      private static count: i32 = Base.start();
+      protected static extra: i32 = 4;
+      public static unused: i32;
+      protected value: i32;
+      private label: string;
+      public constructor(value: i32) {
+        this.value = value;
+        this.label = "card";
+      }
+      private static start(): i32 {
+        print(99);
+        return 2;
+      }
+      private static main(): void {}
+      public static add(n: i32): i32 { Base.count += n; return Base.count; }
+      public static add(enabled: bool): i32 { if (enabled) Base.count++; return Base.count; }
+      public static total(): i32 { return Base.count; }
+      private title(): string { return copy this.label; }
+      public name(): string { return this.title(); }
+    }
+  `);
+  const source = `
+    import { Base as Card } from "./base";
+    class Child extends Card {
+      public static unused: i32 = 7;
+      public static override total(): i32 { return super.total() + super.extra; }
+      public increase(): void { this.value += Child.extra; }
+      public current(): i32 { return this.value; }
+    }
+    function main(): void {
+      print(Card.unused);
+      print(Child.unused);
+      print(Child.add(3));
+      print(Card.add(true));
+      print(Child.total());
+      const card = new Child(10);
+      card.increase();
+      print(card.current());
+      print(card.name());
+    }
+  `;
+  for (const opt of ["-O0", "-O2"]) {
+    const run = paper("static-members", source, "run", opt);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.replaceAll("\r\n", "\n"), "0\n7\n99\n5\n6\n10\n14\ncard\n");
+  }
+  const mir = paper("static-members", source, "emit-ir", "--stage", "mir");
+  assert.equal(mir.status, 0, mir.stderr);
+  const ir = JSON.parse(mir.stdout);
+  const base = ir.structs.find(item => item.type.name === "Base");
+  assert.deepEqual(base.fields.map(field => field.visibility), ["protected", "private"]);
+  assert.ok(base.staticFields.some(field => field.name === "count" && field.visibility === "private"));
+  assert.ok(ir.functions.find(fn => fn.name === "Child.total").static);
+});
+
+test("managed static reads copy into the active domain and replacement preserves ownership", () => {
+  const source = `
+    class Box {
+      value: i32;
+      set(n: i32): void { this.value = n; }
+      drop(): void { print(this.value); }
+    }
+    class Registry {
+      public static root: Box = new Box(4);
+      public static text: string = "first";
+    }
+    function main(): void {
+      const storage = new OpaqueMemory();
+      memory (storage) {
+        const snapshot = Registry.root;
+        snapshot.set(8);
+        const replacement = "updated";
+        Registry.text = copy replacement;
+        print(Registry.text);
+      }
+      print(memoryLogical(storage));
+      print(Registry.root.value);
+      Registry.root = new Box(6);
+    }
+  `;
+  const run = paper("static-managed", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "updated\n8\n0\n4\n4\n4\n6\n");
+});
+
+test("private and protected access, static initialization cycles and thread effects are diagnosed", () => {
+  const cases = [
+    ["private-field", 'class C { private value: i32; constructor() { this.value = 1; } } function main(): void { print(new C().value); }', /private member/],
+    ["private-method", 'class C { private read(): i32 { return 1; } } function main(): void { new C().read(); }', /private member/],
+    ["private-static", 'class C { private static value: i32; } function main(): void { C.value = 1; }', /private member/],
+    ["protected-field", 'class C { protected value: i32; } function main(): void { const c = new C(1); }', /protected member/],
+    ["protected-method", 'class C { protected read(): i32 { return 1; } } function main(): void { new C().read(); }', /protected member/],
+    ["protected-static", 'class C { protected static read(): i32 { return 1; } } function main(): void { C.read(); }', /protected member/],
+    ["private-constructor", 'class C { private constructor() {} } function main(): void { new C(); }', /private member/],
+    ["protected-constructor", 'class C { protected constructor() {} } function main(): void { new C(); }', /protected member/],
+    ["static-inherited-conflict", 'class A { static run(): void {} } class B extends A { static run: i32; } function main(): void {}', /inherited static method/],
+    ["base-private", 'class A { private n: i32; constructor() { this.n = 1; } } class B extends A { f(): i32 { return this.n; } } function main(): void {}', /private member/],
+    ["visibility-override", 'class A { f(): i32 { return 1; } } class B extends A { protected override f(): i32 { return 2; } } function main(): void {}', /override cannot narrow/],
+    ["interface-access", 'interface I { f(): i32; } class C implements I { private f(): i32 { return 1; } } function main(): void {}', /required interface method with public access/],
+    ["instance-from-static", 'class C { n: i32; static read(): i32 { return this.n; } } function main(): void {}', /unknown value/],
+    ["thread-static", 'class C { static n: i32; } thread function read(): i32 { return C.n; } function main(): void {}', /thread function uses thread-local effects:.*local/],
+    ["static-cycle", 'class C { static n: i32 = C.n; } function main(): void { print(C.n); }', /recursive static field initialization/, "run"],
+  ];
+  for (const [name, source, diagnostic, mode = "check"] of cases) {
+    const run = paper(name, source, mode);
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, diagnostic, name);
+  }
+});

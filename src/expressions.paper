@@ -1,3 +1,4 @@
+import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
 import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
 import { childMethod, childRecord, ensureChildResult, enableChildProcessAsync } from "./child_process";
 import { processMember, enableProcess } from "./process";
@@ -42,7 +43,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50;
 }
 
 export function rootOf(node: i32): i32 {
@@ -845,6 +846,7 @@ function construct(token: i32): i32 {
     while (!at(")")) {
         if (count >= length(ty)) tokenError(cursor(), "too many class initializer arguments");
         const field = fieldAt(ty, count);
+        requireFieldAccess(field, token);
         const item = expression(fieldType(field));
         if (managed(nodeType(item))) {
             requireOwned(item);
@@ -1017,6 +1019,10 @@ function primary(hint: i32): i32 {
                 return networkCall(op, member);
             }
             if (space != 0) return standardMember(space);
+            if (at(".")) {
+                const ty = findType(currentFile(), token);
+                if (aggregateKind(ty) == 3) return staticMember(ty);
+            }
             if (accept("(")) return call(token, hint);
             const fn = findFunction(currentFile(), token);
             if (fn == 0) tokenError(token, "unknown value");
@@ -1181,12 +1187,15 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
     const count = argumentCount(cursor());
     need("(");
     const floor = word(0, 11, 1);
+    let implicit = 1;
+    if (receiver == 0) implicit = 0;
     let last = floor;
     for (let owner = ty; owner != 0; owner = baseClass(owner)) {
         let first = firstMethod(owner);
         if (constructing) first = firstConstructor(owner);
+        else if (implicit == 0) first = firstStaticMethod(owner);
         for (let fn = first; fn != 0; fn = nextMethod(fn)) {
-            if (arity(fn) != count + 1) continue;
+            if (arity(fn) != count + implicit) continue;
             if (!constructing && (!sameToken(token, functionName(fn)) || matchingMethod(ty, fn) != fn)) continue;
             last++;
             store(28, last, 0, fn);
@@ -1198,11 +1207,16 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         if (constructing) tokenError(token, "no constructor overload accepts this number of arguments");
         tokenError(token, "no method overload accepts this number of arguments");
     }
-    if (last == floor + 1) return namedCall(word(28, last, 0), token, receiver);
+    if (last == floor + 1) {
+        const fn = word(28, last, 0);
+        requireMethodAccess(fn, token);
+        return namedCall(fn, token, receiver);
+    }
     store(0, 11, 1, last);
+    let head = receiver;
     let tail = receiver;
-    for (let i = 1; i <= count; i++) {
-        if (i > 1) need(",");
+    for (let i = implicit; i < count + implicit; i++) {
+        if (i > implicit) need(",");
         let hint = -1;
         for (let row = floor + 1; row <= last; row++) {
             if (word(28, row, 1) < 0) continue;
@@ -1216,7 +1230,8 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         // Heterogeneous candidates use an argument's independently inferred
         // type. Bare numeric literals can also fit a nondefault numeric type.
         const item = overloadArgument(hint);
-        store(9, tail, 6, item);
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
         tail = item;
         let matched = false;
         for (let row = floor + 1; row <= last; row++) {
@@ -1253,22 +1268,37 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         tokenError(token, "ambiguous method overload; use typed arguments");
     }
     store(0, 11, 1, floor);
+    requireMethodAccess(winner, token);
     tail = receiver;
-    for (let i = 1; i <= count; i++) {
+    for (let i = implicit; i < count + implicit; i++) {
         const param = parameter(winner, i);
-        const item = nodeNext(tail);
+        let item = head;
+        if (tail != 0) item = nodeNext(tail);
         const wanted = parameterType(param);
         let value = item;
         if (nodeType(item) != wanted) {
             value = fitLeft(item, wanted);
             store(9, value, 6, nodeNext(item));
-            store(9, tail, 6, value);
+            if (tail == 0) head = value;
+            else store(9, tail, 6, value);
         }
         requireArgument(value, param);
         tail = value;
     }
     if (functionResult(winner) < 0) inferFunction(winner, token);
-    return make(9, functionResult(winner), token, winner, receiver);
+    return make(9, functionResult(winner), token, winner, head);
+}
+
+function staticMember(ty: i32): i32 {
+    need(".");
+    const token = name();
+    const field = findStaticField(ty, token);
+    if (field != 0) {
+        requireMemberAccess(staticFieldClass(field), staticFieldVisibility(field), token);
+        return make(50, staticFieldType(field), token, field, 0);
+    }
+    if (!at("(")) tokenError(token, "unknown static field");
+    return methodCall(0, ty, token, false);
 }
 
 export function constructorField(ty: i32, field: i32, token: i32): i32 {
@@ -1282,9 +1312,14 @@ export function callBaseConstructor(ty: i32, owner: i32, token: i32): i32 {
 }
 
 function superCall(token: i32): i32 {
-    const receiver = methodReceiver(state(2));
-    const base = baseClass(receiver);
+    const fn = state(2);
+    const receiver = methodReceiver(fn);
+    const base = baseClass(methodClass(fn));
     if (base == 0) tokenError(token, "super requires a method with a base class");
+    if (receiver == 0) {
+        if (!staticMethod(fn) && !staticInitializer(fn)) tokenError(token, "super requires a method");
+        return staticMember(base);
+    }
     if (at("(")) tokenError(token, "super(...) is only allowed at the start of a derived constructor");
     need(".");
     const member = name();
@@ -1357,6 +1392,7 @@ function prefix(hint: i32): i32 {
                 let field = 0;
                 if (kind == 1 || kind == 3) field = findField(ty, member);
                 if (field != 0) {
+                    requireFieldAccess(field, member);
                     if (fsRecord(ty) && word(7, field, 2) >= 13) {
                         need("(");
                         need(")");
@@ -1507,12 +1543,17 @@ export function expression(hint: i32): i32 {
 }
 
 export function writable(node: i32): void {
+    if (nodeKind(node) == 50) return;
     if (nodeKind(node) == 5) {
         if (nodeA(node) < 0) tokenError(nodeToken(node), "captured variables are read-only");
         if (guardMode(nodeA(node)) == 1) tokenError(nodeToken(node), "cannot write through a read lock");
         return;
     }
     if (nodeKind(node) == 10 || (nodeKind(node) == 11 && nodeType(nodeA(node)) != 14)) {
+        const base = nodeA(node);
+        if (nodeKind(base) == 50 && managed(nodeType(base))) {
+            tokenError(nodeToken(node), "replace a managed static field to update its stored value");
+        }
         if (networkRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "network record fields are read-only");
         if (childRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "child process result fields are read-only");
         if (jsonRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "JSON values and parse results are read-only");

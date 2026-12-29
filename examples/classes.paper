@@ -3,9 +3,19 @@ interface PointsBalance {
 }
 
 class PointsCard {
-    points: i32;
+    private static issued: i32 = 0;
+    protected points: i32;
 
-    add(): void {
+    public constructor(points: i32) {
+        this.points = points;
+        PointsCard.issued++;
+    }
+
+    public static issuedCount(): i32 {
+        return PointsCard.issued;
+    }
+
+    public add(): void {
         this.add(1);
     }
 
@@ -19,7 +29,7 @@ class PointsCard {
 }
 
 class BonusCard extends PointsCard implements PointsBalance {
-    bonus: i32;
+    private bonus: i32;
 
     constructor(points: i32, bonus: i32) {
         super(points);
@@ -27,7 +37,7 @@ class BonusCard extends PointsCard implements PointsBalance {
     }
 
     override total(): i32 {
-        return super.total() + this.bonus;
+        return this.points + this.bonus;
     }
 }
 
@@ -39,4 +49,5 @@ function main(): void {
     bonus.add();
     bonus.add(5);
     print(bonus.total());
+    print(PointsCard.issuedCount());
 }

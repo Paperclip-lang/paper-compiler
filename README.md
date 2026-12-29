@@ -48,7 +48,9 @@ Classes support methods with a borrowing `this`, overload resolution by argument
 
 Classes can declare overloaded `constructor(...)` bodies for `new`. At the start of a constructor, initialize each field declared by the class with `this.field = value`. Compute initial values using parameters and local bindings. A derived constructor starts with `super(...)` to initialize the base. Classes without an explicit or inherited constructor accept field values in declaration order, with base fields first.
 
-Run the [points card example](examples/classes.paper) with `./bin/paper run examples/classes.paper`. The bonus card calls `super(points)` in its constructor, inherits overloaded methods, and overrides the balance calculation.
+`public` is the default member visibility. `private` restricts access to the declaring class, and `protected` also grants access to its subclasses. Use `ClassName.member` for static fields and methods. Static fields belong to the declaring class and their initializers run on first access. Managed static values are copied when read.
+
+Run the [points card example](examples/classes.paper) with `./bin/paper run examples/classes.paper`. The bonus card calls `super(points)`, reads the protected balance, and adds its private bonus. A public static method reports how many cards were created.
 
 Export public classes with `export class`. When two modules export the same name, use a local alias such as `import { Counter as RemoteCounter } from "./remote"`. The alias works in type annotations, `extends`, and `new` expressions.
 

@@ -14,7 +14,7 @@
 #include <windows.h>
 #endif
 
-enum { LIMIT_FILES = 256, LIMIT_TABLES = 32, TABLE_WIDTH = 16, LIMIT_ROWS = 1000000 };
+enum { LIMIT_FILES = 256, LIMIT_TABLES = 33, TABLE_WIDTH = 16, LIMIT_ROWS = 1000000 };
 typedef struct { char *path; unsigned char *data; size_t length; } Source;
 typedef struct { int32_t *data; size_t rows; } Table;
 static Source sources[LIMIT_FILES];

@@ -262,6 +262,7 @@ function expressionKind(kind: i32): string {
     if (kind == 46) return "process";
     if (kind == 47) return "child_process";
     if (kind == 48) return "network";
+    if (kind == 49) return "construct";
     return "json";
 }
 
@@ -316,6 +317,9 @@ function expression(node: i32): void {
     }
     else if (kind == 43) {
         optionalId("target", a);
+        nodeList("args", b, false);
+    } else if (kind == 49) {
+        optionalId("callee", a);
         nodeList("args", b, false);
     } else if (kind == 47 || kind == 48) {
         output(",\"operation\":");

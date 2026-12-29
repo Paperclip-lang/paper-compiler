@@ -175,6 +175,18 @@ export function contractMethod(id: i32): bool { return interfaceType(methodRecei
 // Class data and method lists use tables 29 and 31. Table 30 stores
 // interface inheritance edges independently of the single concrete base.
 export function baseClass(ty: i32): i32 { return word(29, ty, 0); }
+export function firstConstructor(ty: i32): i32 { return word(29, ty, 5); }
+export function functionConstructor(fn: i32): bool { return word(31, fn, 3) != 0; }
+
+export function constructorClass(ty: i32, token: i32): i32 {
+    for (let owner = ty; owner != 0; owner = baseClass(owner)) {
+        if (firstConstructor(owner) == 0) continue;
+        if (length(owner) != length(ty)) tokenError(token, "derived class with additional fields needs a constructor");
+        return owner;
+    }
+    return 0;
+}
+
 export function firstMethod(ty: i32): i32 { return word(29, ty, 1); }
 export function nextMethod(fn: i32): i32 { return word(31, fn, 0); }
 export function requiresPureMethod(fn: i32): bool { return word(31, fn, 2) != 0; }
@@ -848,13 +860,23 @@ function readMethod(ty: i32, token: i32, pureMethod: bool, overriding: bool): vo
         readDrop(ty, token);
         return;
     }
+    const isConstructor = tokenText(token, "constructor");
+    if (isConstructor && (interfaceType(ty) || pureMethod || overriding)) {
+        tokenError(token, "constructor requires a class and cannot use pure or override");
+    }
     const fn = append(4);
     store(4, fn, 0, token);
     store(4, fn, 1, currentFile());
     store(4, fn, 3, cursor());
     store(4, fn, 12, ty);
-    store(31, fn, 0, firstMethod(ty));
-    store(29, ty, 1, fn);
+    if (isConstructor) {
+        store(31, fn, 0, firstConstructor(ty));
+        store(31, fn, 3, 1);
+        store(29, ty, 5, fn);
+    } else {
+        store(31, fn, 0, firstMethod(ty));
+        store(29, ty, 1, fn);
+    }
     if (overriding) store(31, fn, 1, 1);
     if (pureMethod) store(4, fn, 10, 1);
     balanced("(", ")");
@@ -979,6 +1001,12 @@ function readSignature(id: i32): void {
     seek(word(4, id, 3));
     setFile(functionFile(id));
     readParameters(id, -1, false);
+    if (functionConstructor(id)) {
+        if (accept(":")) need("void");
+        store(4, id, 4, 0);
+        need("{");
+        return;
+    }
     let result = -1;
     if (accept(":") && !accept("auto")) result = readType(true);
     if (functionAsync(id) && promiseType(result)) result = element(result);
@@ -1048,6 +1076,12 @@ export function resolveSignatures(): void {
     for (let fn = 1; fn <= size(4); fn++) {
         const receiver = methodReceiver(fn);
         if (receiver == 0 || classDrop(receiver) == fn) continue;
+        if (functionConstructor(fn)) {
+            for (let other = nextMethod(fn); other != 0; other = nextMethod(other)) {
+                if (sameMethodInputs(fn, other)) tokenError(functionName(fn), "duplicate constructor signature");
+            }
+            continue;
+        }
         if (findField(receiver, functionName(fn)) != 0) tokenError(functionName(fn), "method name conflicts with a field");
         for (let other = nextMethod(fn); other != 0; other = nextMethod(other)) {
             if (sameMethodInputs(fn, other)) tokenError(functionName(fn), "duplicate method signature");

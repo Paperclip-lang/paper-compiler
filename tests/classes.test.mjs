@@ -145,3 +145,118 @@ test("invalid inheritance, overloads and mutable receiver borrows are diagnosed"
     assert.match(run.stderr, diagnostic, name);
   }
 });
+
+test("classes with the same exported name import under aliases and keep their constructors", () => {
+  const cwd = join(dir, "constructor-imports");
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, "left.paper"), `
+    export class Counter {
+      label: string;
+      value: i32;
+      constructor(move label: string, value: i32) {
+        this.value = value;
+        this.label = move label;
+      }
+      constructor(value: i32) {
+        const doubled = value * 2;
+        this.label = "default";
+        this.value = doubled;
+      }
+      constructor(enabled: bool) {
+        this.label = "flag";
+        this.value = 0;
+        if (enabled) this.value = 1;
+      }
+    }
+  `);
+  writeFileSync(join(cwd, "right.paper"), `
+    export class Counter {
+      value: i32;
+      constructor(value: i32) { this.value = value + 1; }
+    }
+  `);
+  const source = `
+    import { Counter as LeftCounter } from "./left";
+    import { Counter as RightCounter } from "./right";
+    class Extended extends RightCounter {
+      extra: i32;
+      constructor(value: i32) {
+        super(value);
+        this.extra = 7;
+        this.extra += this.value;
+      }
+    }
+    function main(): void {
+      const storage = new OpaqueMemory();
+      memory (storage) {
+        const label = "left";
+        const a: LeftCounter = new LeftCounter(move label, 2);
+        const b = new LeftCounter(3);
+        const flag = new LeftCounter(true);
+        const c = new Extended(5);
+        print(a.label);
+        print(a.value);
+        print(b.label);
+        print(b.value);
+        print(flag.label);
+        print(flag.value);
+        print(c.value);
+        print(c.extra);
+      }
+      print(memoryLogical(storage));
+    }
+  `;
+  for (const opt of ["-O0", "-O2"]) {
+    const run = paper("constructor-imports", source, "run", opt);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.replaceAll("\r\n", "\n"), "left\n2\ndefault\n6\nflag\n1\n6\n13\n0\n");
+  }
+  const mir = paper("constructor-imports", source, "emit-ir", "--stage", "mir");
+  assert.equal(mir.status, 0, mir.stderr);
+  assert.match(mir.stdout, /"kind":"construct"/);
+});
+
+test("constructors can call a positional base initializer and are inherited by fieldless subclasses", () => {
+  const source = `
+    class Base {
+      text: string;
+      value: i32;
+    }
+    class Child extends Base {
+      extra: i32;
+      constructor(move label: string) {
+        super(move label, 2);
+        this.extra = 3;
+      }
+    }
+    class Grandchild extends Child {}
+    function main(): void {
+      const item = new Grandchild("inherited");
+      print(item.text);
+      print(item.value + item.extra);
+    }
+  `;
+  const run = paper("base-constructor", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "inherited\n5\n");
+});
+
+test("constructors reject partial initialization and propagate ownership and effects", () => {
+  const cases = [
+    ["missing-field", 'class C { text: string; constructor() {} }', /must initialize every field/],
+    ["duplicate-field", 'class C { a: i32; b: i32; constructor() { this.a = 1; this.a = 2; } }', /duplicate constructor field initializer/],
+    ["early-read", 'class C { a: i32; constructor() { this.a = this.a + 1; } }', /cannot use this or super/],
+    ["unowned-field", 'class C { a: string; constructor(value: string) { this.a = value; } }', /requires an owned value/],
+    ["missing-super", 'class A {} class B extends A { constructor() {} }', /must start with super/],
+    ["duplicate-ctor", 'class C { constructor(a: i32) {} constructor(b: i32) {} }', /duplicate constructor signature/],
+    ["hidden-ctor", 'class C { constructor() {} } function main(): void { const c = new C(); c.constructor(); }', /unknown struct field/],
+    ["inherited-state", 'class A { constructor() {} } class B extends A { n: i32; } function main(): void { new B(); }', /additional fields needs a constructor/],
+    ["effect", 'class C { constructor() { print(1); } } pure function main(): void { new C(); }', /has effects:.*io/],
+  ];
+  for (const [name, content, diagnostic] of cases) {
+    const source = content.includes("function main") ? content : content + "\nfunction main(): void {}";
+    const run = paper("constructor-" + name, source, "check");
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, diagnostic, name);
+  }
+});

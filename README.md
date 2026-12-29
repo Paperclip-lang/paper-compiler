@@ -46,7 +46,11 @@ Ownership is checked on a control-flow graph. A backward analysis keeps borrows 
 
 Classes support methods with a borrowing `this`, overload resolution by argument count and types, and single-class inheritance with `extends`. Derived classes can call base methods with `super` and initialize inherited fields first. Interfaces declare method requirements for classes to inherit through `extends` or `implements`. The compiler resolves methods statically using the receiver's class. [Class methods, inheritance and interfaces](specs/SPECIFICATION.md#27-class-methods-inheritance-and-interfaces)
 
-Run the [points card example](examples/classes.paper) with `./bin/paper run examples/classes.paper`. It prints the balances of a regular card and a bonus card, using overloaded methods and an override that calls `super`.
+Classes can declare overloaded `constructor(...)` bodies for `new`. At the start of a constructor, initialize each field declared by the class with `this.field = value`. Compute initial values using parameters and local bindings. A derived constructor starts with `super(...)` to initialize the base. Classes without an explicit or inherited constructor accept field values in declaration order, with base fields first.
+
+Run the [points card example](examples/classes.paper) with `./bin/paper run examples/classes.paper`. The bonus card calls `super(points)` in its constructor, inherits overloaded methods, and overrides the balance calculation.
+
+Export public classes with `export class`. When two modules export the same name, use a local alias such as `import { Counter as RemoteCounter } from "./remote"`. The alias works in type annotations, `extends`, and `new` expressions.
 
 ### Function values
 

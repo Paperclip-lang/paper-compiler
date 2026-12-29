@@ -109,7 +109,8 @@ function borrowsArgument(node: i32, index: i32, arg: i32): bool {
     const fn = nodeA(node);
     const kind = nodeKind(node);
     if (kind == 48 && (fn == 8 || fn == 13)) return false;
-    if ((kind == 9 || kind == 34) && fn > 0) return !parameterConsumes(parameter(fn, index));
+    if (kind == 49 && index == 0) return false;
+    if ((kind == 9 || kind == 34 || kind == 49) && fn > 0) return !parameterConsumes(parameter(fn, index));
     if (kind == 43) {
         let param = callableParameters(nodeType(fn));
         for (let i = 0; i < index; i++) param = callableNext(param);
@@ -129,7 +130,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49) {
         if (kind == 43) {
             temporary(nodeA(node));
             collectTemporaries(nodeA(node));
@@ -708,6 +709,8 @@ function networkCall(node: i32): void {
 
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
+    const constructing = nodeKind(node) == 49;
+    const named = nodeKind(node) == 9 || constructing;
     let fn = nodeA(node);
     const args = nodeB(node);
     let signature = 0;
@@ -738,7 +741,7 @@ function cCall(node: i32): void {
         if (borrows) {
             emitBorrow(arg);
             let mode = 0;
-            if (fn > 0 && nodeKind(node) == 9) mode = parameter(fn, index);
+            if (fn > 0 && named) mode = parameter(fn, index);
             if (indirect) mode = -input - 1;
             loan = startBorrow(rootOf(arg), nodeToken(arg), mode);
         } else emitExpr(arg);
@@ -821,7 +824,7 @@ function cCall(node: i32): void {
     }
     const isClock = nodeKind(node) == 18;
     const spawns = nodeKind(node) == 34;
-    if ((nodeKind(node) == 9 || spawns) && fn > 0) callFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
+    if ((named || spawns) && fn > 0) callFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
     if (indirect) {
         indirectCallFlow(node, signature, effectDomain(ambientDomain()), nodeToken(node));
         variable("p_callee", node);
@@ -854,13 +857,13 @@ function cCall(node: i32): void {
     if (spawns) {
         runtimeSite(nodeToken(node));
         if (args != 0) output(",");
-    } else if (domainsEnabled() && (indirect || (nodeKind(node) == 9 && fn > 0))) {
+    } else if (domainsEnabled() && (indirect || (named && fn > 0))) {
         emitHome(ambientDomain());
         if (args != 0) output(",");
     }
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         if (arg != args) output(",");
-        else if (nodeKind(node) == 9 && fn > 0) {
+        else if (named && fn > 0) {
             const receiver = methodReceiver(fn);
             if (receiver != 0 && receiver != nodeType(arg)) {
                 output("(");
@@ -879,7 +882,12 @@ function cCall(node: i32): void {
         cSite(nodeToken(node));
         output(")");
     }
-    output(");})");
+    output(");");
+    if (constructing) {
+        variable("p_arg", args);
+        output(";");
+    }
+    output("})");
 }
 
 function binary(node: i32): void {
@@ -1225,7 +1233,7 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -1435,8 +1443,16 @@ function writeDestination(lhs: i32, op: i32, value: string): void {
 }
 
 export function assign(lhs: i32, op: i32, rhs: i32): void {
+    assignPlace(lhs, op, rhs, false);
+}
+
+export function initializeField(lhs: i32, token: i32, rhs: i32): void {
+    assignPlace(lhs, token, rhs, true);
+}
+
+function assignPlace(lhs: i32, op: i32, rhs: i32, initializing: bool): void {
     const ty = nodeType(lhs);
-    const simple = tokenText(op, "=");
+    const simple = initializing || tokenText(op, "=");
     const checked = integer(ty) || temporal(ty);
     output("({");
     collectTemporaries(lhs);
@@ -1486,7 +1502,7 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
         output(";");
     }
     writeSlot(rootOf(lhs), op);
-    if (managed(ty) || promiseType(ty) || threadType(ty)) dropFlow(ty, 0, op);
+    if (!initializing && (managed(ty) || promiseType(ty) || threadType(ty))) dropFlow(ty, 0, op);
     if (threadType(ty)) {
         output("paper_thread_join(");
         readDestination(lhs, op);
@@ -1509,10 +1525,12 @@ export function assign(lhs: i32, op: i32, rhs: i32): void {
             cSite(op);
             output("));");
         }
-        variable("P_drop", ty);
-        output("(");
-        readDestination(lhs, op);
-        output(");");
+        if (!initializing) {
+            variable("P_drop", ty);
+            output("(");
+            readDestination(lhs, op);
+            output(");");
+        }
     }
     if (mapped && simple) {
         writeDestination(lhs, op, "p_new");

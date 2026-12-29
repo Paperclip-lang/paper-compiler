@@ -1,3 +1,4 @@
+import { functionConstructor, constructorClass, baseClass, methodReceiver, ownFieldCount, firstField, fieldAt, length, findField, fieldType, declaringClass } from "./symbols";
 import { irStage, beginStatement, endStatement, statementData, recordIrLocal, recordIrCapture, resetIrRecords } from "./ir_records";
 import { emitIrFunction } from "./ir_dump";
 import { inAsyncBody, recordFrameLocal, cleanupFrameLocal, beginAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
@@ -11,8 +12,8 @@ import { contractMethod, scopedClosure, firstCapture, nextCapture, setCaptureSlo
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
 import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowExit, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
-import { assignEnvironment, expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
-import { fullExpr, returnExpr, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
+import { callBaseConstructor, constructorField, assignEnvironment, expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
+import { fullExpr, returnExpr, initializeField, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -198,6 +199,84 @@ function sequenceStatement(reachable: bool): bool {
     return reachable && falls;
 }
 
+function constructorInput(start: i32): void {
+    for (let token = start; token < cursor(); token++) {
+        if (tokenText(token, "this") || tokenText(token, "super")) {
+            tokenError(token, "cannot use this or super in a constructor initializer");
+        }
+    }
+}
+
+function initializeConstructorField(ty: i32, field: i32, token: i32): void {
+    const parent = beginStatement(3, token);
+    const lhs = constructorField(ty, field, token);
+    const start = cursor();
+    const rhs = expression(fieldType(field));
+    constructorInput(start);
+    if (managed(fieldType(field))) {
+        requireOwned(rhs);
+        requireDomain(rhs, localDomain(rootOf(lhs)));
+    }
+    initializeField(lhs, token, rhs);
+    output(";\n");
+    statementData(lhs, rhs, token);
+    statementFlow(3, lhs, rhs, token);
+    endStatement(parent);
+}
+
+function initializeBase(ty: i32, base: i32): void {
+    if (!at("super")) tokenError(cursor(), "derived constructor must start with super(...)");
+    const token = next();
+    const owner = constructorClass(base, token);
+    if (owner != 0) {
+        const parent = beginStatement(4, token);
+        const first = cursor();
+        const call = callBaseConstructor(ty, owner, token);
+        constructorInput(first);
+        fullExpr(call, true);
+        output(";\n");
+        statementData(call, 0, 0);
+        statementFlow(4, call, 0, token);
+        endStatement(parent);
+    } else {
+        need("(");
+        for (let i = 0; i < length(base); i++) {
+            if (i != 0) need(",");
+            initializeConstructorField(ty, fieldAt(base, i), token);
+        }
+        if (length(base) > 0) accept(",");
+        need(")");
+    }
+    need(";");
+}
+
+function initializeConstructor(fn: i32): void {
+    const ty = methodReceiver(fn);
+    const base = baseClass(ty);
+    if (base != 0) initializeBase(ty, base);
+    const count = ownFieldCount(ty);
+    const first = firstField(ty);
+    for (let i = 0; i < count; i++) store(7, first + i, 4, 0);
+    for (let i = 0; i < count; i++) {
+        while (at("let") || at("const")) {
+            const start = cursor();
+            sequenceStatement(true);
+            constructorInput(start);
+        }
+        if (!at("this")) tokenError(cursor(), "constructor must initialize every field before its body");
+        next();
+        need(".");
+        const token = name();
+        const field = findField(ty, token);
+        if (field == 0 || declaringClass(field) != ty) tokenError(token, "constructor initializer requires a field declared by this class");
+        if (word(7, field, 4) != 0) tokenError(token, "duplicate constructor field initializer");
+        need("=");
+        initializeConstructorField(ty, field, token);
+        need(";");
+        store(7, field, 4, 1);
+    }
+}
+
 function blockFrom(top: bool, floor: i32): bool {
     const parent = beginStatement(1, need("{"));
     const locals = size(8);
@@ -205,7 +284,10 @@ function blockFrom(top: bool, floor: i32): bool {
     if (top) setState(6, state(7));
     else setState(6, floor);
     output("{\n");
-    if (top && !inAsyncBody()) consumeParameters();
+    if (top && !inAsyncBody()) {
+        consumeParameters();
+        if (functionConstructor(state(2))) initializeConstructor(state(2));
+    }
     let falls = true;
     while (!accept("}")) {
         falls = sequenceStatement(falls);

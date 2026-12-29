@@ -470,6 +470,14 @@ Custom outgoing headers use an array of header lines. The runtime supplies conne
 
 Numeric functions are named `read<T>` and `write<T>` for the one-byte types `U8` and `I8`. Wider types append `LE` or `BE` for little-endian or big-endian byte order. Supported wider types are `U16`, `I16`, `U32`, `I32`, `U64`, `I64`, `F32` and `F64`. Signed integers use two's complement and floating-point values use IEEE binary32 or binary64. Offsets are measured in bytes and may be unaligned. Read operations borrow the buffer and return the corresponding scalar type. Write operations take the buffer, offset and scalar value in that order, require exclusive access, and return `void`. The entire access range is checked before any write. Range errors produce source-located runtime diagnostics.
 
+### 6.10 Streams and pipes
+
+`std:io` exports `io`, `Stream` and its named functions. `std` also exports the namespace and stream type. `memory(initial?)` constructs a FIFO byte stream from an optional `ByteBuffer`. `openRead` and `openWrite` open binary file streams. `socket(move tcpSocket)` adapts an owned TCP socket to a stream. Stream copies share the endpoint and its close state. Closing a stream releases its native resource, and dropping its last owner closes it implicitly. A stream operation cannot use an endpoint held by an in-flight pipe.
+
+`read(maxBytes?)` returns up to the requested number of bytes, or an empty buffer at EOF. For a memory stream, EOF represents exhaustion of its current queue. `write(buffer)` finishes the whole write before returning. Writes and memory initialization copy from the buffer into native storage and check export into the default domain. Read results use the caller's active memory domain. `end()` finishes writes, preserving the read half of TCP and memory streams. Chunk sizes must be between 1 and 16,777,216 bytes.
+
+`pipe(source, sink, chunkSize?)` returns `Promise<u64>` and requires an async function. `pipeSync` returns `u64` after blocking on the transfer. Each pipe repeatedly reads at most the chunk size, completes the entire write and then reads again. It ends the sink at EOF and returns the number of bytes transferred. A single reusable buffer is used for the transfer. The asynchronous form holds both endpoints until completion, and cancellation waits for any in-progress chunk before releasing them. When cancellation stops the transfer before EOF, it can leave a partially transferred stream and the sink stays writable. Streams expose the same operations through instances, including `source.pipe(sink)`. Native stream operations infer `io`, and asynchronous pipes also infer `async`.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

@@ -1,3 +1,4 @@
+import { ioRecord, ioMethod, ensureIoType, enableIoAsync } from "./io";
 import { enableBytes, bytesMethod, bytesNumberType, bytesWriting } from "./bytes";
 import { enableHttp, httpMethod, httpRecord, ensureHttpType } from "./http";
 import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
@@ -45,7 +46,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53;
 }
 
 export function rootOf(node: i32): i32 {
@@ -754,6 +755,54 @@ function bytesCall(op: i32, token: i32): i32 {
     return make(52, result, token, op, first);
 }
 
+function writableStream(node: i32): void {
+    if (nodeKind(node) == 50) tokenError(nodeToken(node), "bind a static stream to a local before using it");
+    if (!ownsExpr(node)) writable(node);
+}
+
+function ioCall(op: i32, token: i32, receiver: i32): i32 {
+    const stream = ensureIoType(token);
+    const buffer = arrayType(6, -1, token);
+    need("(");
+    let first = receiver;
+    let result = stream;
+    if (op == 1) {
+        if (!at(")")) first = expression(buffer);
+    } else if (op == 2 || op == 3) first = expression(14);
+    else if (op == 4) {
+        first = expression(ensureNetworkType(1, token));
+        requireOwned(first);
+    } else {
+        if (first == 0) first = expression(stream);
+        writableStream(first);
+        result = 0;
+        if (op == 5 || op == 6) {
+            if (receiver == 0) need(",");
+            const sink = fsArgument(first, expression(stream), 0);
+            writableStream(sink);
+            if (accept(",") && !at(")")) fsArgument(sink, expression(11), 0);
+            result = 9;
+            if (op == 5) {
+                requireAsync(token, "io.pipe requires an async function; use pipeSync for blocking I/O");
+                enableSynchronization();
+                enableIoAsync();
+                result = containerType(5, 9, 0, token);
+            }
+        } else if (op == 7) {
+            if (receiver != 0) {
+                if (!at(")")) fsArgument(first, expression(11), 0);
+            } else if (accept(",") && !at(")")) fsArgument(first, expression(11), 0);
+            result = buffer;
+        } else if (op == 8) {
+            if (receiver == 0) need(",");
+            fsArgument(first, expression(buffer), 0);
+        }
+    }
+    accept(",");
+    need(")");
+    return make(53, result, token, op, first);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -896,6 +945,7 @@ function construct(token: i32): i32 {
     if (childRecord(ty)) tokenError(token, "child process results cannot be constructed directly");
     if (networkRecord(ty)) tokenError(token, "network records cannot be constructed directly");
     if (httpRecord(ty) != 0) tokenError(token, "HTTP records cannot be constructed directly");
+    if (ioRecord(ty)) tokenError(token, "Stream requires a std:io factory");
     const owner = constructorClass(ty, token);
     if (owner != 0) {
         const receiver = make(20, ty, token, 0, 0);
@@ -1059,6 +1109,7 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 900) return ioCall(space - 900, token, 0);
             if (space >= 800) return bytesCall(space - 800, token);
             if (space >= 700) return httpCall(space - 700, token);
             if (space >= 600) return networkCall(space - 600, token);
@@ -1098,6 +1149,13 @@ function primary(hint: i32): i32 {
                 const op = bytesMethod(member);
                 if (op == 0) tokenError(member, "unknown byte buffer method");
                 return bytesCall(op, member);
+            }
+            if (space == 32) {
+                need(".");
+                const member = name();
+                const op = ioMethod(member);
+                if (op == 0) tokenError(member, "unknown stream function");
+                return ioCall(op, member, 0);
             }
             if (space != 0) return standardMember(space);
             if (at(".")) {
@@ -1468,6 +1526,10 @@ function prefix(hint: i32): i32 {
                 value = make(12, 11, member, value, 0);
             } else if (ty == 14 && (tokenText(member, "trim") || tokenText(member, "split") || tokenText(member, "slice"))) {
                 value = stringMember(value, member);
+            } else if (ioRecord(ty)) {
+                const op = ioMethod(member);
+                if (op < 5) tokenError(member, "unknown Stream method");
+                value = ioCall(op, member, value);
             } else {
                 const kind = aggregateKind(ty);
                 let field = 0;

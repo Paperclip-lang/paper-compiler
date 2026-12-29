@@ -1,3 +1,4 @@
+import { ioRecord } from "./io";
 import { httpRecord, httpFieldName } from "./http";
 import { methodClass, staticMethod, staticInitializer, methodVisibility, fieldVisibility, firstStaticField, nextStaticField, staticFieldName, staticFieldType, staticFieldVisibility, staticFieldInitializer } from "./symbols";
 import { networkRecord, networkType, networkTypeName, packetRecord, packetFieldName } from "./net";
@@ -137,6 +138,7 @@ function dumpType(ty: i32): void {
             output(",\"name\":");
             if (jsonRecord(ty) == 1) output("\"JsonValue\"");
             else if (jsonRecord(ty) == 2) output("\"JsonParseResult\"");
+            else if (ioRecord(ty)) output("\"Stream\"");
             else if (httpRecord(ty) == 1) output("\"HttpRequest\"");
             else if (httpRecord(ty) == 2) output("\"HttpResponse\"");
             else if (networkRecord(ty)) {
@@ -300,6 +302,7 @@ function expressionKind(kind: i32): string {
     if (kind == 50) return "static.field";
     if (kind == 51) return "http";
     if (kind == 52) return "bytes";
+    if (kind == 53) return "stream";
     return "json";
 }
 
@@ -359,7 +362,7 @@ function expression(node: i32): void {
     else if (kind == 49) {
         optionalId("callee", a);
         nodeList("args", b, false);
-    } else if (kind == 47 || kind == 48 || kind == 51 || kind == 52) {
+    } else if (kind == 47 || kind == 48 || kind == 51 || kind == 52 || kind == 53) {
         output(",\"operation\":");
         outputNumber(a);
         nodeList("args", b, false);

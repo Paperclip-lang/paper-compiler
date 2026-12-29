@@ -1,3 +1,4 @@
+import { ioEnabled, ioAsyncEnabled, ioRecord, ioSymbol } from "./io";
 import { bytesEnabled, bytesWriting, bytesNumberName, bytesBigEndian } from "./bytes";
 import { httpEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
 import { staticFieldCount, staticFieldType, staticFieldInitializer } from "./symbols";
@@ -113,7 +114,7 @@ function borrowsArgument(node: i32, index: i32, arg: i32): bool {
     const fn = nodeA(node);
     const kind = nodeKind(node);
     if (kind == 48 && (fn == 8 || fn == 13)) return false;
-    if (kind == 49 && index == 0) return false;
+    if ((kind == 49 || (kind == 53 && fn == 4)) && index == 0) return false;
     if ((kind == 9 || kind == 34 || kind == 49) && fn > 0) return !parameterConsumes(parameter(fn, index));
     if (kind == 43) {
         let param = callableParameters(nodeType(fn));
@@ -134,7 +135,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51 || kind == 52) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51 || kind == 52 || kind == 53) {
         if (kind == 43) {
             temporary(nodeA(node));
             collectTemporaries(nodeA(node));
@@ -765,6 +766,32 @@ function emitBytesCall(node: i32): void {
     output(");})");
 }
 
+function emitIoCall(node: i32): void {
+    const op = nodeA(node);
+    const args = nodeB(node);
+    const token = nodeToken(node);
+    if (op >= 5) writeSlot(rootOf(args), token);
+    if (op == 5 || op == 6) writeSlot(rootOf(nodeNext(args)), token);
+    output(ioSymbol(op));
+    output("(");
+    let count = 0;
+    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        variable("p_arg", arg);
+        output(",");
+        count++;
+    }
+    if (op == 1 && count == 0) output("NULL,");
+    if (op == 2) output("false,");
+    if (op == 3) output("true,");
+    if (((op == 5 || op == 6) && count == 2) || (op == 7 && count == 1)) output("PAPER_IO_DEFAULT_CHUNK,");
+    if (managed(nodeType(node))) {
+        emitHome(ambientDomain());
+        output(",");
+    }
+    cSite(token);
+    output(");})");
+}
+
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
     const constructing = nodeKind(node) == 49;
@@ -886,6 +913,10 @@ function cCall(node: i32): void {
     }
     if (nodeKind(node) == 52) {
         emitBytesCall(node);
+        return;
+    }
+    if (nodeKind(node) == 53) {
+        emitIoCall(node);
         return;
     }
     const isClock = nodeKind(node) == 18;
@@ -1256,6 +1287,14 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
         if (nodeB(node) != 0) effectFlow(memoryEffect(1, 2), token);
     }
+    if (kind == 53) {
+        const op = nodeA(node);
+        effectFlow(2, token);
+        if (op == 5) effectFlow(0, token);
+        if (managed(ty)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+        if (op == 1 || op == 2 || op == 3 || op == 8) effectFlow(memoryEffect(1, 2), token);
+        if (op == 4) dropFlow(nodeType(nodeB(node)), 0, token);
+    }
     if (kind == 52) {
         const op = nodeA(node);
         if (op <= 4) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
@@ -1349,7 +1388,7 @@ export function emitExpr(node: i32): void {
         }
         output(")");
     } else if (kind == 50) readStatic(node);
-    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51 || kind == 52) cCall(node);
+    else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 51 || kind == 52 || kind == 53) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -1728,6 +1767,15 @@ function emitAggregate(ty: i32, origin: i32): void {
         return;
     }
     const token = aggregateName(ty);
+    if (ioRecord(ty)) {
+        output("typedef P_IoStream *");
+        cType(ty);
+        output(";\n");
+        store(6, row, 8, 8);
+        store(6, row, 9, 8);
+        store(6, row, 7, 2);
+        return;
+    }
     if (httpRecord(ty) != 0) {
         let bytes = 32;
         if (httpRecord(ty) == 1) {
@@ -1968,11 +2016,13 @@ function closureOwnership(ty: i32): void {
 }
 
 function ownershipBodies(ty: i32): void {
-    if (socketRecord(ty)) {
+    if (socketRecord(ty) || ioRecord(ty)) {
         ownershipSignature(ty, 0);
-        output("{P_net_drop(value);}\n");
+        if (ioRecord(ty)) output("{P_io_drop(value);}\n");
+        else output("{P_net_drop(value);}\n");
         ownershipSignature(ty, 1);
-        output("{return P_net_copy(value,home,at);}\n");
+        if (ioRecord(ty)) output("{return P_io_copy(value,home,at);}\n");
+        else output("{return P_net_copy(value,home,at);}\n");
         takeAndCleanup(ty);
         return;
     }
@@ -2268,6 +2318,8 @@ export function preamble(entry: i32): void {
     if (netEnabled()) output("#define P_NET 1\n");
     if (httpEnabled()) output("#define P_HTTP 1\n");
     if (bytesEnabled()) output("#define P_BYTES 1\n");
+    if (ioEnabled()) output("#define P_IO 1\n");
+    if (ioAsyncEnabled()) output("#define P_IO_ASYNC 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");

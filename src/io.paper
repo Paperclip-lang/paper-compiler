@@ -1,0 +1,47 @@
+import { word, store } from "./platform";
+import { append } from "./table";
+import { tokenText } from "./lexer";
+import { enableNet } from "./net";
+
+export function ioStreamType(): i32 { return word(0, 19, 0); }
+export function ioEnabled(): bool { return ioStreamType() != 0; }
+export function ioAsyncEnabled(): bool { return word(0, 19, 1) != 0; }
+export function enableIoAsync(): void { store(0, 19, 1, 1); }
+export function ioRecord(ty: i32): bool { return ty != 0 && ty == ioStreamType(); }
+
+export function ensureIoType(token: i32): i32 {
+    const existing = ioStreamType();
+    if (existing != 0) return existing;
+    enableNet();
+    const row = append(6);
+    store(6, row, 0, 3);
+    store(6, row, 1, token);
+    store(0, 19, 0, row + 14);
+    return row + 14;
+}
+
+export function ioMethod(token: i32): i32 {
+    if (tokenText(token, "memory")) return 1;
+    if (tokenText(token, "openRead")) return 2;
+    if (tokenText(token, "openWrite")) return 3;
+    if (tokenText(token, "socket")) return 4;
+    if (tokenText(token, "pipe")) return 5;
+    if (tokenText(token, "pipeSync")) return 6;
+    if (tokenText(token, "read")) return 7;
+    if (tokenText(token, "write")) return 8;
+    if (tokenText(token, "end")) return 9;
+    if (tokenText(token, "close")) return 10;
+    return 0;
+}
+
+export function ioSymbol(op: i32): string {
+    if (op == 1) return "P_io_memory";
+    if (op == 2 || op == 3) return "P_io_open";
+    if (op == 4) return "P_io_socket";
+    if (op == 5) return "P_io_pipe_start";
+    if (op == 6) return "P_io_pipe_sync";
+    if (op == 7) return "P_io_read";
+    if (op == 8) return "P_io_write";
+    if (op == 9) return "P_io_end";
+    return "P_io_close";
+}

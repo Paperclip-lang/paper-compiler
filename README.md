@@ -106,6 +106,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:dns` | `dns`, `lookup`, `reverse`, `resolveNs` |
 | `std:http` | `http`, `HttpRequest`, `HttpResponse`, `get`, `request`, `readRequest`, `respond`, `header` |
 | `std:bytes` | `bytes`, `ByteBuffer`, buffer operations and named numeric readers and writers |
+| `std:io` | `io`, `Stream`, memory, file and TCP streams, `pipe` and `pipeSync` |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
 | `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
@@ -251,6 +252,20 @@ For manual C or LLVM linking, include `runtime/http.c`, `runtime/net.c` and `run
 Writes require exclusive access to the buffer. An out-of-bounds read, write or slice produces a source-located runtime error. Copies allocate in the active memory domain and follow the existing export policy.
 
 Run the [binary header example](examples/bytes.paper) with `./bin/paper run examples/bytes.paper`. It reads the same four bytes in both orders and prints the two different values.
+
+### Streams and pipes
+
+`std:io` exposes a byte-oriented `Stream` over a memory buffer, file or TCP connection. Use `io.memory(initial?)`, `io.openRead(path)`, `io.openWrite(path)` or `io.socket(move socket)` to create one. Opening a file for writing truncates its contents. A memory stream stores a FIFO of bytes and returns an empty buffer when drained.
+
+- `stream.read(maxBytes?)` returns a `ByteBuffer`, with an empty buffer at EOF. `stream.write(buffer)` writes every byte before returning. Both methods block the caller.
+- `stream.end()` ends writes and leaves reads available on memory or TCP streams. For a file sink it closes the output file. `stream.close()` closes the entire stream.
+- `await io.pipe(source, sink, chunkSize?)` runs on a worker and returns the byte count as `u64`. It completes each write before reading the next chunk and ends the sink at EOF. `io.pipeSync` does the same on the caller's thread. The defaults for reads and pipe chunks are 64 KiB, and the maximum is 16 MiB.
+
+The worker holds the two endpoints until the asynchronous pipe finishes. Cancellation finishes any in-progress chunk, then stops the transfer. Native reads and writes can block until the OS completes them. Memory sinks retain their accumulated data, and pipe itself uses a single reusable chunk.
+
+Run the [buffered pipe example](examples/io.paper) with `./bin/paper run examples/io.paper`. It writes two buffers into a stream and transfers them in four-byte chunks.
+
+For manual linking, include `runtime/io.c`, `runtime/net.c` and `runtime/memory.c`, and the target networking libraries. Async pipes also need `runtime/async.c` and `runtime/synchronization.c`, with `-pthread` on Linux.
 
 ### Effect analysis and IR
 

@@ -19,13 +19,16 @@
 #define file_write _write
 #define file_close _close
 #else
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
 #define file_read read
 #define file_write write
 #define file_close close
 #endif
 
-enum StreamKind { IO_MEMORY, IO_FILE_READ, IO_FILE_WRITE, IO_SOCKET };
+enum StreamKind { IO_MEMORY, IO_FILE_READ, IO_FILE_WRITE, IO_SOCKET, IO_PIPE_READ, IO_PIPE_WRITE };
 
 typedef struct {
     char *data;
@@ -40,6 +43,7 @@ struct PaperIoStream {
     union {
         IoMemory memory;
         int file;
+        intptr_t pipe;
         PaperSocket *socket;
     } backend;
 };
@@ -91,11 +95,11 @@ static void release(PaperIoStream *stream) {
 }
 
 static void readable(PaperIoStream *stream, const char *at) {
-    if (stream->closed || stream->kind == IO_FILE_WRITE) fail(at, "read", "stream is not readable");
+    if (stream->closed || (stream->kind == IO_FILE_WRITE || stream->kind == IO_PIPE_WRITE)) fail(at, "read", "stream is not readable");
 }
 
 static void writable(PaperIoStream *stream, const char *at) {
-    if (stream->closed || stream->ended || stream->kind == IO_FILE_READ) fail(at, "write", "stream is not writable");
+    if (stream->closed || stream->ended || (stream->kind == IO_FILE_READ || stream->kind == IO_PIPE_READ)) fail(at, "write", "stream is not writable");
 }
 
 PaperIoStream *paper_io_memory(char *data, size_t length, const char *at) {
@@ -136,6 +140,23 @@ PaperIoStream *paper_io_socket(PaperSocket *socket, const char *at) {
     return stream;
 }
 
+PaperIoStream *paper_io_child_pipe(intptr_t end, bool writing, const char *at) {
+    PaperIoStream *stream = stream_new(writing ? IO_PIPE_WRITE : IO_PIPE_READ, at);
+    stream->backend.pipe = end;
+    return stream;
+}
+
+static int close_pipe(PaperIoStream *stream) {
+    intptr_t end = stream->backend.pipe;
+    stream->backend.pipe = -1;
+    if (end == -1) return 0;
+#ifdef _WIN32
+    return CloseHandle((HANDLE)end) ? 0 : EIO;
+#else
+    return close((int)end) ? errno : 0;
+#endif
+}
+
 void paper_io_retain(PaperIoStream *stream) {
     atomic_fetch_add_explicit(&stream->references, 1, memory_order_relaxed);
 }
@@ -148,6 +169,8 @@ static int close_backend(PaperIoStream *stream) {
         stream->backend.memory = (IoMemory){0};
     } else if (stream->kind == IO_SOCKET) {
         paper_net_release(stream->backend.socket);
+    } else if (stream->kind == IO_PIPE_READ || stream->kind == IO_PIPE_WRITE) {
+        return close_pipe(stream);
     } else if (stream->backend.file >= 0) {
         int fd = stream->backend.file;
         stream->backend.file = -1;
@@ -162,7 +185,54 @@ void paper_io_release(PaperIoStream *stream) {
     free(stream);
 }
 
+#ifdef _WIN32
+static size_t read_child(intptr_t end, char *data, size_t limit, const char *at) {
+    DWORD count;
+    if (ReadFile((HANDLE)end, data, (DWORD)limit, &count, NULL)) return count;
+    DWORD error = GetLastError();
+    if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) return 0;
+    file_fail(at, "read child pipe", EIO);
+}
+
+static size_t write_child(intptr_t end, const char *data, unsigned chunk, const char *at) {
+    DWORD count;
+    if (WriteFile((HANDLE)end, data, chunk, &count, NULL)) return count;
+    DWORD error = GetLastError();
+    file_fail(at, "write child pipe", error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA ? EPIPE : EIO);
+}
+#else
+static size_t read_child(intptr_t end, char *data, size_t limit, const char *at) {
+    ssize_t count;
+    do count = read((int)end, data, limit);
+    while (count < 0 && errno == EINTR);
+    if (count < 0) file_fail(at, "read child pipe", errno);
+    return (size_t)count;
+}
+
+static size_t write_child(intptr_t end, const char *data, unsigned chunk, const char *at) {
+    // Limit SIGPIPE suppression to this write and preserve any preexisting pending signal.
+    sigset_t blocked, previous, pending;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGPIPE);
+    int error = pthread_sigmask(SIG_BLOCK, &blocked, &previous);
+    if (error) file_fail(at, "mask SIGPIPE", error);
+    if (sigpending(&pending)) file_fail(at, "inspect SIGPIPE", errno);
+    ssize_t count;
+    do count = write((int)end, data, chunk);
+    while (count < 0 && errno == EINTR);
+    int code = errno;
+    if (count < 0 && code == EPIPE && !sigismember(&pending, SIGPIPE)) {
+        while (sigtimedwait(&blocked, NULL, &(struct timespec){0}) < 0 && errno == EINTR) {}
+    }
+    error = pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    if (error) file_fail(at, "restore SIGPIPE mask", error);
+    if (count < 0) file_fail(at, "write child pipe", code);
+    return (size_t)count;
+}
+#endif
+
 static size_t read_chunk(PaperIoStream *stream, char *data, size_t limit, const char *at) {
+    if (stream->kind == IO_PIPE_READ) return read_child(stream->backend.pipe, data, limit, at);
     if (stream->kind == IO_SOCKET) return paper_net_read(stream->backend.socket, data, limit, at);
     if (stream->kind == IO_MEMORY) {
         IoMemory *memory = &stream->backend.memory;
@@ -210,12 +280,14 @@ static void write_chunk(PaperIoStream *stream, const char *data, size_t length, 
     }
     while (length) {
         unsigned chunk = length > INT_MAX ? INT_MAX : (unsigned)length;
-        int count = (int)file_write(stream->backend.file, data, chunk);
+        int count = stream->kind == IO_PIPE_WRITE
+            ? (int)write_child(stream->backend.pipe, data, chunk, at)
+            : (int)file_write(stream->backend.file, data, chunk);
         if (count < 0) {
             if (errno == EINTR) continue;
             file_fail(at, "write", errno);
         }
-        if (!count) fail(at, "write", "file made no progress");
+        if (!count) fail(at, "write", "stream made no progress");
         data += count;
         length -= (size_t)count;
     }
@@ -226,7 +298,10 @@ static void end_writes(PaperIoStream *stream, const char *at) {
     writable(stream, at);
     stream->ended = true;
     if (stream->kind == IO_SOCKET) paper_net_shutdown(stream->backend.socket, at);
-    else if (stream->kind == IO_FILE_WRITE) {
+    else if (stream->kind == IO_PIPE_WRITE) {
+        int error = close_pipe(stream);
+        if (error) file_fail(at, "end", error);
+    } else if (stream->kind == IO_FILE_WRITE) {
         int fd = stream->backend.file;
         stream->backend.file = -1;
         if (file_close(fd)) file_fail(at, "end", errno);

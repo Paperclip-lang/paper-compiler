@@ -3,7 +3,7 @@ import { bytesEnabled, bytesWriting, bytesNumberName, bytesBigEndian } from "./b
 import { httpEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
 import { staticFieldCount, staticFieldType, staticFieldInitializer } from "./symbols";
 import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
-import { childRecord, childFieldName, childProcessEnabled, childProcessAsync } from "./child_process";
+import { childRecord, childFieldName, childProcessEnabled, childProcessAsync, childStreamRecord, childStreamType } from "./child_process";
 import { processEnabled } from "./process";
 import { pathEnabled } from "./path";
 import { fsEnabled, fsAsyncEnabled, fsRecord, fsFieldName } from "./fs";
@@ -52,7 +52,10 @@ export function variable(prefix: string, id: i32): void {
 
 export function cField(field: i32): void {
     const code = word(7, field, 2);
-    if (code >= 24) output(httpFieldName(code));
+    if (code == 30) output("input");
+    else if (code == 31) output("output");
+    else if (code == 32) output("error_output");
+    else if (code >= 24) output(httpFieldName(code));
     else if (code >= 21) output(packetFieldName(code));
     else if (code == 16) output("captured_out");
     else if (code == 17) output("captured_err");
@@ -673,8 +676,17 @@ function childCall(node: i32): void {
     const op = nodeA(node);
     const command = nodeB(node);
     const token = nodeToken(node);
-    const asynchronous = op >= 3;
-    if (asynchronous) output("P_child_start(");
+    if (op == 6) {
+        output("P_child_wait(");
+        variable("p_arg", command);
+        output(",");
+        cSite(token);
+        output(");})");
+        return;
+    }
+    const asynchronous = op == 3 || op == 4;
+    if (op == 5) output("P_child_spawn_stream(");
+    else if (asynchronous) output("P_child_start(");
     else output("P_child_sync(");
     output("P_child_job(");
     if (op == 2 || op == 4) output("true,");
@@ -1315,7 +1327,8 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
     if (kind == 47) {
         effectFlow(2, token);
         effectFlow(memoryEffect(1, 2), token);
-        if (nodeA(node) >= 3) effectFlow(0, token);
+        const op = nodeA(node);
+        if (op == 3 || op == 4 || op == 6) effectFlow(0, token);
         else effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
     }
     if (kind == 46) {
@@ -1801,6 +1814,15 @@ function emitAggregate(ty: i32, origin: i32): void {
         store(6, row, 7, 2);
         return;
     }
+    if (childStreamRecord(ty)) {
+        output("typedef P_StreamingChild *");
+        cType(ty);
+        output(";\n_Static_assert(sizeof(P_StreamingChild)==32 && _Alignof(P_StreamingChild)==8,\"invalid streaming child ABI\");\n");
+        store(6, row, 8, 32);
+        store(6, row, 9, 8);
+        store(6, row, 7, 2);
+        return;
+    }
     if (childRecord(ty)) {
         output("typedef PaperChildResult *");
         cType(ty);
@@ -2016,12 +2038,14 @@ function closureOwnership(ty: i32): void {
 }
 
 function ownershipBodies(ty: i32): void {
-    if (socketRecord(ty) || ioRecord(ty)) {
+    if (socketRecord(ty) || ioRecord(ty) || childStreamRecord(ty)) {
         ownershipSignature(ty, 0);
-        if (ioRecord(ty)) output("{P_io_drop(value);}\n");
+        if (childStreamRecord(ty)) output("{P_child_stream_drop(value);}\n");
+        else if (ioRecord(ty)) output("{P_io_drop(value);}\n");
         else output("{P_net_drop(value);}\n");
         ownershipSignature(ty, 1);
-        if (ioRecord(ty)) output("{return P_io_copy(value,home,at);}\n");
+        if (childStreamRecord(ty)) output("{return P_child_stream_copy(value,home,at);}\n");
+        else if (ioRecord(ty)) output("{return P_io_copy(value,home,at);}\n");
         else output("{return P_net_copy(value,home,at);}\n");
         takeAndCleanup(ty);
         return;
@@ -2315,6 +2339,7 @@ export function preamble(entry: i32): void {
     if (processEnabled()) output("#define P_PROCESS 1\n");
     if (childProcessEnabled()) output("#define P_CHILD_PROCESS 1\n");
     if (childProcessAsync()) output("#define P_CHILD_ASYNC 1\n");
+    if (childStreamType() != 0) output("#define P_CHILD_STREAM 1\n");
     if (netEnabled()) output("#define P_NET 1\n");
     if (httpEnabled()) output("#define P_HTTP 1\n");
     if (bytesEnabled()) output("#define P_BYTES 1\n");

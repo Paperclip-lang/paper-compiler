@@ -100,7 +100,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:json` | `JSON`, `JsonValue`, `JsonParseResult` |
 | `std:path` | `path`, `posix`, `win32` and named path functions |
 | `std:process` | `process`, `argv`, `env`, `cwd`, `chdir`, `platform`, `exit`, `system` |
-| `std:child_process` | `child_process`, `ChildProcessResult`, `spawn`, `exec`, `spawnSync`, `execSync` |
+| `std:child_process` | `child_process`, `ChildProcessResult`, `ChildProcess`, `spawn`, `exec`, `spawnSync`, `execSync`, `spawnStream`, `wait` |
 | `std:net` | `net`, `TcpSocket`, `TcpListener` and named TCP functions |
 | `std:dgram` | `dgram`, `UdpSocket`, `Datagram` and named UDP functions |
 | `std:dns` | `dns`, `lookup`, `reverse`, `resolveNs` |
@@ -184,7 +184,7 @@ Run with `./bin/paper run example.paper -- "hello world"`. `argv` is a `string[]
 
 ### Child processes
 
-Import `child_process` from `std:child_process` or `std`. The dedicated module also exposes the four methods as named imports.
+Import `child_process` from `std:child_process` or `std`. The dedicated module also exposes the functions as named imports.
 
 ```typescript
 import { child_process, ChildProcessResult } from "std:child_process";
@@ -207,7 +207,11 @@ async function main(): void {
 
 `status` is the child's exit code, including nonzero exits. `signal` is zero for normal completion and carries the signal number on Linux when a signal terminates the child. `status` is `-1` if launching, capturing output, or waiting fails, or if a signal terminates the child. `error` is empty unless launching, capturing output, or waiting fails. Cancelling an async task waits for the child and discards the captured result.
 
-Native builds link the runtime automatically. For manual C or LLVM linking, include `runtime/child_process.c` and `runtime/memory.c`. On Linux, also include `runtime/process.c` and `-pthread`. The asynchronous methods also use `runtime/async.c` and `runtime/synchronization.c`.
+`spawnStream(executable, args?)` starts a child and returns a `ChildProcess` with a writable `stdin` and readable `stdout` and `stderr`. Each field is a binary `Stream`. Calling `stdin.end()` sends EOF. `await child.wait()` or `await wait(child)` returns the exit code, or the negative signal number on Linux if a signal ended the process.
+
+Run the [process pipeline example](examples/child-pipe.paper) with `./bin/paper run examples/child-pipe.paper`. It connects `producer.stdout` to `consumer.stdin` with `pipe`. If multiple outputs can fill up, start their drain pipes before awaiting any of them. Use `close()` on outputs you want to close instead of reading.
+
+Native builds link the runtime automatically. For manual C or LLVM linking, include `runtime/child_process.c` and `runtime/memory.c`. On Linux, also include `runtime/process.c` and `-pthread`. The asynchronous methods also use `runtime/async.c` and `runtime/synchronization.c`. Streaming children also use the [stream runtime](#streams-and-pipes).
 
 ### Networking
 
@@ -265,7 +269,7 @@ The worker holds the two endpoints until the asynchronous pipe finishes. Cancell
 
 Run the [buffered pipe example](examples/io.paper) with `./bin/paper run examples/io.paper`. It writes two buffers into a stream and transfers them in four-byte chunks.
 
-For manual linking, include `runtime/io.c`, `runtime/net.c` and `runtime/memory.c`, and the target networking libraries. Async pipes also need `runtime/async.c` and `runtime/synchronization.c`, with `-pthread` on Linux.
+For manual linking, include `runtime/io.c`, `runtime/net.c` and `runtime/memory.c`, and the target networking libraries, with `-pthread` on Linux. Async pipes also need `runtime/async.c` and `runtime/synchronization.c`.
 
 ### Effect analysis and IR
 

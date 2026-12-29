@@ -3,7 +3,7 @@ import { enableBytes, bytesMethod, bytesNumberType, bytesWriting } from "./bytes
 import { enableHttp, httpMethod, httpRecord, ensureHttpType } from "./http";
 import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
 import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
-import { childMethod, childRecord, ensureChildResult, enableChildProcessAsync } from "./child_process";
+import { childMethod, childRecord, childStreamRecord, ensureChildResult, ensureChildStream, enableChildProcessAsync } from "./child_process";
 import { processMember, enableProcess } from "./process";
 import { pathMethod, enablePath } from "./path";
 import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
@@ -616,14 +616,30 @@ function processNamespace(token: i32): i32 {
     return processCall(op, member);
 }
 
+function childWait(token: i32, receiver: i32): i32 {
+    requireAsync(token, "waiting for a child requires an async function");
+    enableSynchronization();
+    enableChildProcessAsync();
+    const child = ensureChildStream(token);
+    need("(");
+    let value = receiver;
+    if (value == 0) value = expression(child);
+    accept(",");
+    need(")");
+    return make(47, containerType(5, 4, 0, token), token, 6, value);
+}
+
 function childCall(op: i32, token: i32): i32 {
-    const asynchronous = op >= 3;
+    if (op == 6) return childWait(token, 0);
+    const asynchronous = op == 3 || op == 4;
     if (asynchronous) {
         requireAsync(token, "async child process methods require an async function");
         enableSynchronization();
         enableChildProcessAsync();
     }
-    const result = ensureChildResult(token);
+    let result = 0;
+    if (op == 5) result = ensureChildStream(token);
+    else result = ensureChildResult(token);
     need("(");
     const command = expression(14);
     if (accept(",") && !at(")")) {
@@ -757,7 +773,10 @@ function bytesCall(op: i32, token: i32): i32 {
 
 function writableStream(node: i32): void {
     if (nodeKind(node) == 50) tokenError(nodeToken(node), "bind a static stream to a local before using it");
-    if (!ownsExpr(node)) writable(node);
+    if (nodeKind(node) == 10 && childStreamRecord(nodeType(nodeA(node)))) {
+        const child = nodeA(node);
+        if (!ownsExpr(child)) writable(child);
+    } else if (!ownsExpr(node)) writable(node);
 }
 
 function ioCall(op: i32, token: i32, receiver: i32): i32 {
@@ -942,7 +961,7 @@ function construct(token: i32): i32 {
     const ty = readType(false);
     if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
     if (jsonRecord(ty) != 0) tokenError(token, "JSON records cannot be constructed directly");
-    if (childRecord(ty)) tokenError(token, "child process results cannot be constructed directly");
+    if (childRecord(ty)) tokenError(token, "child process values cannot be constructed directly");
     if (networkRecord(ty)) tokenError(token, "network records cannot be constructed directly");
     if (httpRecord(ty) != 0) tokenError(token, "HTTP records cannot be constructed directly");
     if (ioRecord(ty)) tokenError(token, "Stream requires a std:io factory");
@@ -1526,6 +1545,8 @@ function prefix(hint: i32): i32 {
                 value = make(12, 11, member, value, 0);
             } else if (ty == 14 && (tokenText(member, "trim") || tokenText(member, "split") || tokenText(member, "slice"))) {
                 value = stringMember(value, member);
+            } else if (childStreamRecord(ty) && tokenText(member, "wait") && at("(")) {
+                value = childWait(member, value);
             } else if (ioRecord(ty)) {
                 const op = ioMethod(member);
                 if (op < 5) tokenError(member, "unknown Stream method");

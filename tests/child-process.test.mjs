@@ -67,6 +67,28 @@ ENTRY {
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
 #endif
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    if (argc > 1 && ARG_IS("produce")) {
+        if (getchar() != EOF) return 90;
+        unsigned char data[4096];
+        for (size_t i = 0; i < sizeof(data); i++) data[i] = (unsigned char)i;
+        for (int i = 0; i < 256; i++) {
+            if (fwrite(data, 1, sizeof(data), stdout) != sizeof(data) ||
+                fwrite(data, 1, sizeof(data), stderr) != sizeof(data)) return 92;
+        }
+        return 12;
+    }
+    if (argc > 1 && ARG_IS("consume")) {
+        unsigned char data[6000];
+        size_t length;
+        while ((length = fread(data, 1, sizeof(data), stdin)) != 0) {
+            if (fwrite(data, 1, length, stdout) != length) return 93;
+        }
+        fputs("consumed", stderr);
+        return ferror(stdin) ? 94 : 17;
+    }
     if (getchar() != EOF) return 90;
     if (argc > 1 && ARG_IS("bulk")) {
         char data[4096];
@@ -227,4 +249,107 @@ test("distinguishes launch errors, invalid arguments and signal termination from
     "emit-ir", "--stage", "mir");
   assert.equal(effects.status, 0, effects.stderr);
   assert.ok(JSON.parse(effects.stdout).functions.find(fn => fn.name === "main").effects.includes("io"));
+});
+
+test("streams pipe binary data between children and drain independent outputs concurrently", () => {
+  const run = paper(`
+    import { ChildProcess, child_process, spawnStream, wait } from "std:child_process";
+    import { io, pipe } from "std:io";
+    import { bytes } from "std:bytes";
+    async function main(): void {
+      const producer: ChildProcess = spawnStream(${child()}, ["produce"]);
+      const consumer = child_process.spawnStream(${child()}, ["consume"]);
+      producer.stdin.end();
+      const output = io.memory();
+      const producerError = io.memory();
+      const consumerError = io.memory();
+      const forward = pipe(producer.stdout, consumer.stdin, 511);
+      const drain = consumer.stdout.pipe(output, 1009);
+      const diagnostics = pipe(producer.stderr, producerError);
+      const note = pipe(consumer.stderr, consumerError);
+      const sent = await forward;
+      print(sent);
+      const received = await drain;
+      print(received);
+      const logged = await diagnostics;
+      print(logged);
+      const noted = await note;
+      print(noted);
+      const producerStatus = await producer.wait();
+      print(producerStatus);
+      const consumerStatus = await wait(consumer);
+      print(consumerStatus);
+      const data = output.read(1048576);
+      const fromError = producerError.read(1048576);
+      print(data.length);
+      print(bytes.readU8(data, 0));
+      print(bytes.readU8(data, 255));
+      print(bytes.toString(data) == bytes.toString(fromError));
+      print(bytes.toString(consumerError.read()));
+    }`, "run", "-O2");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, "1048576\n1048576\n1048576\n8\n12\n17\n1048576\n0\n255\ntrue\nconsumed\n");
+});
+
+test("copies retain process streams and a cancelled wait leaves the child running", () => {
+  const run = paper(`
+    import { ChildProcess, spawnStream } from "std:child_process";
+    import { bytes } from "std:bytes";
+    function launch(): ChildProcess {
+      const original = spawnStream(${child()}, ["consume"]);
+      return copy original;
+    }
+    async function main(): void {
+      const proc = launch();
+      const pending = proc.wait();
+      await yieldNow();
+      cancel(pending);
+      proc.stdin.write(bytes.fromString("hello"));
+      proc.stdin.end();
+      print(bytes.toString(proc.stdout.read()));
+      print(bytes.toString(proc.stderr.read()));
+      const firstStatus = await proc.wait();
+      const secondStatus = await proc.wait();
+      print(firstStatus);
+      print(secondStatus);
+    }`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, "hello\nconsumed\n17\n17\n");
+});
+
+test("streaming process errors identify invalid launch arguments, direction and broken pipes", () => {
+  for (const [body, message] of [
+    ['spawnStream("./paper-child-command-that-does-not-exist");', /main\.paper:\d+:\d+: runtime error: spawn:/],
+    [String.raw`spawnStream("test", ["bad\0argument"]);`, /spawn: argument contains a NUL byte/],
+    [`const child = spawnStream(${child()}); child.stdin.read();`, /stream is not readable/],
+    [`const child = spawnStream(${child()}); child.stdout.write(bytes.fromString("x"));`, /stream is not writable/],
+    [`const child = spawnStream(${child()}); child.wait();`, /requires an async function/],
+    [`const child = spawnStream(${child()}); child.stdin = io.memory();`, /fields are read-only/],
+  ]) {
+    const run = paper(`
+      import { spawnStream } from "std:child_process";
+      import { bytes } from "std:bytes";
+      import { io } from "std:io";
+      function main(): void { ${body} }
+    `);
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, message);
+  }
+  const broken = paper(`
+    import { spawnStream } from "std:child_process";
+    import { bytes } from "std:bytes";
+    async function main(): void {
+      const child = spawnStream(${child()}, ["produce"]);
+      child.stdout.close();
+      child.stderr.close();
+      // The producer returns immediately because stdin supplied a byte instead of EOF.
+      child.stdin.write(bytes.fromString("x"));
+      const status = await child.wait();
+      print(status);
+      child.stdin.write(bytes.fromString("y"));
+    }
+  `);
+  assert.equal(broken.status, 1, broken.stderr);
+  assert.equal(broken.stdout, "90\n");
+  assert.match(broken.stderr, /write child pipe/i);
 });

@@ -2,7 +2,7 @@ import { ioRecord } from "./io";
 import { httpRecord, httpFieldName } from "./http";
 import { methodClass, staticMethod, staticInitializer, methodVisibility, fieldVisibility, firstStaticField, nextStaticField, staticFieldName, staticFieldType, staticFieldVisibility, staticFieldInitializer } from "./symbols";
 import { networkRecord, networkType, networkTypeName, packetRecord, packetFieldName } from "./net";
-import { childRecord, childFieldName } from "./child_process";
+import { childRecord, childFieldName, childStreamRecord } from "./child_process";
 import { fsRecord, fsFieldName } from "./fs";
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
 import { size } from "./table";
@@ -149,7 +149,8 @@ function dumpType(ty: i32): void {
                         output("\"");
                     }
                 }
-            } else if (childRecord(ty)) output("\"ChildProcessResult\"");
+            } else if (childStreamRecord(ty)) output("\"ChildProcess\"");
+            else if (childRecord(ty)) output("\"ChildProcessResult\"");
             else if (fsRecord(ty)) output("\"Stats\"");
             else quotedToken(aggregateName(ty));
         } else {

@@ -67,4 +67,93 @@ static inline Task *P_child_start(PaperChildJob *job, Drop drop, P_site site) {
 }
 #endif
 
+#ifdef P_CHILD_STREAM
+#include <stdatomic.h>
+
+typedef struct {
+    P_IoStream *input, *output, *error_output;
+    PaperChildProcess *process;
+} P_StreamingChild;
+
+static inline P_StreamingChild *P_child_spawn_stream(PaperChildJob *job, PaperDomain *home, P_site site) {
+    PaperChildStreams streams = paper_child_launch(job);
+    if (!streams.process) P_panic(site, job->error);
+    paper_child_free(job);
+    P_StreamingChild *value = paper_domain_alloc(home, sizeof(*value), P_location(site));
+    const char *at = P_location(site);
+    *value = (P_StreamingChild){
+        .input = P_io_owner(paper_io_child_pipe(streams.input, true, at), home, site),
+        .output = P_io_owner(paper_io_child_pipe(streams.output, false, at), home, site),
+        .error_output = P_io_owner(paper_io_child_pipe(streams.error, false, at), home, site),
+        .process = streams.process,
+    };
+    return value;
+}
+
+static inline void P_child_stream_drop(P_StreamingChild *value) {
+    if (!value) return;
+    P_io_drop(value->input);
+    P_io_drop(value->output);
+    P_io_drop(value->error_output);
+    paper_child_release(value->process);
+    paper_domain_free(value);
+}
+
+static inline P_StreamingChild *P_child_stream_copy(P_StreamingChild *value, PaperDomain *home, P_site site) {
+    if (!value) return NULL;
+    paper_domain_export(value, home, P_location(site));
+    P_StreamingChild *copy = paper_domain_alloc(home, sizeof(*copy), P_location(site));
+    paper_child_retain(value->process);
+    *copy = (P_StreamingChild){
+        .input = P_io_copy(value->input, home, site),
+        .output = P_io_copy(value->output, home, site),
+        .error_output = P_io_copy(value->error_output, home, site),
+        .process = value->process,
+    };
+    return copy;
+}
+
+#ifdef P_CHILD_ASYNC
+typedef struct {
+    PaperChildProcess *process;
+    atomic_bool cancelled;
+    int32_t status;
+} P_child_wait_job;
+
+static inline void P_child_wait_run(void *opaque) {
+    P_child_wait_job *job = opaque;
+    while (!atomic_load_explicit(&job->cancelled, memory_order_acquire) &&
+           !paper_child_poll(job->process, &job->status)) paper_child_wait_tick();
+}
+
+static inline void P_child_wait_cancel(void *opaque) {
+    P_child_wait_job *job = opaque;
+    atomic_store_explicit(&job->cancelled, true, memory_order_release);
+}
+
+static inline void P_child_wait_discard(void *opaque) {
+    P_child_wait_job *job = opaque;
+    paper_child_release(job->process);
+    free(job);
+}
+
+static inline void P_child_wait_finish(void *opaque, void *out, PaperDomain *home, P_site site) {
+    (void)home;
+    (void)site;
+    P_child_wait_job *job = opaque;
+    *(int32_t *)out = job->status;
+    P_child_wait_discard(job);
+}
+
+static inline Task *P_child_wait(P_StreamingChild *value, P_site site) {
+    P_child_wait_job *job = P_allocate(sizeof(*job), site);
+    job->process = value->process;
+    paper_child_retain(job->process);
+    atomic_init(&job->cancelled, false);
+    return P_worker_start_cancelable(job, P_child_wait_run, P_child_wait_finish, P_child_wait_discard,
+                                     P_child_wait_cancel, sizeof(int32_t), NULL, site);
+}
+#endif
+#endif
+
 #endif

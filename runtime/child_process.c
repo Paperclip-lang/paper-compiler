@@ -4,6 +4,7 @@
 #include "child_process.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,9 +54,11 @@ static void close_handle(HANDLE *handle) {
     *handle = NULL;
 }
 
-static bool create_pipe(HANDLE *read_end, HANDLE *write_end, SECURITY_ATTRIBUTES *security) {
-    return CreatePipe(read_end, write_end, security, 0) &&
-           SetHandleInformation(*read_end, HANDLE_FLAG_INHERIT, 0);
+static bool create_pipe(HANDLE *parent, HANDLE *child, bool input, SECURITY_ATTRIBUTES *security) {
+    HANDLE *reader = input ? child : parent;
+    HANDLE *writer = input ? parent : child;
+    return CreatePipe(reader, writer, security, 0) &&
+           SetHandleInformation(*parent, HANDLE_FLAG_INHERIT, 0);
 }
 
 // Encode arguments for the Windows CRT command-line parser, including empty
@@ -163,11 +166,14 @@ static bool drain_pipe(PaperChildJob *job, HANDLE *pipe, PaperChildOutput *outpu
     return true;
 }
 
-static void run_native(PaperChildJob *job) {
+typedef HANDLE ChildHandle;
+typedef HANDLE PipeEnd;
+#define INVALID_END NULL
+
+static ChildHandle start_native(PaperChildJob *job, bool streaming, PipeEnd ends[3]) {
     wchar_t *line = command_line(job);
-    if (!line) return;
+    if (!line) return NULL;
     SECURITY_ATTRIBUTES security = {sizeof(security), NULL, TRUE};
-    HANDLE read_ends[2] = {NULL, NULL};
     HANDLE inherited[3] = {NULL, NULL, NULL};
     STARTUPINFOEXW startup = {0};
     STARTUPINFOW *info = &startup.StartupInfo;
@@ -183,11 +189,15 @@ static void run_native(PaperChildJob *job) {
         windows_error(job, "prepare handle inheritance", GetLastError());
     } else {
         startup.lpAttributeList = attrs;
-        inherited[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
-                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (inherited[0] == INVALID_HANDLE_VALUE ||
-            !create_pipe(&read_ends[0], &inherited[1], &security) ||
-            !create_pipe(&read_ends[1], &inherited[2], &security)) {
+        bool input_ready;
+        if (streaming) input_ready = create_pipe(&ends[0], &inherited[0], true, &security);
+        else {
+            inherited[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
+                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            input_ready = inherited[0] != INVALID_HANDLE_VALUE;
+        }
+        if (!input_ready || !create_pipe(&ends[1], &inherited[1], false, &security) ||
+            !create_pipe(&ends[2], &inherited[2], false, &security)) {
             windows_error(job, "open child streams", GetLastError());
         } else if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                                               inherited, sizeof(inherited), NULL, NULL)) {
@@ -205,22 +215,28 @@ static void run_native(PaperChildJob *job) {
     free(line);
     for (size_t i = 0; i < 3; i++) close_handle(&inherited[i]);
 
-    if (process.hProcess) {
-        close_handle(&process.hThread);
-        while (!job->error[0] && (read_ends[0] || read_ends[1])) {
-            bool output = drain_pipe(job, &read_ends[0], &job->out);
-            bool error = drain_pipe(job, &read_ends[1], &job->err);
-            if (!output && !error) Sleep(1);
-        }
-        if (job->error[0]) TerminateProcess(process.hProcess, 1);
-        DWORD status;
-        if (WaitForSingleObject(process.hProcess, INFINITE) != WAIT_OBJECT_0 ||
-            !GetExitCodeProcess(process.hProcess, &status)) {
-            windows_error(job, "wait for child", GetLastError());
-        } else if (!job->error[0]) job->status = (int32_t)status;
-        close_handle(&process.hProcess);
+    close_handle(&process.hThread);
+    return process.hProcess;
+}
+
+static void wait_native(PaperChildJob *job, ChildHandle process) {
+    DWORD status;
+    if (WaitForSingleObject(process, INFINITE) != WAIT_OBJECT_0 ||
+        !GetExitCodeProcess(process, &status)) {
+        windows_error(job, "wait for child", GetLastError());
+    } else if (!job->error[0]) job->status = (int32_t)status;
+}
+
+static void abort_native(ChildHandle process) { TerminateProcess(process, 1); }
+static void close_process(ChildHandle process) { CloseHandle(process); }
+static void close_end(PipeEnd *end) { close_handle(end); }
+
+static void capture(PaperChildJob *job, PipeEnd ends[3]) {
+    while (!job->error[0] && (ends[1] || ends[2])) {
+        bool output = drain_pipe(job, &ends[1], &job->out);
+        bool error = drain_pipe(job, &ends[2], &job->err);
+        if (!output && !error) Sleep(1);
     }
-    for (size_t i = 0; i < 2; i++) close_handle(&read_ends[i]);
 }
 
 #else
@@ -228,6 +244,8 @@ static void run_native(PaperChildJob *job) {
 #include "paper_process.h"
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
+#include <time.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -257,11 +275,12 @@ static int child_pipe(int ends[2]) {
     return 0;
 }
 
-static int start_child(PaperChildJob *job, pid_t *pid, int out_fd, int err_fd) {
+static int start_child(PaperChildJob *job, pid_t *pid, int in_fd, int out_fd, int err_fd) {
     posix_spawn_file_actions_t actions;
     int error = posix_spawn_file_actions_init(&actions);
     if (error) return error;
-    error = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (in_fd >= 0) error = posix_spawn_file_actions_adddup2(&actions, in_fd, STDIN_FILENO);
+    else error = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     if (!error) error = posix_spawn_file_actions_adddup2(&actions, out_fd, STDOUT_FILENO);
     if (!error) error = posix_spawn_file_actions_adddup2(&actions, err_fd, STDERR_FILENO);
     if (!error) {
@@ -275,8 +294,12 @@ static int start_child(PaperChildJob *job, pid_t *pid, int out_fd, int err_fd) {
     return error;
 }
 
-static void collect(PaperChildJob *job, int out_fd, int err_fd) {
-    struct pollfd fds[] = {{out_fd, POLLIN, 0}, {err_fd, POLLIN, 0}};
+typedef pid_t ChildHandle;
+typedef int PipeEnd;
+#define INVALID_END (-1)
+
+static void capture(PaperChildJob *job, PipeEnd ends[3]) {
+    struct pollfd fds[] = {{ends[1], POLLIN, 0}, {ends[2], POLLIN, 0}};
     PaperChildOutput *outputs[] = {&job->out, &job->err};
     while (!job->error[0] && (fds[0].fd >= 0 || fds[1].fd >= 0)) {
         if (poll(fds, 2, -1) < 0) {
@@ -294,30 +317,31 @@ static void collect(PaperChildJob *job, int out_fd, int err_fd) {
             else if (!append(outputs[i], buffer, (size_t)count)) child_error(job, "capture output", "out of memory");
         }
     }
-    close_fd(&fds[0].fd);
-    close_fd(&fds[1].fd);
+    ends[1] = fds[0].fd;
+    ends[2] = fds[1].fd;
 }
 
-static void run_native(PaperChildJob *job) {
-    int out[2] = {-1, -1}, err[2] = {-1, -1};
-    int error = child_pipe(out);
+static ChildHandle start_native(PaperChildJob *job, bool streaming, PipeEnd ends[3]) {
+    int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
+    int error = streaming ? child_pipe(in) : 0;
+    if (!error) error = child_pipe(out);
     if (!error) error = child_pipe(err);
-    pid_t pid;
+    pid_t pid = 0;
     if (error) posix_error(job, "open child streams", error);
     else {
-        error = start_child(job, &pid, out[1], err[1]);
+        error = start_child(job, &pid, in[0], out[1], err[1]);
         if (error) posix_error(job, "spawn", error);
     }
+    close_fd(&in[0]);
     close_fd(&out[1]);
     close_fd(&err[1]);
-    if (job->error[0]) {
-        close_fd(&out[0]);
-        close_fd(&err[0]);
-        return;
-    }
+    ends[0] = in[1];
+    ends[1] = out[0];
+    ends[2] = err[0];
+    return error ? 0 : pid;
+}
 
-    collect(job, out[0], err[0]);
-    if (job->error[0]) kill(pid, SIGKILL);
+static void wait_native(PaperChildJob *job, ChildHandle pid) {
     int status;
     pid_t waited;
     do waited = waitpid(pid, &status, 0);
@@ -328,17 +352,130 @@ static void run_native(PaperChildJob *job) {
         else if (WIFSIGNALED(status)) job->signal = WTERMSIG(status);
     }
 }
+static void abort_native(ChildHandle process) { kill(process, SIGKILL); }
+static void close_process(ChildHandle process) { (void)process; }
+static void close_end(PipeEnd *end) { close_fd(end); }
 #endif
+
+struct PaperChildProcess {
+    ChildHandle handle;
+    atomic_size_t references;
+#ifndef _WIN32
+    atomic_bool exited;
+    int32_t status;
+#endif
+};
+
+static bool valid_job(PaperChildJob *job) {
+    job->status = -1;
+    if (job->error[0]) return false;
+    if (!job->shell && !job->argv[0][0]) {
+        child_error(job, "spawn", "executable name is empty");
+        return false;
+    }
+    return true;
+}
 
 void paper_child_run(void *opaque) {
     PaperChildJob *job = opaque;
-    job->status = -1;
-    if (job->error[0]) return;
-    if (!job->shell && !job->argv[0][0]) {
-        child_error(job, "spawn", "executable name is empty");
-        return;
+    if (!valid_job(job)) return;
+    PipeEnd ends[3] = {INVALID_END, INVALID_END, INVALID_END};
+    ChildHandle handle = start_native(job, false, ends);
+    if (handle) {
+        capture(job, ends);
+        if (job->error[0]) abort_native(handle);
+        wait_native(job, handle);
+        close_process(handle);
     }
-    run_native(job);
+    for (size_t i = 0; i < 3; i++) close_end(&ends[i]);
+}
+
+void paper_child_retain(PaperChildProcess *process) {
+    atomic_fetch_add_explicit(&process->references, 1, memory_order_relaxed);
+}
+
+void paper_child_release(PaperChildProcess *process) {
+    if (atomic_fetch_sub_explicit(&process->references, 1, memory_order_acq_rel) != 1) return;
+    close_process(process->handle);
+    free(process);
+}
+
+#ifndef _WIN32
+static void *reap(void *opaque) {
+    PaperChildProcess *process = opaque;
+    PaperChildJob result = {.status = -1};
+    wait_native(&result, process->handle);
+    process->status = result.signal ? -result.signal : result.status;
+    atomic_store_explicit(&process->exited, true, memory_order_release);
+    paper_child_release(process);
+    return NULL;
+}
+
+static int start_reaper(PaperChildProcess *process) {
+    pthread_attr_t attrs;
+    int error = pthread_attr_init(&attrs);
+    if (error) return error;
+    error = pthread_attr_setdetachstate(&attrs, PTHREAD_CREATE_DETACHED);
+    if (!error) {
+        pthread_t thread;
+        paper_child_retain(process);
+        error = pthread_create(&thread, &attrs, reap, process);
+        if (error) paper_child_release(process);
+    }
+    pthread_attr_destroy(&attrs);
+    return error;
+}
+#endif
+
+PaperChildStreams paper_child_launch(PaperChildJob *job) {
+    if (!valid_job(job)) return (PaperChildStreams){0};
+    PaperChildProcess *process = calloc(1, sizeof(*process));
+    if (!process) {
+        child_error(job, "spawn", "out of memory");
+        return (PaperChildStreams){0};
+    }
+    PipeEnd ends[3] = {INVALID_END, INVALID_END, INVALID_END};
+    atomic_init(&process->references, 1);
+    process->handle = start_native(job, true, ends);
+#ifndef _WIN32
+    atomic_init(&process->exited, false);
+    if (process->handle) {
+        int error = start_reaper(process);
+        if (error) {
+            posix_error(job, "start child reaper", error);
+            abort_native(process->handle);
+            wait_native(job, process->handle);
+        }
+    }
+#endif
+    if (!job->error[0]) {
+        return (PaperChildStreams){process, (intptr_t)ends[0], (intptr_t)ends[1], (intptr_t)ends[2]};
+    }
+    for (size_t i = 0; i < 3; i++) close_end(&ends[i]);
+    if (process->handle) paper_child_release(process);
+    else free(process);
+    return (PaperChildStreams){0};
+}
+
+bool paper_child_poll(PaperChildProcess *process, int32_t *status) {
+#ifdef _WIN32
+    DWORD ready = WaitForSingleObject(process->handle, 0);
+    if (ready == WAIT_TIMEOUT) return false;
+    DWORD code;
+    *status = ready == WAIT_OBJECT_0 && GetExitCodeProcess(process->handle, &code) ? (int32_t)code : -1;
+#else
+    if (!atomic_load_explicit(&process->exited, memory_order_acquire)) return false;
+    *status = process->status;
+#endif
+    return true;
+}
+
+void paper_child_wait_tick(void) {
+#ifdef _WIN32
+    Sleep(10);
+#else
+    nanosleep(&(struct timespec){.tv_nsec = 10000000}, NULL);
+#endif
 }
 
 void paper_child_free(void *opaque) {

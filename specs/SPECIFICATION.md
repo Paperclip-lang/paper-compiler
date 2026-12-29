@@ -436,11 +436,15 @@ Strings and argument snapshots use the active memory domain. Argument and enviro
 
 ### 6.6 Child processes
 
-`std:child_process` exports `child_process`, `ChildProcessResult`, and the methods `spawn`, `exec`, `spawnSync` and `execSync`. The `std` module also exports the namespace and result type. `spawn` and `spawnSync` launch a native executable with an optional `string[]` argument vector. `exec` and `execSync` run one command string using `/bin/sh` on Linux and the command interpreter on Windows. The child inherits the working directory and environment at launch and reads end-of-file from stdin.
+`std:child_process` exports `child_process`, `ChildProcessResult`, `ChildProcess`, and the functions `spawn`, `exec`, `spawnSync`, `execSync`, `spawnStream` and `wait`. The `std` module also exports the namespace and both types. `spawn` and `spawnSync` launch a native executable with an optional `string[]` argument vector. `exec` and `execSync` run one command string using `/bin/sh` on Linux and the command interpreter on Windows. The child inherits the working directory and environment at launch. These four capture methods give the child end-of-file on stdin.
 
 All four methods capture stdout and stderr separately and drain both streams before completing the operation. `ChildProcessResult` contains read-only `stdout`, `stderr` and `error` strings, plus `status: i32` and `signal: i32`. The stream strings preserve the bytes emitted by the child. Normal completion produces the exit code in `status` and zero in `signal`. On Linux, termination by signal produces `status == -1` and a nonzero `signal`. Launch, capture and wait failures produce `status == -1` and a diagnostic in `error`. NUL bytes in command or argument strings produce a launch error.
 
 The synchronous methods block the caller and allocate the result in the active memory domain. The asynchronous methods require an async function and return `Promise<ChildProcessResult>`. They copy their inputs into native buffers at submission, use an OS worker, and materialize the result in the default domain on the executor. Cancelling a task waits for the worker and discards the result. All methods infer `io` and the asynchronous methods also infer `async`.
+
+`spawnStream(executable: string, args?: string[]): ChildProcess` returns after launch, or reports a source-located runtime error if launch fails. Each read-only field contains a `Stream`: `stdin` is writable and `stdout` and `stderr` are readable. The streams retain binary bytes and use native pipe buffering. `stdin.end()` closes its write endpoint and delivers EOF after the submitted bytes. Read or pipe both outputs concurrently when the child can fill both buffers. Copying a process or any of its stream fields shares the corresponding native resource.
+
+`child.wait()` and `wait(child)` require an async function and return `Promise<i32>`. They resolve with the exit code, the negative signal number on Linux for signal termination, or `-1` for a native wait failure. Waiting leaves the streams open. Cancelling a wait leaves the process running and allows another wait. Dropping the last process owner releases its stream owners and the native process handle. Linux reaps the child even when no Paper task waits for it. Launch and wait infer `io`, and wait also infers `async`.
 
 ### 6.7 TCP, UDP and DNS
 

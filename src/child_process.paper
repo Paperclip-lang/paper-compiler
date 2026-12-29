@@ -1,13 +1,16 @@
+import { ensureIoType } from "./io";
 import { word, store } from "./platform";
 import { size, append } from "./table";
 import { tokenText } from "./lexer";
 import { enableDomains } from "./domains";
 
-export function childProcessEnabled(): bool { return childResultType() != 0; }
+export function childProcessEnabled(): bool { return childResultType() != 0 || childStreamType() != 0; }
 export function childProcessAsync(): bool { return word(0, 14, 1) != 0; }
 export function enableChildProcessAsync(): void { store(0, 14, 1, 1); }
 export function childResultType(): i32 { return word(0, 14, 0); }
-export function childRecord(ty: i32): bool { return ty != 0 && ty == childResultType(); }
+export function childStreamType(): i32 { return word(0, 14, 2); }
+export function childStreamRecord(ty: i32): bool { return ty != 0 && ty == childStreamType(); }
+export function childRecord(ty: i32): bool { return ty != 0 && (ty == childResultType() || childStreamRecord(ty)); }
 
 function childField(code: i32, ty: i32): void {
     const row = append(7);
@@ -16,7 +19,7 @@ function childField(code: i32, ty: i32): void {
 }
 
 export function ensureChildResult(token: i32): i32 {
-    if (childProcessEnabled()) return childResultType();
+    if (childResultType() != 0) return childResultType();
     enableDomains();
     const row = append(6);
     store(6, row, 0, 3);
@@ -32,7 +35,25 @@ export function ensureChildResult(token: i32): i32 {
     return row + 14;
 }
 
+export function ensureChildStream(token: i32): i32 {
+    if (childStreamType() != 0) return childStreamType();
+    const stream = ensureIoType(token);
+    const row = append(6);
+    store(6, row, 0, 3);
+    store(6, row, 1, token);
+    store(6, row, 4, 3);
+    store(6, row, 5, size(7) + 1);
+    store(0, 14, 2, row + 14);
+    childField(30, stream);
+    childField(31, stream);
+    childField(32, stream);
+    return row + 14;
+}
+
 export function childFieldName(code: i32): string {
+    if (code == 30) return "stdin";
+    if (code == 31) return "stdout";
+    if (code == 32) return "stderr";
     if (code == 16) return "stdout";
     if (code == 17) return "stderr";
     if (code == 18) return "error";
@@ -45,5 +66,7 @@ export function childMethod(token: i32): i32 {
     if (tokenText(token, "execSync")) return 2;
     if (tokenText(token, "spawn")) return 3;
     if (tokenText(token, "exec")) return 4;
+    if (tokenText(token, "spawnStream")) return 5;
+    if (tokenText(token, "wait")) return 6;
     return 0;
 }

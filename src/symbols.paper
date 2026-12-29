@@ -2,7 +2,7 @@ import { ioStreamType, ioRecord, ioMethod, ensureIoType } from "./io";
 import { bytesMethod, enableBytes } from "./bytes";
 import { httpType, httpRecord, httpFieldName, httpMethod, ensureHttpType } from "./http";
 import { networkRecord, packetRecord, packetFieldName, networkType, networkTypeName, ensureNetworkType, networkMethod } from "./net";
-import { childRecord, childResultType, childFieldName, childMethod, ensureChildResult } from "./child_process";
+import { childRecord, childResultType, childFieldName, childMethod, ensureChildResult, childStreamType, ensureChildStream } from "./child_process";
 import { processMember } from "./process";
 import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
@@ -431,6 +431,7 @@ export function findType(file: i32, token: i32): i32 {
         if (space == 28 || space == 29) return httpType(space - 27);
         if (space == 31) return arrayType(6, -1, token);
         if (space == 33) return ioStreamType();
+        if (space == 34) return childStreamType();
         return 0;
     }
     return directType(word(3, alias, 1), word(3, alias, 2), true);
@@ -567,6 +568,9 @@ function readImport(): void {
             else if ((both || childModule) && tokenText(imported, "ChildProcessResult")) {
                 ensureChildResult(imported);
                 store(3, row, 4, 19);
+            } else if ((both || childModule) && tokenText(imported, "ChildProcess")) {
+                ensureChildStream(imported);
+                store(3, row, 4, 34);
             } else if (childModule) {
                 const op = childMethod(imported);
                 if (op == 0) tokenError(imported, "symbol is not available in this standard module");

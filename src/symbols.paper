@@ -1,3 +1,4 @@
+import { childRecord, childResultType, childFieldName, childMethod, ensureChildResult } from "./child_process";
 import { processMember } from "./process";
 import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
@@ -281,6 +282,8 @@ export function findField(ty: i32, token: i32): i32 {
             if (code > 1 && tokenText(token, jsonFieldName(code))) return field;
         } else if (fsRecord(ty)) {
             if (tokenText(token, fsFieldName(word(7, field, 2)))) return field;
+        } else if (childRecord(ty)) {
+            if (tokenText(token, childFieldName(word(7, field, 2)))) return field;
         } else if (sameToken(token, fieldName(field))) return field;
     }
     return 0;
@@ -296,7 +299,7 @@ function directFunction(file: i32, token: i32, exported: bool): i32 {
 function directType(file: i32, token: i32, exported: bool): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
-        if (jsonRecord(ty) != 0 || fsRecord(ty)) continue;
+        if (jsonRecord(ty) != 0 || fsRecord(ty) || childRecord(ty)) continue;
         if ((aggregateKind(ty) == 1 || aggregateKind(ty) == 3 || interfaceType(ty)) && word(6, row, 2) == file &&
             (!exported || word(6, row, 6) != 0) && sameToken(token, aggregateName(ty))) return ty;
     }
@@ -348,6 +351,7 @@ function findType(file: i32, token: i32): i32 {
         if (space == 7) return jsonValueType();
         if (space == 8) return jsonResultType();
         if (space == 11) return fsStats();
+        if (space == 19) return childResultType();
         return 0;
     }
     return directType(word(3, alias, 1), word(3, alias, 2), true);
@@ -372,7 +376,12 @@ function readImport(): void {
         let alias = imported;
         if (accept("as")) alias = name();
         const file = currentFile();
-        if (!extensionImport) checkName(file, alias, false);
+        if (!extensionImport) {
+            // The child process module can shadow the built-in OS-thread spawn.
+            if (tokenText(imported, "spawn") && tokenText(alias, "spawn")) {
+                if (importAlias(file, alias) != 0) tokenError(alias, "duplicate or reserved declaration");
+            } else checkName(file, alias, false);
+        }
         const row = append(3);
         if (extensionImport) store(3, row, 5, -1);
         store(3, row, 0, file);
@@ -393,7 +402,14 @@ function readImport(): void {
     const fsPromises = stringToken(path, "std:fs/promises");
     const pathModule = stringToken(path, "std:path");
     const processModule = stringToken(path, "std:process");
-    if (both || math || console || time || json || fs || fsPromises || pathModule || processModule) {
+    const childModule = stringToken(path, "std:child_process");
+    if (!childModule && !extensionImport) {
+        for (let row = begin; row <= size(3); row++) {
+            const alias = word(3, row, 3);
+            if (tokenText(alias, "spawn")) tokenError(alias, "duplicate or reserved declaration");
+        }
+    }
+    if (both || math || console || time || json || fs || fsPromises || pathModule || processModule || childModule) {
         if (extensionImport) tokenError(path, "extension imports require an exported Paper function");
         for (let row = begin; row <= size(3); row++) {
             const imported = word(3, row, 2);
@@ -413,7 +429,15 @@ function readImport(): void {
             else if ((both || pathModule) && tokenText(imported, "path")) store(3, row, 4, 13);
             else if (pathModule && tokenText(imported, "posix")) store(3, row, 4, 14);
             else if (pathModule && tokenText(imported, "win32")) store(3, row, 4, 15);
-            else if ((both || processModule) && tokenText(imported, "process")) store(3, row, 4, 16);
+            else if ((both || childModule) && tokenText(imported, "child_process")) store(3, row, 4, 18);
+            else if ((both || childModule) && tokenText(imported, "ChildProcessResult")) {
+                ensureChildResult(imported);
+                store(3, row, 4, 19);
+            } else if (childModule) {
+                const op = childMethod(imported);
+                if (op == 0) tokenError(imported, "symbol is not available in this standard module");
+                store(3, row, 4, 500 + op);
+            } else if ((both || processModule) && tokenText(imported, "process")) store(3, row, 4, 16);
             else if (processModule && tokenText(imported, "env")) store(3, row, 4, 17);
             else if (processModule) {
                 const op = processMember(imported);
@@ -772,7 +796,7 @@ function readParents(ty: i32): void {
             const token = name();
             const parent = findType(currentFile(), token);
             if (interfaceType(parent)) addInterface(ty, parent, token);
-            else if (first && !interfaceType(ty) && aggregateKind(parent) == 3 && jsonRecord(parent) == 0) {
+            else if (first && !interfaceType(ty) && aggregateKind(parent) == 3 && jsonRecord(parent) == 0 && !childRecord(parent)) {
                 store(29, ty, 0, parent);
             } else tokenError(token, "expected a single base class followed by interfaces");
             first = false;
@@ -988,10 +1012,10 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
 
 export function resolveSignatures(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (aggregateKind(ty) == 3 && jsonRecord(ty) == 0 || interfaceType(ty)) readParents(ty);
+        if ((aggregateKind(ty) == 3 && jsonRecord(ty) == 0 && !childRecord(ty)) || interfaceType(ty)) readParents(ty);
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (jsonRecord(ty) == 0 && !fsRecord(ty) &&
+        if (jsonRecord(ty) == 0 && !fsRecord(ty) && !childRecord(ty) &&
             (aggregateKind(ty) == 1 || aggregateKind(ty) == 3 || interfaceType(ty))) resolveMembers(ty);
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);

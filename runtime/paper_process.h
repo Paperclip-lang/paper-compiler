@@ -10,6 +10,8 @@ typedef wchar_t PaperProcessArg;
 #define P_PROCESS_MAIN int wmain(int argc, wchar_t **argv)
 #else
 typedef char PaperProcessArg;
+void paper_process_environment_lock(void);
+void paper_process_environment_unlock(void);
 #define P_PROCESS_MAIN int main(int argc, char **argv)
 #endif
 

@@ -1,3 +1,4 @@
+import { childMethod, childRecord, ensureChildResult, enableChildProcessAsync } from "./child_process";
 import { processMember, enableProcess } from "./process";
 import { pathMethod, enablePath } from "./path";
 import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
@@ -40,7 +41,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47;
 }
 
 export function rootOf(node: i32): i32 {
@@ -610,6 +611,27 @@ function processNamespace(token: i32): i32 {
     return processCall(op, member);
 }
 
+function childCall(op: i32, token: i32): i32 {
+    const asynchronous = op >= 3;
+    if (asynchronous) {
+        requireAsync(token, "async child process methods require an async function");
+        enableSynchronization();
+        enableChildProcessAsync();
+    }
+    const result = ensureChildResult(token);
+    need("(");
+    const command = expression(14);
+    if (accept(",") && !at(")")) {
+        if (op == 2 || op == 4) tokenError(token, "exec expects one command string");
+        const args = expression(arrayType(14, -1, token));
+        store(9, command, 6, args);
+        accept(",");
+    }
+    need(")");
+    if (asynchronous) return make(47, containerType(5, result, 0, token), token, op, command);
+    return make(47, result, token, op, command);
+}
+
 function standardMember(space: i32): i32 {
     need(".");
     const method = name();
@@ -749,6 +771,7 @@ function construct(token: i32): i32 {
     const ty = readType(false);
     if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
     if (jsonRecord(ty) != 0) tokenError(token, "JSON records cannot be constructed directly");
+    if (childRecord(ty)) tokenError(token, "child process results cannot be constructed directly");
     need("(");
     let head = 0;
     let tail = 0;
@@ -903,6 +926,7 @@ function primary(hint: i32): i32 {
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
+            if (space >= 500) return childCall(space - 500, token);
             if (space >= 400) return processCall(space - 400, token);
             if (space >= 300) return pathCall(space - 300, 0, token);
             if (space >= 200) return fsCall(space - 200, true, token);
@@ -911,6 +935,13 @@ function primary(hint: i32): i32 {
             if (space >= 13 && space <= 15) return pathMember(space);
             if (space == 16) return processNamespace(token);
             if (space == 17) return environmentMember(token);
+            if (space == 18) {
+                need(".");
+                const member = name();
+                const op = childMethod(member);
+                if (op == 0) tokenError(member, "unknown child_process method");
+                return childCall(op, member);
+            }
             if (space != 0) return standardMember(space);
             if (accept("(")) return call(token, hint);
             const fn = findFunction(currentFile(), token);
@@ -1385,6 +1416,7 @@ export function writable(node: i32): void {
         return;
     }
     if (nodeKind(node) == 10 || (nodeKind(node) == 11 && nodeType(nodeA(node)) != 14)) {
+        if (childRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "child process result fields are read-only");
         if (jsonRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "JSON values and parse results are read-only");
         if (nodeKind(node) == 10 && fsRecord(nodeType(nodeA(node))) && word(7, nodeB(node), 2) >= 13) {
             tokenError(nodeToken(node), "assignment requires a writable place");

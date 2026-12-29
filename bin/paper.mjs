@@ -46,7 +46,7 @@ function runtimeArguments(source, target) {
   const fd = openSync(source, "r");
   let features;
   try {
-    const header = Buffer.alloc(256);
+    const header = Buffer.alloc(512);
     features = new Set(header.subarray(0, readSync(fd, header)).toString().split("\n"));
   } finally {
     closeSync(fd);
@@ -60,11 +60,18 @@ function runtimeArguments(source, target) {
     ["P_FS", "fs.c"],
     ["P_PATH", "path.c"],
     ["P_PROCESS", "process.c"],
+    ["P_CHILD_PROCESS", "child_process.c"],
   ]) {
     if (!features.has("#define " + define + " 1")) continue;
     args.push(join(root, "runtime", file));
-    if (define === "P_SYNCHRONIZATION" && target === linuxTarget) args.push("-pthread");
-    if (define === "P_PROCESS") args.push(target === windowsTarget ? "-municode" : "-pthread");
+  }
+  const uses = feature => features.has("#define " + feature + " 1");
+  if (target === windowsTarget && uses("P_PROCESS")) args.push("-municode");
+  if (target === linuxTarget && uses("P_CHILD_PROCESS") && !uses("P_PROCESS")) {
+    args.push(join(root, "runtime", "process.c"));
+  }
+  if (target === linuxTarget && ["P_SYNCHRONIZATION", "P_PROCESS", "P_CHILD_PROCESS"].some(uses)) {
+    args.push("-pthread");
   }
   if (target === linuxTarget) args.push("-ldl");
   return args;

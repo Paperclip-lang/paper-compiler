@@ -92,6 +92,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:json` | `JSON`, `JsonValue`, `JsonParseResult` |
 | `std:path` | `path`, `posix`, `win32` and named path functions |
 | `std:process` | `process`, `argv`, `env`, `cwd`, `chdir`, `platform`, `exit`, `system` |
+| `std:child_process` | `child_process`, `ChildProcessResult`, `spawn`, `exec`, `spawnSync`, `execSync` |
 | `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
 | `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
 
@@ -166,6 +167,33 @@ Run with `./bin/paper run example.paper -- "hello world"`. `argv` is a `string[]
 `system(command)` runs a shell command synchronously with the current working directory, environment and inherited standard streams. It returns the signed C-style status. Linux returns the wait status, so a normal exit of 7 returns 1792. Windows returns the command interpreter's exit code. The shell interprets the command as code, including its quoting and expansions.
 
 `exit(code)` flushes standard I/O and terminates the process immediately, bypassing Paper scope and task cleanup. The default exit code is zero. For manual C or LLVM linking, include `runtime/process.c` and add `-municode` on Windows or `-pthread` on Linux. Include `runtime/memory.c` when using `argv` or other memory-domain features.
+
+### Child processes
+
+Import `child_process` from `std:child_process` or `std`. The dedicated module also exposes the four methods as named imports.
+
+```typescript
+import { child_process, ChildProcessResult } from "std:child_process";
+
+async function main(): void {
+    const result: ChildProcessResult = await child_process.exec("echo hello");
+    if (result.error.length > 0) {
+        print(result.error);
+    } else {
+        print(result.stdout.trim());
+        print(result.stderr.trim());
+        print(result.status);
+    }
+}
+```
+
+`spawn(executable, args?)` and `spawnSync(executable, args?)` launch an executable directly and pass the optional `string[]` as separate arguments. `exec(command)` and `execSync(command)` pass a command string to the platform shell. All four inherit the environment and working directory at launch. The child sees end-of-file on stdin.
+
+`spawn` and `exec` return `Promise<ChildProcessResult>` in an async function. `spawnSync` and `execSync` wait and return `ChildProcessResult` directly. Both streams are buffered in memory and available as byte-preserving `stdout` and `stderr` strings when the result arrives.
+
+`status` is the child's exit code, including nonzero exits. `signal` is zero for normal completion and carries the signal number on Linux when a signal terminates the child. `status` is `-1` if launching, capturing output, or waiting fails, or if a signal terminates the child. `error` is empty unless launching, capturing output, or waiting fails. Cancelling an async task waits for the child and discards the captured result.
+
+Native builds link the runtime automatically. For manual C or LLVM linking, include `runtime/child_process.c` and `runtime/memory.c`. On Linux, also include `runtime/process.c` and `-pthread`. The asynchronous methods also use `runtime/async.c` and `runtime/synchronization.c`.
 
 ### Effect analysis and IR
 

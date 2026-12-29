@@ -422,6 +422,14 @@ Path operations work on strings without accessing the referenced filesystem entr
 
 Strings and argument snapshots use the active memory domain. Argument and environment reads, working directory operations, shell execution and exit infer `io`. Working directory and environment mutations, shell execution and exit also infer `local` and are rejected in OS thread entry points. `platform` requires no I/O.
 
+### 6.6 Child processes
+
+`std:child_process` exports `child_process`, `ChildProcessResult`, and the methods `spawn`, `exec`, `spawnSync` and `execSync`. The `std` module also exports the namespace and result type. `spawn` and `spawnSync` launch a native executable with an optional `string[]` argument vector. `exec` and `execSync` run one command string using `/bin/sh` on Linux and the command interpreter on Windows. The child inherits the working directory and environment at launch and reads end-of-file from stdin.
+
+All four methods capture stdout and stderr separately and drain both streams before completing the operation. `ChildProcessResult` contains read-only `stdout`, `stderr` and `error` strings, plus `status: i32` and `signal: i32`. The stream strings preserve the bytes emitted by the child. Normal completion produces the exit code in `status` and zero in `signal`. On Linux, termination by signal produces `status == -1` and a nonzero `signal`. Launch, capture and wait failures produce `status == -1` and a diagnostic in `error`. NUL bytes in command or argument strings produce a launch error.
+
+The synchronous methods block the caller and allocate the result in the active memory domain. The asynchronous methods require an async function and return `Promise<ChildProcessResult>`. They copy their inputs into native buffers at submission, use an OS worker, and materialize the result in the default domain on the executor. Cancelling a task waits for the worker and discards the result. All methods infer `io` and the asynchronous methods also infer `async`.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries

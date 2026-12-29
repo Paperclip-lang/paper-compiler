@@ -119,6 +119,12 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
 #ifdef P_PATH
 #include "path_target.h"
 #endif
+#if defined(P_FS_ASYNC) || defined(P_CHILD_ASYNC)
+#include "worker_target.h"
+#endif
+#ifdef P_CHILD_PROCESS
+#include "child_process_target.h"
+#endif
 #ifdef P_FS
 #include "fs_target.h"
 #endif

@@ -107,48 +107,16 @@ static inline void P_fs_result(PaperFsJob *job, void *out, PaperDomain *home, P_
 }
 
 #ifdef P_FS_ASYNC
-typedef union { bool exists; PaperFsStats stats; PaperSequence *sequence; } P_fs_value;
-typedef struct {
-    Thread *worker;
-    PaperFsJob *job;
-    uint64_t progress;
-    P_site site;
-    P_fs_value result;
-} P_fs_frame;
+static inline void P_fs_worker(void *job) { paper_fs_run(job); }
 
-static inline void P_fs_worker(void *frame) {
-    paper_fs_run(*(PaperFsJob **)frame);
+static inline void P_fs_finish(void *job, void *out, PaperDomain *home, P_site site) {
+    P_fs_result(job, out, home, site);
 }
 
-static inline int P_fs_step(void *frame, int cancel) {
-    P_fs_frame *pending = frame;
-    if (!cancel) {
-        // Snapshot the signal before reading readiness to avoid missing a
-        // completion between the poll and the executor going idle.
-        pending->progress = paper_thread_progress();
-        if (!paper_thread_ready(pending->worker)) return 0;
-    }
-    paper_thread_join(pending->worker, NULL, P_location(pending->site));
-    if (cancel) paper_fs_free(pending->job);
-    else P_fs_result(pending->job, &pending->result, NULL, pending->site);
-    return 1;
-}
-
-static inline void P_fs_wait(void *frame) {
-    paper_thread_wait_progress(((P_fs_frame *)frame)->progress);
-}
+static inline void P_fs_discard(void *job) { paper_fs_free(job); }
 
 static inline Task *P_fs_start(PaperFsJob *job, size_t size, Drop drop, P_site site) {
-    const char *at = P_location(site);
-    Task *task = paper_task_start(sizeof(P_fs_frame), offsetof(P_fs_frame, result), size, P_fs_step, drop, at);
-    P_fs_frame *pending = paper_task_frame(task);
-    PaperFsJob **worker = paper_thread_frame_new(sizeof(*worker), at);
-    *worker = job;
-    pending->job = job;
-    pending->site = site;
-    pending->worker = paper_thread_start_observed(worker, P_fs_worker, at);
-    paper_task_set_wait(task, P_fs_wait);
-    return task;
+    return P_worker_start(job, P_fs_worker, P_fs_finish, P_fs_discard, size, drop, site);
 }
 #endif
 #endif

@@ -15,6 +15,9 @@
 // Hold this lock while copying values so readers can overlap Paper code
 // that mutates the environment without retaining a libc-owned pointer.
 static pthread_mutex_t environment_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void paper_process_environment_lock(void) { pthread_mutex_lock(&environment_lock); }
+void paper_process_environment_unlock(void) { pthread_mutex_unlock(&environment_lock); }
 #endif
 
 static size_t saved_count;
@@ -128,10 +131,10 @@ char *paper_process_getenv(const char *name, const char *at) {
     free(key);
     return result;
 #else
-    pthread_mutex_lock(&environment_lock);
+    paper_process_environment_lock();
     const char *value = getenv(name);
     char *result = value ? duplicate(value, at) : NULL;
-    pthread_mutex_unlock(&environment_lock);
+    paper_process_environment_unlock();
     return result;
 #endif
 }
@@ -150,10 +153,10 @@ void paper_process_setenv(const char *name, const char *value, const char *at) {
     free(data);
     free(key);
 #else
-    pthread_mutex_lock(&environment_lock);
+    paper_process_environment_lock();
     int status = value ? setenv(name, value, 1) : unsetenv(name);
     int error = errno;
-    pthread_mutex_unlock(&environment_lock);
+    paper_process_environment_unlock();
     if (status) fail(at, "env", strerror(error));
 #endif
 }

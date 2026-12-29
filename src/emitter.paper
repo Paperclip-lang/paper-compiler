@@ -1,3 +1,4 @@
+import { childRecord, childFieldName, childProcessEnabled, childProcessAsync } from "./child_process";
 import { processEnabled } from "./process";
 import { pathEnabled } from "./path";
 import { fsEnabled, fsAsyncEnabled, fsRecord, fsFieldName } from "./fs";
@@ -46,7 +47,10 @@ export function variable(prefix: string, id: i32): void {
 
 export function cField(field: i32): void {
     const code = word(7, field, 2);
-    if (code >= 8) output(fsFieldName(code));
+    if (code == 16) output("captured_out");
+    else if (code == 17) output("captured_err");
+    else if (code >= 18) output(childFieldName(code));
+    else if (code >= 8) output(fsFieldName(code));
     else if (code != 0) output(jsonFieldName(code));
     else variable("f", field);
 }
@@ -122,7 +126,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47) {
         if (kind == 43) {
             temporary(nodeA(node));
             collectTemporaries(nodeA(node));
@@ -656,6 +660,31 @@ function processCall(node: i32): void {
     output(");})");
 }
 
+function childCall(node: i32): void {
+    const op = nodeA(node);
+    const command = nodeB(node);
+    const token = nodeToken(node);
+    const asynchronous = op >= 3;
+    if (asynchronous) output("P_child_start(");
+    else output("P_child_sync(");
+    output("P_child_job(");
+    if (op == 2 || op == 4) output("true,");
+    else output("false,");
+    variable("p_arg", command);
+    output(",");
+    const args = nodeNext(command);
+    if (args == 0) output("NULL");
+    else variable("p_arg", args);
+    output(",");
+    cSite(token);
+    output("),");
+    if (asynchronous) variable("p_async_drop", element(nodeType(node)));
+    else emitHome(ambientDomain());
+    output(",");
+    cSite(token);
+    output(");})");
+}
+
 function cCall(node: i32): void {
     const indirect = nodeKind(node) == 43;
     let fn = nodeA(node);
@@ -759,6 +788,10 @@ function cCall(node: i32): void {
     }
     if (nodeKind(node) == 46) {
         processCall(node);
+        return;
+    }
+    if (nodeKind(node) == 47) {
+        childCall(node);
         return;
     }
     const isClock = nodeKind(node) == 18;
@@ -1086,6 +1119,12 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
         if (nodeB(node) != 0) effectFlow(memoryEffect(1, 2), token);
     }
+    if (kind == 47) {
+        effectFlow(2, token);
+        effectFlow(memoryEffect(1, 2), token);
+        if (nodeA(node) >= 3) effectFlow(0, token);
+        else effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+    }
     if (kind == 46) {
         const operation = nodeA(node);
         if (operation != 2) effectFlow(2, token);
@@ -1155,7 +1194,7 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47) cCall(node);
     else if (kind == 42) {
         if (closureType(ty)) closureValue(node);
         else variable("p_fn", nodeA(node));
@@ -1522,6 +1561,15 @@ function emitAggregate(ty: i32, origin: i32): void {
         return;
     }
     const token = aggregateName(ty);
+    if (childRecord(ty)) {
+        output("typedef PaperChildResult *");
+        cType(ty);
+        output(";\n_Static_assert(sizeof(PaperChildResult)==32 && _Alignof(PaperChildResult)==8,\"invalid child process result ABI\");\n");
+        store(6, row, 8, 32);
+        store(6, row, 9, 8);
+        store(6, row, 7, 2);
+        return;
+    }
     if (fsRecord(ty)) {
         output("typedef PaperFsStats ");
         cType(ty);
@@ -1955,6 +2003,8 @@ export function preamble(entry: i32): void {
     if (fsAsyncEnabled()) output("#define P_FS_ASYNC 1\n");
     if (pathEnabled()) output("#define P_PATH 1\n");
     if (processEnabled()) output("#define P_PROCESS 1\n");
+    if (childProcessEnabled()) output("#define P_CHILD_PROCESS 1\n");
+    if (childProcessAsync()) output("#define P_CHILD_ASYNC 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");

@@ -98,7 +98,8 @@ async function main(): void {
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
-  run(process.execPath, ["--test", join(root, "tests", "process.test.mjs")]);
+  run(process.execPath, ["--test", ...["process.test.mjs", "child-process.test.mjs"]
+    .map(file => join(root, "tests", file))]);
   console.log("Windows bootstrap, CLI, Unicode imports, IR and native runtime checks passed.");
 }
 

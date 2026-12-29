@@ -1,0 +1,49 @@
+import { word, store } from "./platform";
+import { size, append } from "./table";
+import { tokenText } from "./lexer";
+import { enableDomains } from "./domains";
+
+export function childProcessEnabled(): bool { return childResultType() != 0; }
+export function childProcessAsync(): bool { return word(0, 14, 1) != 0; }
+export function enableChildProcessAsync(): void { store(0, 14, 1, 1); }
+export function childResultType(): i32 { return word(0, 14, 0); }
+export function childRecord(ty: i32): bool { return ty != 0 && ty == childResultType(); }
+
+function childField(code: i32, ty: i32): void {
+    const row = append(7);
+    store(7, row, 1, ty);
+    store(7, row, 2, code);
+}
+
+export function ensureChildResult(token: i32): i32 {
+    if (childProcessEnabled()) return childResultType();
+    enableDomains();
+    const row = append(6);
+    store(6, row, 0, 3);
+    store(6, row, 1, token);
+    store(6, row, 4, 5);
+    store(6, row, 5, size(7) + 1);
+    store(0, 14, 0, row + 14);
+    childField(16, 14);
+    childField(17, 14);
+    childField(18, 14);
+    childField(19, 4);
+    childField(20, 4);
+    return row + 14;
+}
+
+export function childFieldName(code: i32): string {
+    if (code == 16) return "stdout";
+    if (code == 17) return "stderr";
+    if (code == 18) return "error";
+    if (code == 19) return "status";
+    return "signal";
+}
+
+export function childMethod(token: i32): i32 {
+    if (tokenText(token, "spawnSync")) return 1;
+    if (tokenText(token, "execSync")) return 2;
+    if (tokenText(token, "spawn")) return 3;
+    if (tokenText(token, "exec")) return 4;
+    return 0;
+}

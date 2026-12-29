@@ -7,7 +7,7 @@ import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText, tokenKind } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
-import { functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
+import { anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
 import { localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowCase, keepFlow, statementFlow } from "./ownership";
@@ -675,6 +675,34 @@ function statement(): bool {
     return true;
 }
 
+function arrowBody(fn: i32): void {
+    const token = functionName(fn);
+    const blockParent = beginStatement(1, token);
+    output("{\n");
+    consumeParameters();
+    const returnParent = beginStatement(10, token);
+    const result = expression(state(8));
+    const ty = nodeType(result);
+    if (handleType(ty)) tokenError(nodeToken(result), "handles cannot be returned");
+    setState(8, ty);
+    if (managed(ty)) {
+        requireOwned(result);
+        requireDomain(result, 0);
+    }
+    if (ty == 0) fullExpr(result, true);
+    else {
+        output("return ");
+        returnExpr(result);
+    }
+    output(";\n");
+    dropScope(state(7));
+    statementData(result, 0, 0);
+    flowReturn(result);
+    endStatement(returnParent);
+    endStatement(blockParent);
+    output("}\n");
+}
+
 function compileFunction(fn: i32, inferResult: bool): void {
     const priorDomain = ambientDomain();
     const priorAwait = word(0, 3, 1);
@@ -696,6 +724,13 @@ function compileFunction(fn: i32, inferResult: bool): void {
     const priorId = state(5);
     const priorFloor = state(6);
     const priorBase = state(7);
+    const priorCaptureFloor = word(0, 9, 1);
+    let captureFloor = 0;
+    if (anonymousFunction(fn)) {
+        captureFloor = priorBase + 1;
+        if (priorCaptureFloor != 0) captureFloor = priorCaptureFloor;
+    }
+    store(0, 9, 1, captureFloor);
     const priorResult = state(8);
     const priorFlow = state(9);
     const locals = size(8);
@@ -731,7 +766,10 @@ function compileFunction(fn: i32, inferResult: bool): void {
     seek(functionBody(fn));
     setFile(functionFile(fn));
     if (!inferResult && !functionAsync(fn)) declaration(fn);
-    const falls = block(true);
+    let falls = false;
+    if (expressionBody(fn)) arrowBody(fn);
+    else falls = block(true);
+    if (anonymousFunction(fn) && inferResult) setLiteralEnd(fn, cursor());
     if (functionAsync(fn)) endAsyncBody(fn);
     let result = state(8);
     if (result < 0) result = 0;
@@ -751,6 +789,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(5, priorId);
     setState(6, priorFloor);
     setState(7, priorBase);
+    store(0, 9, 1, priorCaptureFloor);
     setState(8, priorResult);
     selectFlow(priorFlow);
     selectDomain(priorDomain);
@@ -768,9 +807,17 @@ export function inferFunction(fn: i32, token: i32): void {
     compileFunction(fn, true);
 }
 
+export function discoverLiteral(fn: i32): void {
+    compileFunction(fn, true);
+}
+
 export function inferSignatures(): void {
     muteOutput(true);
-    for (let fn = 1; fn <= size(4); fn++) inferFunction(fn, functionName(fn));
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (libraryName(fn) != 0 || anonymousFunction(fn)) continue;
+        if (functionResult(fn) < 0) inferFunction(fn, functionName(fn));
+        else if (!inferring(fn)) compileFunction(fn, true);
+    }
     muteOutput(false);
 }
 

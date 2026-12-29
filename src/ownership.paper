@@ -3,7 +3,7 @@ import { markEffect, recordEffectCall, recordEffectAccess, recordDropEffects, me
 import { word, store } from "./platform";
 import { size, resize, state, setState, append } from "./table";
 import { tokenError } from "./lexer";
-import { parameterExclusive, markParameterExclusive, managed } from "./symbols";
+import { exclusiveAccess, callableTarget, callableAccessTarget, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed } from "./symbols";
 
 // The ownership graph is rebuilt for each function after its signature is known.
 // Table 10 holds basic blocks, table 12 lifetime events and table 13 loans.
@@ -58,6 +58,13 @@ export function callFlow(callee: i32, context: i32, token: i32): void {
     const row = event(8, callee, token);
     if (row != 0) store(12, row, 3, context);
 }
+export function indirectCallFlow(node: i32, signature: i32, context: i32, token: i32): void {
+    const row = event(13, node, token);
+    if (row == 0) return;
+    store(12, row, 3, signature);
+    store(12, row, 4, context);
+}
+
 export function effectFlow(effect: i32, token: i32): void { event(9, effect, token); }
 export function dropFlow(ty: i32, slot: i32, token: i32): void {
     const row = event(10, ty, token);
@@ -155,8 +162,13 @@ function markReachable(): void {
 function reachable(block: i32): bool { return word(10, block, 4) != 0; }
 
 function accessWrites(op: i32): bool {
-    const mode = word(12, op, 3);
-    return mode < 0 || (mode > 0 && parameterExclusive(mode));
+    return exclusiveAccess(word(12, op, 3));
+}
+
+function accessDependency(caller: i32, callee: i32): void {
+    const edge = append(11);
+    store(11, edge, 0, caller);
+    store(11, edge, 1, callee);
 }
 
 function collectAccess(): void {
@@ -166,6 +178,11 @@ function collectAccess(): void {
             const kind = word(12, op, 0);
             const fn = state(2);
             if (kind == 8) recordEffectCall(fn, word(12, op, 1), word(12, op, 3));
+            if (kind == 13) {
+                for (let target = callableTarget(word(12, op, 3)); target != 0; target = nextCallableTarget(target)) {
+                    recordEffectCall(fn, target, word(12, op, 4));
+                }
+            }
             if (kind == 9) markEffect(fn, word(12, op, 1));
             if (kind == 10 || kind == 12) {
                 const ty = word(12, op, 1);
@@ -179,11 +196,12 @@ function collectAccess(): void {
             const caller = word(12, op, 5);
             if (caller == 0) continue;
             const mode = word(12, op, 3);
-            if (mode < 0) markParameterExclusive(caller);
-            if (mode > 0) {
-                const edge = append(11);
-                store(11, edge, 0, caller);
-                store(11, edge, 1, mode);
+            if (mode == -1) markParameterExclusive(caller);
+            else if (mode > 0) accessDependency(caller, mode);
+            else if (mode < -1) {
+                for (let target = callableAccessTarget(mode); target != 0; target = nextCallableTarget(target)) {
+                    accessDependency(caller, callableAccessParameter(target, mode));
+                }
             }
         }
     }

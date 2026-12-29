@@ -1,7 +1,7 @@
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
-import { functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
+import { anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
          foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          dropReceiver, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
@@ -81,6 +81,7 @@ function compositeName(kind: i32): string {
     if (kind == 7) return "mutex";
     if (kind == 8) return "rwlock";
     if (kind == 9) return "atomic";
+    if (kind == 11) return "function";
     return "thread";
 }
 
@@ -109,7 +110,21 @@ function dumpType(ty: i32): void {
     } else {
         output(compositeName(kind));
         output("\"");
-        if (kind == 1 || kind == 3) {
+        if (kind == 11) {
+            output(",\"result\":");
+            dumpType(element(ty));
+            output(",\"parameters\":[");
+            const first = callableParameters(ty);
+            for (let param = first; param != 0; param = callableNext(param)) {
+                if (param != first) output(",");
+                output("{\"type\":");
+                dumpType(callableInput(param));
+                output(",\"consumes\":");
+                jsonBool(callableConsumes(param));
+                output("}");
+            }
+            output("]");
+        } else if (kind == 1 || kind == 3) {
             output(",\"id\":");
             outputNumber(ty);
             output(",\"name\":");
@@ -212,6 +227,8 @@ function expressionKind(kind: i32): string {
     if (kind == 37) return "shared.new";
     if (kind == 38) return "atomic";
     if (kind == 41) return "string";
+    if (kind == 42) return "function.value";
+    if (kind == 43) return "call.indirect";
     return "json";
 }
 
@@ -259,6 +276,10 @@ function expression(node: i32): void {
     if (kind == 5 || kind == 24) optionalId("local", word(9, node, 12));
     else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41) {
         if ((kind == 9 || kind == 34) && a > 0) optionalId("callee", a);
+        nodeList("args", b, false);
+    } else if (kind == 42) optionalId("function", a);
+    else if (kind == 43) {
+        optionalId("target", a);
         nodeList("args", b, false);
     } else if (kind == 13 || kind == 20) nodeList("items", a, true);
     else if (kind == 10 || kind == 11 || kind == 12 || kind == 22) {
@@ -369,6 +390,7 @@ function operation(row: i32): void {
     else if (kind == 9) output("effect");
     else if (kind == 10) output("drop");
     else if (kind == 12) output("cancel.drop");
+    else if (kind == 13) output("call.indirect");
     else output(statementKind(subject));
     output("\",\"at\":");
     location(word(12, row, 2));
@@ -385,13 +407,14 @@ function operation(row: i32): void {
         else optionalId("local", subject);
         if (kind == 4 || kind == 5) {
             output(",\"mode\":\"");
-            if (a < 0 || (a > 0 && parameterExclusive(a))) output("write");
+            if (exclusiveAccess(a)) output("write");
             else output("read");
             output("\"");
             if (kind == 5) optionalId("loan", word(12, row, 8));
         }
     } else if (kind == 7) optionalId("value", subject);
     else if (kind == 8) optionalId("callee", subject);
+    else if (kind == 13) optionalId("value", subject);
     else if (kind == 9) {
         output(",\"effect\":\"");
         outputEffect(subject);
@@ -463,7 +486,8 @@ function signature(fn: i32): void {
     outputNumber(fn);
     output(",\"name\":");
     const receiver = dropReceiver(fn);
-    if (receiver == 0) quotedToken(functionName(fn));
+    if (anonymousFunction(fn)) output("\"<anonymous>\"");
+    else if (receiver == 0) quotedToken(functionName(fn));
     else {
         output("\"");
         outputToken(aggregateName(receiver));

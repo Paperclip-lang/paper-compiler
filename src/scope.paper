@@ -40,6 +40,17 @@ export function findLocal(token: i32): i32 {
     return 0;
 }
 
+export function rejectCapture(token: i32): void {
+    const floor = word(0, 9, 1);
+    if (floor == 0) return;
+    for (let row = state(7); row >= floor; row--) {
+        const current = localName(row);
+        if ((current == 0 && tokenText(token, "this")) || (current != 0 && sameToken(token, current))) {
+            tokenError(token, "function literals cannot capture outer locals; pass the value as an argument");
+        }
+    }
+}
+
 export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i32 {
     if (token != 0 && (counterKind(token) >= 0 || concurrencyName(token))) tokenError(token, "reserved local name");
     for (let row = floor + 1; row <= size(8); row++) {

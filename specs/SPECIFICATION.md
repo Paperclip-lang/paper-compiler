@@ -143,6 +143,32 @@ An optional `default` handles a selector for which no case matches. It may appea
 
 Each clause has its own lexical scope. Leaving it releases owned values in that scope, including on fallthrough. `break` exits the nearest enclosing switch or loop. `continue` targets the nearest enclosing loop. A string selector is borrowed or held by an owned temporary during dispatch. Its borrow or temporary ends before the selected body executes.
 
+### 2.5 Function values
+
+A synchronous function can be stored in a binding, passed as an argument or returned from a function. A function value can refer to a named function, including an imported function, or use one of these literal forms.
+
+```typescript
+function apply(f: (value: i32) => i32, value: i32): i32 {
+    return f(value);
+}
+
+function main(): void {
+    const double = function (value: i32): i32 { return value * 2; };
+    const increment = (value: i32) => value + 1;
+    const decrement = (value: i32): i32 => { return value - 1; };
+    print(apply(double, 20));
+    print(apply(increment, 20));
+    print(apply(decrement, 20));
+    print(apply(value => value * 3, 20));
+}
+```
+
+A function type has the form `(ParameterTypes) => ResultType`. Parameter names are optional in types. Compatibility requires identical parameter and result types and identical ownership transfer for managed parameters. A literal can infer its parameter types from an expected function type and its result from an expected result type or its body. The single-parameter spelling `value => expression` requires an expected function type. An expression body supplies the result directly. A block body uses explicit `return` for a non-void result.
+
+The callee is evaluated before its arguments, which are evaluated from left to right. Borrowing and `move` follow the same rules as named calls. An indirect call takes the union of effects and parameter access requirements of all functions used as values with that signature in the program, including where the compiler cannot narrow the call to a single target.
+
+The current implementation supports non-capturing literals. Refer to an outer value by passing it as a parameter. Async, thread and extern declarations use their dedicated call mechanisms. Function values cannot take concurrency handles as parameters.
+
 ## 3. Type system and inference
 
 ### 3.1 Built-in types

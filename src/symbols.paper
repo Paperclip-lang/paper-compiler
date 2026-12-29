@@ -3,7 +3,7 @@ import { managerType, managerKind, counterKind } from "./domains";
 import { word, store, fileCount, openImport } from "./platform";
 import { append, size } from "./table";
 import { lex, tokenKind, tokenByte, tokenText, stringToken, tokenError, tokenStart, tokenEnd, firstToken, sameToken, digit } from "./lexer";
-import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced } from "./cursor";
+import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced, closingToken } from "./cursor";
 
 // Table 3 holds imports (module, source module, name token, alias token).
 // Table 4 holds functions (name, module, export, signature, result, parameters, arity,
@@ -100,6 +100,14 @@ export function magnitude(token: i32): u64 {
     return amount;
 }
 
+// Table 25 stores literal bodies and address-taken functions. Table 26
+// stores linked parameter lists for structural function types.
+export function literalFunction(token: i32): i32 { return word(1, token, 6); }
+export function anonymousFunction(fn: i32): bool { return word(25, fn, 0) != 0; }
+export function expressionBody(fn: i32): bool { return word(25, fn, 0) == 2; }
+export function literalEnd(fn: i32): i32 { return word(25, fn, 1); }
+export function setLiteralEnd(fn: i32, end: i32): void { store(25, fn, 1, end); }
+
 export function functionName(id: i32): i32 { return word(4, id, 0); }
 export function functionFile(id: i32): i32 { return word(4, id, 1); }
 export function functionResult(id: i32): i32 { return word(4, id, 4); }
@@ -128,6 +136,13 @@ export function aggregateKind(ty: i32): i32 {
     if (ty <= 14 || temporal(ty) || managerType(ty)) return 0;
     return word(6, ty - 14, 0);
 }
+export function callable(ty: i32): bool { return aggregateKind(ty) == 11; }
+export function callableParameters(ty: i32): i32 { return firstField(ty); }
+export function callableNext(param: i32): i32 { return word(26, param, 2); }
+export function callableInput(param: i32): i32 { return word(26, param, 0); }
+export function callableConsumes(param: i32): bool { return word(26, param, 1) != 0; }
+export function callableTarget(ty: i32): i32 { return word(6, ty - 14, 12); }
+export function nextCallableTarget(fn: i32): i32 { return word(25, fn, 3); }
 export function promiseType(ty: i32): bool { return aggregateKind(ty) == 5; }
 export function channelType(ty: i32): bool { return aggregateKind(ty) == 6; }
 export function threadType(ty: i32): bool { return aggregateKind(ty) == 10; }
@@ -180,7 +195,7 @@ export function findField(ty: i32, token: i32): i32 {
 
 function directFunction(file: i32, token: i32, exported: bool): i32 {
     for (let i = 1; i <= size(4); i++) {
-        if (dropReceiver(i) == 0 && functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
+        if (!anonymousFunction(i) && dropReceiver(i) == 0 && functionFile(i) == file && (!exported || word(4, i, 2) != 0) && sameToken(token, functionName(i))) return i;
     }
     return 0;
 }
@@ -422,7 +437,105 @@ export function containerType(kind: i32, item: i32, count: i32, token: i32): i32
     return row + 14;
 }
 
-export function readType(allowVoid: bool): i32 {
+function addCallableInput(ty: i32, consumes: bool, tail: i32): i32 {
+    const row = word(0, 9, 0) + 1;
+    store(0, 9, 0, row);
+    store(26, row, 0, ty);
+    if (consumes && managed(ty)) store(26, row, 1, 1);
+    if (tail != 0) store(26, tail, 2, row);
+    return row;
+}
+
+function sameCallableInputs(left: i32, right: i32): bool {
+    let a = left;
+    let b = right;
+    while (a != 0 && b != 0) {
+        if (callableInput(a) != callableInput(b) || callableConsumes(a) != callableConsumes(b)) return false;
+        a = callableNext(a);
+        b = callableNext(b);
+    }
+    return a == b;
+}
+
+function callableType(token: i32, inputs: i32, result: i32): i32 {
+    for (let row = 1; row <= size(6); row++) {
+        const ty = row + 14;
+        if (callable(ty) && element(ty) == result && sameCallableInputs(inputs, callableParameters(ty))) return ty;
+    }
+    const row = append(6);
+    store(6, row, 0, 11);
+    store(6, row, 1, token);
+    store(6, row, 3, result);
+    store(6, row, 5, inputs);
+    let index = 0;
+    for (let param = inputs; param != 0; param = callableNext(param)) {
+        store(26, param, 3, row + 14);
+        store(26, param, 4, index);
+        index++;
+    }
+    return row + 14;
+}
+
+export function callableAccessTarget(mode: i32): i32 {
+    return callableTarget(word(26, -mode - 1, 3));
+}
+
+export function callableAccessParameter(fn: i32, mode: i32): i32 {
+    return parameter(fn, word(26, -mode - 1, 4));
+}
+
+export function exclusiveAccess(mode: i32): bool {
+    if (mode >= 0) return mode != 0 && parameterExclusive(mode);
+    if (mode == -1) return true;
+    for (let fn = callableAccessTarget(mode); fn != 0; fn = nextCallableTarget(fn)) {
+        if (parameterExclusive(callableAccessParameter(fn, mode))) return true;
+    }
+    return false;
+}
+
+export function functionValueType(fn: i32, token: i32): i32 {
+    const cached = word(25, fn, 2);
+    if (cached != 0) return cached;
+    if (functionAsync(fn) || functionThread(fn) || libraryName(fn) != 0) {
+        tokenError(token, "async, thread and extern functions cannot be used as function values");
+    }
+    let inputs = 0;
+    let tail = 0;
+    for (let i = 0; i < arity(fn); i++) {
+        const param = parameter(fn, i);
+        const ty = parameterType(param);
+        if (handleType(ty)) tokenError(token, "function values cannot take handles as parameters");
+        tail = addCallableInput(ty, parameterConsumes(param), tail);
+        if (inputs == 0) inputs = tail;
+    }
+    const ty = callableType(token, inputs, functionResult(fn));
+    store(25, fn, 2, ty);
+    store(25, fn, 3, callableTarget(ty));
+    store(6, ty - 14, 12, fn);
+    return ty;
+}
+
+function readCallableType(token: i32): i32 {
+    let inputs = 0;
+    let tail = 0;
+    while (!at(")")) {
+        const consumes = accept("move");
+        const start = cursor();
+        if (tokenText(start + 1, ":")) { name(); need(":"); }
+        const ty = readType(false);
+        if (handleType(ty)) tokenError(start, "function values cannot take handles as parameters");
+        tail = addCallableInput(ty, consumes, tail);
+        if (inputs == 0) inputs = tail;
+        if (!accept(",")) break;
+    }
+    need(")");
+    need("=>");
+    const result = readType(true);
+    if (handleType(result)) tokenError(token, "handles cannot be returned");
+    return callableType(token, inputs, result);
+}
+
+function readNamedType(): i32 {
     const token = name();
     let ty = builtin(token);
     let kind = sharedKind(token);
@@ -443,6 +556,18 @@ export function readType(allowVoid: bool): i32 {
         ty = findType(currentFile(), token);
         if (ty == 0) tokenError(token, "unknown or unsupported type");
     }
+    return ty;
+}
+
+export function readType(allowVoid: bool): i32 {
+    const token = cursor();
+    let ty = 0;
+    if (accept("(")) {
+        const close = closingToken(token, "(", ")");
+        if (close != 0 && tokenText(close + 1, "=>")) return readCallableType(token);
+        ty = readType(allowVoid);
+        need(")");
+    } else ty = readNamedType();
     if (ty == 0 && !allowVoid) tokenError(token, "void is only valid as a function result");
     while (accept("[")) {
         if (ty == 0 || handleType(ty)) tokenError(token, "arrays cannot contain void or handles");
@@ -507,6 +632,41 @@ function readFields(ty: i32): void {
     store(6, row, 5, first);
 }
 
+function readParameters(id: i32, hint: i32, single: bool): void {
+    if (!single) need("(");
+    let expected = 0;
+    if (callable(hint)) expected = callableParameters(hint);
+    const start = size(5) + 1;
+    let count = 0;
+    while (!at(")") || single) {
+        const consumes = !single && accept("move");
+        const token = name();
+        for (let i = 0; i < count; i++) {
+            if (sameToken(token, parameterName(start + i))) tokenError(token, "duplicate parameter");
+        }
+        let ty = 0;
+        if (!single && accept(":")) ty = readType(false);
+        else if (expected != 0) ty = callableInput(expected);
+        else tokenError(token, "expected a parameter type");
+        if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
+        if (linearHandle(ty)) tokenError(token, "linear handles cannot be passed as arguments");
+        if (sharedType(ty) && consumes) tokenError(token, "synchronization parameters share their handle");
+        if (functionThread(id) && (managed(ty) || channelType(ty))) tokenError(token, "thread parameters require copyable data or synchronization handles");
+        if (channelType(ty) && (!functionAsync(id) || consumes)) tokenError(token, "channel parameters require an async function and retain their own endpoint");
+        if (functionAsync(id) && managed(ty) && !consumes) tokenError(token, "async functions cannot capture borrowed parameters; use a move parameter");
+        const param = append(5);
+        store(5, param, 0, token);
+        store(5, param, 1, ty);
+        if (consumes && managed(ty)) store(5, param, 2, 1);
+        expected = callableNext(expected);
+        count++;
+        if (single || !accept(",")) break;
+    }
+    if (!single) need(")");
+    store(4, id, 5, start);
+    store(4, id, 6, count);
+}
+
 function readSignature(id: i32): void {
     const receiver = dropReceiver(id);
     if (receiver != 0) {
@@ -518,31 +678,7 @@ function readSignature(id: i32): void {
     }
     seek(word(4, id, 3));
     setFile(functionFile(id));
-    need("(");
-    const start = size(5) + 1;
-    let count = 0;
-    while (!at(")")) {
-        const consumes = accept("move");
-        const token = name();
-        for (let i = 0; i < count; i++) {
-            if (sameToken(token, parameterName(start + i))) tokenError(token, "duplicate parameter");
-        }
-        need(":");
-        const param = append(5);
-        store(5, param, 0, token);
-        const ty = readType(false);
-        if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
-        if (linearHandle(ty)) tokenError(token, "linear handles cannot be passed as arguments");
-        if (sharedType(ty) && consumes) tokenError(token, "synchronization parameters share their handle");
-        if (functionThread(id) && (managed(ty) || channelType(ty))) tokenError(token, "thread parameters require copyable data or synchronization handles");
-        if (channelType(ty) && (!functionAsync(id) || consumes)) tokenError(token, "channel parameters require an async function and retain their own endpoint");
-        if (functionAsync(id) && managed(ty) && !consumes) tokenError(token, "async functions cannot capture borrowed parameters; use a move parameter");
-        store(5, param, 1, ty);
-        if (consumes && managed(ty)) store(5, param, 2, 1);
-        count++;
-        if (!accept(",")) break;
-    }
-    need(")");
+    readParameters(id, -1, false);
     let result = -1;
     if (accept(":") && !accept("auto")) result = readType(true);
     if (functionAsync(id) && promiseType(result)) result = element(result);
@@ -550,8 +686,6 @@ function readSignature(id: i32): void {
     if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     store(4, id, 4, result);
-    store(4, id, 5, start);
-    store(4, id, 6, count);
     if (libraryName(id) != 0) {
         if (result != 0 && result != 1 && !numeric(result)) tokenError(functionName(id), "extern result requires a C ABI scalar");
         need("from");
@@ -571,6 +705,28 @@ function readSignature(id: i32): void {
     }
 }
 
+export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool): i32 {
+    const fn = append(4);
+    store(1, token, 6, fn);
+    store(4, fn, 0, token);
+    store(4, fn, 1, currentFile());
+    store(25, fn, 0, 1);
+    readParameters(fn, hint, single);
+    let result = -1;
+    if (callable(hint)) result = element(hint);
+    if (!single && accept(":")) {
+        if (accept("auto")) result = -1;
+        else result = readType(true);
+    }
+    if (handleType(result)) tokenError(token, "handles cannot be returned");
+    if (arrow) need("=>");
+    if (arrow && !at("{")) store(25, fn, 0, 2);
+    else if (!at("{")) need("{");
+    store(4, fn, 4, result);
+    store(4, fn, 7, cursor());
+    return fn;
+}
+
 export function resolveSignatures(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
         if (jsonRecord(ty) == 0 && (aggregateKind(ty) == 1 || aggregateKind(ty) == 3)) readFields(ty);
@@ -584,7 +740,7 @@ export function resolveSignatures(): void {
 
 export function entryFunction(): i32 {
     for (let id = 1; id <= size(4); id++) {
-        if (functionFile(id) == 0 && tokenText(functionName(id), "main")) {
+        if (!anonymousFunction(id) && functionFile(id) == 0 && tokenText(functionName(id), "main")) {
             const result = functionResult(id);
             if (arity(id) != 0 || (result != 0 && result != 4) || libraryName(id) != 0) {
                 tokenError(functionName(id), "main must take no parameters and return void or i32");

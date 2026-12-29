@@ -7,11 +7,11 @@ import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } 
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
 import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
-import { aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
+import { callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
-import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, keepFlow, callFlow, effectFlow, dropFlow } from "./ownership";
+import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
 
 export function cType(ty: i32): void {
@@ -82,7 +82,13 @@ function temporary(node: i32): void {
 function borrowsArgument(node: i32, index: i32, arg: i32): bool {
     if (!managed(nodeType(arg))) return false;
     const fn = nodeA(node);
-    if ((nodeKind(node) == 9 || nodeKind(node) == 34) && fn > 0) return !parameterConsumes(parameter(fn, index));
+    const kind = nodeKind(node);
+    if ((kind == 9 || kind == 34) && fn > 0) return !parameterConsumes(parameter(fn, index));
+    if (kind == 43) {
+        let param = callableParameters(nodeType(fn));
+        for (let i = 0; i < index; i++) param = callableNext(param);
+        return !callableConsumes(param);
+    }
     return true;
 }
 
@@ -97,7 +103,8 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
     }
-    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41) {
+    if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43) {
+        if (kind == 43) collectTemporaries(nodeA(node));
         let index = 0;
         for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
             if (borrowsArgument(node, index, arg)) temporary(arg);
@@ -442,9 +449,24 @@ function stringCall(node: i32): void {
 }
 
 function cCall(node: i32): void {
-    const fn = nodeA(node);
+    const indirect = nodeKind(node) == 43;
+    let fn = nodeA(node);
     const args = nodeB(node);
+    let signature = 0;
+    let input = 0;
     output("({");
+    if (indirect) {
+        const callee = fn;
+        fn = 0;
+        signature = nodeType(callee);
+        input = callableParameters(signature);
+        cType(signature);
+        output(" ");
+        variable("p_callee", node);
+        output("=");
+        emitExpr(callee);
+        output(";");
+    }
     let index = 0;
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         const borrows = borrowsArgument(node, index, arg);
@@ -457,10 +479,12 @@ function cCall(node: i32): void {
             emitBorrow(arg);
             let mode = 0;
             if (fn > 0 && nodeKind(node) == 9) mode = parameter(fn, index);
+            if (indirect) mode = -input - 1;
             loan = startBorrow(rootOf(arg), nodeToken(arg), mode);
         } else emitExpr(arg);
         store(9, arg, 8, loan);
         output(";");
+        input = callableNext(input);
         index++;
     }
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
@@ -513,7 +537,10 @@ function cCall(node: i32): void {
     const isClock = nodeKind(node) == 18;
     const spawns = nodeKind(node) == 34;
     if ((nodeKind(node) == 9 || spawns) && fn > 0) callFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
-    if (isClock) {
+    if (indirect) {
+        indirectCallFlow(node, signature, effectDomain(ambientDomain()), nodeToken(node));
+        variable("p_callee", node);
+    } else if (isClock) {
         if (fn == 3) output("P_time_");
         else output("P_duration_");
         outputToken(nodeToken(node));
@@ -537,7 +564,7 @@ function cCall(node: i32): void {
     if (spawns) {
         runtimeSite(nodeToken(node));
         if (args != 0) output(",");
-    } else if (domainsEnabled() && nodeKind(node) == 9 && fn > 0) {
+    } else if (domainsEnabled() && (indirect || (nodeKind(node) == 9 && fn > 0))) {
         emitHome(ambientDomain());
         if (args != 0) output(",");
     }
@@ -860,7 +887,8 @@ export function emitExpr(node: i32): void {
             emitExpr(nodeA(node));
         }
         output(")");
-    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41) cCall(node);
+    } else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 43) cCall(node);
+    else if (kind == 42) variable("p_fn", nodeA(node));
     else if (kind == 40) outputNumber(nodeA(node));
     else if (kind == 17) { output("P_math_"); outputToken(token); }
     else if (kind == 10 && domainsEnabled() && domainAddressable(node)) domainRead(node);
@@ -1227,6 +1255,30 @@ function emitAggregate(ty: i32, origin: i32): void {
         output("typedef PaperSequence *");
         cType(ty);
         output(";\n");
+        store(6, row, 7, 2);
+        return;
+    }
+    if (aggregateKind(ty) == 11) {
+        const result = element(ty);
+        const first = callableParameters(ty);
+        emitAggregate(result, token);
+        for (let param = first; param != 0; param = callableNext(param)) {
+            emitAggregate(callableInput(param), token);
+        }
+        output("typedef ");
+        cType(result);
+        output(" (*");
+        cType(ty);
+        output(")(");
+        if (domainsEnabled()) output("PaperDomain *");
+        else if (first == 0) output("void");
+        for (let param = first; param != 0; param = callableNext(param)) {
+            if (param != first || domainsEnabled()) output(",");
+            cType(callableInput(param));
+        }
+        output(");\n");
+        store(6, row, 8, 8);
+        store(6, row, 9, 8);
         store(6, row, 7, 2);
         return;
     }

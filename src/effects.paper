@@ -2,7 +2,7 @@ import { word, store, output, startDiagnostic, endDiagnostic } from "./platform"
 import { size } from "./table";
 import { tokenFile, tokenStart, outputToken } from "./lexer";
 import { functionName, functionResult, functionThread, functionAsync, functionLocal, functionPure, libraryName,
-         parameterExclusive, managed, promiseType, channelType, threadType, sharedType, aggregateKind,
+         exclusiveAccess, managed, promiseType, channelType, threadType, sharedType, aggregateKind,
          classDrop, element, length, firstField, fieldType } from "./symbols";
 import { managerType } from "./domains";
 
@@ -122,7 +122,7 @@ export function inferEffects(): void {
     for (let row = 1; row <= word(0, 4, 3); row++) {
         const mode = word(20, row, 1);
         let operation = 1;
-        if (mode < 0 || (mode > 0 && parameterExclusive(mode))) operation = 2;
+        if (exclusiveAccess(mode)) operation = 2;
         markEffect(word(20, row, 0), memoryEffect(operation, word(20, row, 2)));
     }
     let changed = true;

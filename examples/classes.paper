@@ -1,0 +1,37 @@
+interface PointsBalance {
+    total(): i32;
+}
+
+class PointsCard {
+    points: i32;
+
+    add(): void {
+        this.add(1);
+    }
+
+    add(amount: i32): void {
+        this.points += amount;
+    }
+
+    total(): i32 {
+        return this.points;
+    }
+}
+
+class BonusCard extends PointsCard implements PointsBalance {
+    bonus: i32;
+
+    override total(): i32 {
+        return super.total() + this.bonus;
+    }
+}
+
+function main(): void {
+    const regular = new PointsCard(10);
+    print(regular.total());
+
+    const bonus = new BonusCard(10, 3);
+    bonus.add();
+    bonus.add(5);
+    print(bonus.total());
+}

@@ -46,6 +46,8 @@ Ownership is checked on a control-flow graph. A backward analysis keeps borrows 
 
 Classes support methods with a borrowing `this`, overload resolution by argument count and types, and single-class inheritance with `extends`. Derived classes can call base methods with `super` and initialize inherited fields first. Interfaces declare method requirements for classes to inherit through `extends` or `implements`. The compiler resolves methods statically using the receiver's class. [Class methods, inheritance and interfaces](specs/SPECIFICATION.md#27-class-methods-inheritance-and-interfaces)
 
+Run the [points card example](examples/classes.paper) with `./bin/paper run examples/classes.paper`. It prints the balances of a regular card and a bonus card, using overloaded methods and an override that calls `super`.
+
 ### Function values
 
 Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32) => x + 1` as a typed callback. Named functions can also be stored, passed and returned. Literals capture copyable locals by value and borrow managed locals until last use. Prefix a literal with `move` to transfer its managed captures into an owning closure. [Capture syntax and lifetimes](specs/SPECIFICATION.md#26-captures-and-closure-lifetimes)

@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Paperclip-lang/paperclip-paper
-          ref: 3f31ef2e452fbd6e4cfe82a22ff591884cba5cff
+          ref: 5aa26effe2d1463977f51bc529e60d1bb15aaec2
           path: paperclip-paper
           sparse-checkout: runner
           persist-credentials: false
@@ -110,10 +110,10 @@ jobs:
           tar -xzf "build/release/$ARCHIVE" -C "$RUNNER_TEMP/paper-install"
           install="$RUNNER_TEMP/paper-install/paper-linux-x64"
           test -z "$(find "$install" -type f -name '*.mjs' -print -quit)"
-          printf '%s\n' 'function main(): void { print(42); }' > "$RUNNER_TEMP/hello.paper"
+          printf '%s\n' 'function twice(parts: string[], n: i32): string { return `${parts[0]}${n * 2}${parts[1]}`; }' 'function main(): void { print(twice`answer ${21}`); }' > "$RUNNER_TEMP/hello.paper"
           test "$("$install/bin/paper" --version)" = "Paper $(cat "$install/VERSION")"
           "$install/bin/paper" check "$RUNNER_TEMP/hello.paper"
-          test "$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")" = 42
+          test "$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")" = 'answer 42'
           "$install/bin/paper" build "$install/examples/network/http-client.paper" -o "$RUNNER_TEMP/http-client"
 
       - uses: actions/upload-artifact@v4
@@ -158,11 +158,14 @@ jobs:
           $version = (Get-Content -Raw (Join-Path $install 'VERSION')).Trim()
           if ((& $paper --version) -ne "Paper $version" -or $LASTEXITCODE) { throw 'Incorrect Paper version' }
           $hello = Join-Path $env:RUNNER_TEMP 'hello.paper'
-          'function main(): void { print(42); }' | Set-Content -LiteralPath $hello -Encoding ascii
+          @(
+            'function twice(parts: string[], n: i32): string { return `${parts[0]}${n * 2}${parts[1]}`; }'
+            'function main(): void { print(twice`answer ${21}`); }'
+          ) | Set-Content -LiteralPath $hello -Encoding ascii
           & $paper check $hello
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((& $paper run $hello) -ne '42' -or $LASTEXITCODE) { throw 'Paper run smoke test failed' }
-          if ((& (Join-Path $install 'bin/paper.cmd') run $hello) -ne '42' -or $LASTEXITCODE) {
+          if ((& $paper run $hello) -ne 'answer 42' -or $LASTEXITCODE) { throw 'Paper run smoke test failed' }
+          if ((& (Join-Path $install 'bin/paper.cmd') run $hello) -ne 'answer 42' -or $LASTEXITCODE) {
             throw 'Paper launcher smoke test failed'
           }
           & $paper build (Join-Path $install 'examples/network/http-client.paper') -o (Join-Path $env:RUNNER_TEMP 'http-client.exe')

@@ -41,7 +41,7 @@ function bootstrap(args) {
   try {
     const bridgeFlags = windows ? ["-Wl,--export-all-symbols"] : ["-fPIC"];
     run(clang, [...common, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-shared", ...bridgeFlags,
-      join(runtime, "bootstrap.c"), "-o", join(staging, bridge)]);
+      ...["bootstrap.c", "json.c", "memory.c"].map(file => join(runtime, file)), "-lm", "-o", join(staging, bridge)]);
     if (windows) {
       // The Paper FFI declarations use the same explicit filename on both hosts.
       // LoadLibraryW accepts that filename for a PE DLL.

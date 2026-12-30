@@ -98,6 +98,17 @@ Declare `Mutex<T>`, `RwLock<T>` and `Atomic<T>` with `const` constructor binding
 
 Native builds automatically link the synchronization runtime from `paper-lang` at `28c398f`. For manual linking, include `runtime/synchronization.c` and pass `-pthread` on Linux. Windows uses CRT threads and SRW locks.
 
+### Installed packages
+
+Run `paperclip install` to populate `paper_modules/`, then use the package name in a normal import.
+
+```typescript
+import { fetch } from "@network/fetch";
+import { fetchAsync } from "@network/fetch/async";
+```
+
+For a bare import, Paper first looks for a source file beside the importing module and then at the project root. The root is the nearest enclosing directory containing `paperclip.json`, with the entry file's directory as the fallback. Paper then searches `paper_modules/` from the importing module's directory upwards. A package's `paperclip.json` maps its public imports through `exports`, or `main` for the root import when `exports` is absent. Explicit `./` and `../` imports resolve relative to the importing file.
+
 ### Standard library
 
 Use `import { Math, console, Time, Instant, Duration } from "std";` or import from an individual module. Named imports support aliases.

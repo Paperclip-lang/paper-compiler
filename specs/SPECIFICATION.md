@@ -1084,6 +1084,12 @@ A module can expose a method by exporting an ordinary function whose first param
 Built-in members and declared fields take precedence. Imported extensions can share a method name for different receiver types. A call matching two distinct imported functions is a compile-time error. Extension imports are local to the importing module and do not install any global runtime methods.
 
 
+### 17.2 Paperclip package resolution
+
+Bare specifiers such as `helper`, `@network/fetch` and `@network/fetch/async` resolve statically. First try a source file relative to the importer, then relative to the nearest enclosing `paperclip.json` or the entry file's directory if no manifest exists. Then search ancestor directories for `paper_modules/`. Scoped names consume their first two path components as the package name. Explicit relative imports search from the importer only. Standard imports retain their own namespace.
+
+In a package manifest, `exports["."]` names the root entry and `exports["./subpath"]` names a public subpath. When `exports` exists, missing entries are errors. Without it, the root uses `main` or `index.paper`, and subpaths resolve as source files within the package. Entry paths must start with `./` and stay inside the package after canonicalization. A manifestless module may be a source file in `paper_modules/` or an `index.paper` inside a package directory. The compiler canonicalizes resolved paths before assigning module identities.
+
 ## 18. Implementation roadmap
 
 ### Stage A — semantics and native compiler baseline

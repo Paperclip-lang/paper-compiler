@@ -610,10 +610,6 @@ function readImport(): void {
         need(";");
         return;
     }
-    if (tokenByte(path, 1) != 46 ||
-        !(tokenByte(path, 2) == 47 || (tokenByte(path, 2) == 46 && tokenByte(path, 3) == 47))) {
-        tokenError(path, "expected a relative Paper module path");
-    }
     const target = openImport(currentFile(), tokenStart(path) + 1, tokenEnd(path) - 1);
     for (let row = begin; row <= size(3); row++) store(3, row, 1, target);
     need(";");

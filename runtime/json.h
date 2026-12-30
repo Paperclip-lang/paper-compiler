@@ -3,6 +3,8 @@
 
 #include "memory.h"
 
+enum PaperJsonKind { JSON_NULL, JSON_BOOLEAN, JSON_NUMBER, JSON_STRING, JSON_ARRAY, JSON_OBJECT };
+
 typedef struct { PaperSequence *text; } JsonValue;
 
 typedef struct {

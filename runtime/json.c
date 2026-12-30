@@ -10,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { JSON_NULL, JSON_BOOLEAN, JSON_NUMBER, JSON_STRING, JSON_ARRAY, JSON_OBJECT };
 enum { JSON_MAX_DEPTH = 128, JSON_CHUNK = 512 };
 
 typedef struct {

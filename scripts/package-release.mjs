@@ -1,12 +1,12 @@
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTarget, buildDirectory, executableSuffix, run, windowsTarget } from "../bin/host.mjs";
 import { bundledWindowsOpenSsl } from "../bin/openssl.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-function packageRelease(target) {
+function packageRelease(target, runnerSource) {
   const windows = target === windowsTarget;
   const name = windows ? "paper-windows-x64" : "paper-linux-x64";
   const archive = name + (windows ? ".zip" : ".tar.gz");
@@ -16,7 +16,7 @@ function packageRelease(target) {
   try {
     const packageRoot = join(staging, name);
     mkdirSync(packageRoot);
-    for (const directory of ["bin", "runtime", "examples", "specs"]) {
+    for (const directory of ["runtime", "examples", "specs"]) {
       cpSync(join(root, directory), join(packageRoot, directory), { recursive: true });
     }
     for (const file of ["README.md", "LICENSE"]) {
@@ -30,9 +30,14 @@ function packageRelease(target) {
     for (const file of [compiler, "libpaper-bootstrap.so", ...(windows ? ["libpaper-bootstrap.dll"] : [])]) {
       copyFileSync(join(from, file), join(into, file));
     }
+    const bin = join(packageRoot, "bin");
+    const runner = join(bin, "paper" + executableSuffix(target));
+    mkdirSync(bin);
+    run(process.execPath, [join(root, "bin", "paper.mjs"), "build", runnerSource, "--target", target, "-O2", "-o", runner]);
+    writeFileSync(join(packageRoot, "VERSION"), (process.env.PAPER_RELEASE_VERSION ?? "dev").replace(/^v(?=\d)/, "") + "\n");
     if (!windows) {
       chmodSync(join(into, compiler), 0o755);
-      chmodSync(join(packageRoot, "bin", "paper"), 0o755);
+      chmodSync(runner, 0o755);
     }
 
     if (windows) {
@@ -45,7 +50,8 @@ function packageRelease(target) {
       copyFileSync(join(root, "third_party", "openssl", "LICENSE.txt"), join(prefix, "LICENSE.txt"));
     }
 
-    if (windows) run("zip", ["-qr", archive, name], { cwd: staging });
+    if (windows && process.platform === "win32") run("tar.exe", ["-a", "-cf", archive, name], { cwd: staging });
+    else if (windows) run("zip", ["-qr", archive, name], { cwd: staging });
     else run("tar", ["-czf", archive, name], { cwd: staging });
     const destination = join(release, archive);
     renameSync(join(staging, archive), destination);
@@ -56,8 +62,11 @@ function packageRelease(target) {
 }
 
 try {
-  if (process.argv.length !== 3) throw new Error("usage: node scripts/package-release.mjs <target>");
-  packageRelease(assertTarget(process.argv[2]));
+  if (process.argv.length < 3 || process.argv.length > 4) {
+    throw new Error("usage: node scripts/package-release.mjs <target> [runner/main.paper]");
+  }
+  const runnerSource = process.argv[3] ? resolve(process.argv[3]) : join(root, "../paperclip-paper/runner/main.paper");
+  packageRelease(assertTarget(process.argv[2]), runnerSource);
 } catch (error) {
   console.error("paper: " + error.message);
   process.exitCode = 1;

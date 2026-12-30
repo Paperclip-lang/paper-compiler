@@ -253,6 +253,10 @@ Native builds link the network runtime automatically. For manual C or LLVM linki
 
 Bodies preserve their bytes. The parser supports `Content-Length`, chunked bodies and client responses delimited by EOF. It limits received headers to 64 KiB and buffered bodies to 16 MiB. A malformed message sets `error`; a client response with an error has `status == 0`. Socket failures use the network runtime's source-located diagnostics. Each connection carries one exchange.
 
+#### Async client requests
+
+Use `getAsync(url)`, `requestAsync(method, url, body?, headers?)` or `getStreamAsync(url, headers?)` inside an async function. The first two await a buffered response. The streaming variant awaits only the headers and returns a body stream for `pipe`. Request and response I/O runs on a worker while the Paper executor can run other tasks. Cancelling an HTTP task waits for the native operation to finish and releases its result.
+
 #### Streaming HTTP bodies
 
 - Download with `http.getStream(url, headers?)`. Check the status and `error` on the returned `HttpStreamResponse`, then use `await pipe(response.body, io.openWrite(path))`.

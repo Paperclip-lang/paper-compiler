@@ -10,6 +10,16 @@ export function enableHttp(): void {
     enableNet();
 }
 
+export function httpAsyncEnabled(): bool { return word(0, 17, 6) != 0; }
+export function enableHttpAsync(): void { store(0, 17, 6, 1); }
+
+export function httpOperation(op: i32): i32 {
+    if (op == 11) return 1;
+    if (op == 12) return 2;
+    if (op == 13) return 6;
+    return op;
+}
+
 export function httpStreamEnabled(): bool { return word(0, 17, 5) != 0; }
 
 export function enableHttpStream(token: i32): i32 {
@@ -80,6 +90,9 @@ export function httpMethod(token: i32): i32 {
     if (tokenText(token, "readResponse")) return 8;
     if (tokenText(token, "readRequestStream")) return 9;
     if (tokenText(token, "respondStream")) return 10;
+    if (tokenText(token, "getAsync")) return 11;
+    if (tokenText(token, "requestAsync")) return 12;
+    if (tokenText(token, "getStreamAsync")) return 13;
     return 0;
 }
 
@@ -93,5 +106,8 @@ export function httpSymbol(op: i32): string {
     if (op == 7) return "P_http_open_request";
     if (op == 8) return "P_http_read_response";
     if (op == 9) return "P_http_read_request_stream";
-    return "P_http_respond_stream";
+    if (op == 10) return "P_http_respond_stream";
+    if (op == 11) return "P_http_get_async";
+    if (op == 12) return "P_http_request_async";
+    return "P_http_get_stream_async";
 }

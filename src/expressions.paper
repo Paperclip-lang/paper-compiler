@@ -1,6 +1,6 @@
 import { ioRecord, ioMethod, ensureIoType, enableIoAsync } from "./io";
 import { enableBytes, bytesMethod, bytesNumberType, bytesWriting } from "./bytes";
-import { enableHttp, enableHttpStream, httpMethod, httpRecord, ensureHttpType } from "./http";
+import { enableHttp, enableHttpAsync, enableHttpStream, httpOperation, httpMethod, httpRecord, ensureHttpType } from "./http";
 import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
 import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
 import { childMethod, childRecord, childStreamRecord, ensureChildResult, ensureChildStream, enableChildProcessAsync } from "./child_process";
@@ -709,7 +709,13 @@ function networkCall(op: i32, token: i32): i32 {
     return make(48, result, token, op, first);
 }
 
-function httpStreamCall(op: i32, token: i32): i32 {
+function httpNode(code: i32, result: i32, token: i32, first: i32): i32 {
+    if (code >= 11) return make(51, containerType(5, result, 0, token), token, code, first);
+    return make(51, result, token, code, first);
+}
+
+function httpStreamCall(code: i32, token: i32): i32 {
+    const op = httpOperation(code);
     const stream = enableHttpStream(token);
     need("(");
     let firstType = 14;
@@ -732,11 +738,17 @@ function httpStreamCall(op: i32, token: i32): i32 {
     let result = stream;
     if (op == 6 || op == 8) result = ensureHttpType(4, token);
     if (op == 9) result = ensureHttpType(3, token);
-    return make(51, result, token, op, first);
+    return httpNode(code, result, token, first);
 }
 
-function httpCall(op: i32, token: i32): i32 {
-    if (op >= 6) return httpStreamCall(op, token);
+function httpCall(code: i32, token: i32): i32 {
+    if (code >= 11) {
+        requireAsync(token, "async HTTP methods require an async function");
+        enableSynchronization();
+        enableHttpAsync();
+    }
+    const op = httpOperation(code);
+    if (op >= 6) return httpStreamCall(code, token);
     enableHttp();
     need("(");
     let firstType = 14;
@@ -763,7 +775,7 @@ function httpCall(op: i32, token: i32): i32 {
     if (op == 1 || op == 2) result = ensureHttpType(2, token);
     else if (op == 3) result = ensureHttpType(1, token);
     else if (op == 5) result = 14;
-    return make(51, result, token, op, first);
+    return httpNode(code, result, token, first);
 }
 
 function bytesCall(op: i32, token: i32): i32 {

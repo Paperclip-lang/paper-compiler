@@ -1,6 +1,6 @@
 import { ioEnabled, ioAsyncEnabled, ioRecord, ioSymbol } from "./io";
 import { bytesEnabled, bytesWriting, bytesNumberName, bytesBigEndian } from "./bytes";
-import { httpEnabled, httpStreamEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
+import { httpEnabled, httpAsyncEnabled, httpOperation, httpStreamEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
 import { staticFieldCount, staticFieldType, staticFieldInitializer } from "./symbols";
 import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
 import { childRecord, childFieldName, childProcessEnabled, childProcessAsync, childStreamRecord, childStreamType } from "./child_process";
@@ -725,9 +725,10 @@ function networkCall(node: i32): void {
 }
 
 function emitHttpCall(node: i32): void {
-    const op = nodeA(node);
+    const code = nodeA(node);
+    const op = httpOperation(code);
     if (op == 8) writeSlot(rootOf(nodeB(node)), nodeToken(node));
-    output(httpSymbol(op));
+    output(httpSymbol(code));
     output("(");
     let count = 0;
     for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
@@ -742,7 +743,10 @@ function emitHttpCall(node: i32): void {
         }
     }
     if ((op == 6 && count == 1) || ((op == 7 || op == 10) && count == 2)) output("NULL,");
-    if (managed(nodeType(node))) {
+    if (code >= 11) {
+        variable("p_async_drop", element(nodeType(node)));
+        output(",");
+    } else if (managed(nodeType(node))) {
         emitHome(ambientDomain());
         output(",");
     }
@@ -1317,6 +1321,7 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
     }
     if (kind == 51) {
         if (nodeA(node) != 5) effectFlow(2, token);
+        if (nodeA(node) >= 11) effectFlow(0, token);
         effectFlow(memoryEffect(1, 2), token);
         if (managed(ty)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
     }
@@ -2349,6 +2354,7 @@ export function preamble(entry: i32): void {
     if (netEnabled()) output("#define P_NET 1\n");
     if (httpEnabled()) output("#define P_HTTP 1\n");
     if (httpStreamEnabled()) output("#define P_HTTP_STREAM 1\n");
+    if (httpAsyncEnabled()) output("#define P_HTTP_ASYNC 1\n");
     if (bytesEnabled()) output("#define P_BYTES 1\n");
     if (ioEnabled()) output("#define P_IO 1\n");
     if (ioAsyncEnabled()) output("#define P_IO_ASYNC 1\n");

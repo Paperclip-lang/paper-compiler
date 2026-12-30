@@ -423,14 +423,20 @@ test("HTTPS verifies the peer and reuses the buffered and streaming HTTP APIs", 
         const echo = io.openWrite("https-echo.bin");
         const echoed = await pipe(result.body, echo);
         print(echoed);
+        const asyncResponse = await http.getStreamAsync("${url}/archive");
+        const asyncFile = io.openWrite("https-async.bin");
+        const asyncCount = await pipe(asyncResponse.body, asyncFile);
+        print(asyncCount);
       }
     `, "run", trusted);
     assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout, `200\n1.0.0\n${data.length}\n${data.length}\n${data.length}\n`);
+    assert.equal(run.stdout, `200\n1.0.0\n${data.length}\n${data.length}\n${data.length}\n${data.length}\n`);
     assert.deepEqual(readFileSync(join(dir, "https-download.bin")), data);
     assert.deepEqual(readFileSync(join(dir, "https-echo.bin")), data);
+    assert.deepEqual(readFileSync(join(dir, "https-async.bin")), data);
     assert.deepEqual(observed, [
       ["GET", "/metadata", "localhost"], ["GET", "/archive", "localhost"], ["PUT", "/archive", "localhost"],
+      ["GET", "/archive", "localhost"],
     ]);
 
     const check = (name, host, env) => paper(name, `
@@ -447,7 +453,64 @@ test("HTTPS verifies the peer and reuses the buffered and streaming HTTP APIs", 
     const unknownCa = await check("https-untrusted", "localhost", clean);
     assert.equal(unknownCa.status, 0, unknownCa.stderr);
     assert.match(unknownCa.stdout, /^0\n.*(?:certificate|trust roots|issuer).*\n$/i);
-    assert.equal(observed.length, 3);
+    assert.equal(observed.length, 4);
+  } finally {
+    await server.close();
+  }
+});
+
+test("async HTTP workers can wait for headers without blocking another request", async () => {
+  let pending;
+  let released = false;
+  function release() {
+    if (pending && released) {
+      pending.writeHead(200, { "Content-Length": 4 });
+      pending.end("data");
+    }
+  }
+  const server = await listen(createHttpServer((request, response) => {
+    if (request.url === "/pending") {
+      pending = response;
+      release();
+    } else {
+      released = true;
+      response.writeHead(204).end();
+      release();
+    }
+  }));
+  try {
+    const url = "http://127.0.0.1:" + server.port;
+    const run = await paper("async-http", `
+      import { getAsync, getStreamAsync, requestAsync } from "std:http";
+      import { io, pipe } from "std:io";
+      import { bytes } from "std:bytes";
+
+      async function main(): void {
+        const pending = getStreamAsync("${url}/pending");
+        const response = await requestAsync("POST", "${url}/release");
+        print(response.status);
+        const stream = await pending;
+        print(stream.status);
+        const output = io.memory();
+        const length = await pipe(stream.body, output);
+        print(length);
+        print(bytes.toString(output.read()));
+        const invalid = await getAsync("ftp://unused.invalid");
+        print(invalid.status);
+        print(invalid.error.length > 0);
+        const abandoned = getStreamAsync("${url}/pending");
+        cancel(abandoned);
+      }
+    `);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, "204\n200\n4\ndata\n0\ntrue\n");
+
+    const sync = await paper("async-http-in-sync", `
+      import { getAsync } from "std:http";
+      function main(): void { getAsync("http://127.0.0.1"); }
+    `, "check");
+    assert.equal(sync.status, 1, sync.stderr);
+    assert.match(sync.stderr, /async HTTP methods require an async function/);
   } finally {
     await server.close();
   }

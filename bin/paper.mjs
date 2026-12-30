@@ -48,7 +48,9 @@ function openSslArguments(target) {
   const configured = process.env.PAPER_OPENSSL_ROOT;
   const windows = target === windowsTarget;
   if (configured || windows) {
-    const installation = configured ? staticOpenSsl(resolve(configured)) : bundledWindowsOpenSsl(root, clang);
+    const installation = configured
+      ? staticOpenSsl(resolve(configured))
+      : staticOpenSsl(join(root, "build", "openssl", "windows")) ?? bundledWindowsOpenSsl(root, clang);
     if (!installation) {
       throw new Error("PAPER_OPENSSL_ROOT must point to a target OpenSSL installation with static archives");
     }

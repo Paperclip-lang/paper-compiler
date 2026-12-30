@@ -1,0 +1,145 @@
+name: Build Paper
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            archive: paper-linux-x64.tar.gz
+          - platform: windows-x64
+            target: x86_64-w64-windows-gnu
+            archive: paper-windows-x64.zip
+    defaults:
+      run:
+        shell: bash
+        working-directory: paper-compiler
+    steps:
+      - name: Check out Paper
+        uses: actions/checkout@v4
+        with:
+          path: paper-compiler
+          persist-credentials: false
+          submodules: ${{ matrix.platform == 'windows-x64' }}
+      - name: Check out the bootstrap compiler
+        uses: actions/checkout@v4
+        with:
+          repository: nedobylskiy/paper-lang
+          ref: 28c398fcda3589af687e8a3375e3f0446f9c7930
+          path: paper-lang
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Linux build tools
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 libssl-dev pkg-config
+          echo "PAPER_CLANG=/usr/bin/clang-18" >> "$GITHUB_ENV"
+
+      - name: Install Windows build tools
+        if: matrix.platform == 'windows-x64'
+        env:
+          LLVM_MINGW_VERSION: '20261215'
+          LLVM_MINGW_SHA256: 7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine64 perl make zip unzip
+          archive="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$archive"
+          echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
+          toolchain="$RUNNER_TEMP/llvm-mingw"
+          mkdir "$toolchain"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$toolchain" --strip-components=1
+          {
+            echo "PAPER_CLANG=$toolchain/bin/x86_64-w64-mingw32-clang"
+            echo "PAPER_WINDOWS_RUNNER=/usr/bin/wine"
+            echo "WINEARCH=win64"
+            echo "WINEPREFIX=$RUNNER_TEMP/paper-wine"
+            echo "WINEDEBUG=-all"
+            echo "WINEDLLOVERRIDES=winemenubuilder.exe=d;mscoree,mshtml="
+          } >> "$GITHUB_ENV"
+
+      - name: Bootstrap and package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          node bootstrap.mjs --target "$TARGET" ../paper-lang
+          node scripts/package-release.mjs "$TARGET"
+
+      - name: Verify the extracted package
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          unset PAPER_OPENSSL_ROOT
+          mkdir "$RUNNER_TEMP/paper-install"
+          if [[ "$PLATFORM" == windows-x64 ]]; then
+            unzip -q "build/release/$ARCHIVE" -d "$RUNNER_TEMP/paper-install"
+          else
+            tar -xzf "build/release/$ARCHIVE" -C "$RUNNER_TEMP/paper-install"
+          fi
+          install="$RUNNER_TEMP/paper-install/paper-$PLATFORM"
+          printf '%s\n' 'function main(): void { print(42); }' > "$RUNNER_TEMP/hello.paper"
+          if [[ "$PLATFORM" == windows-x64 ]]; then
+            output=$(node "$install/bin/paper.mjs" run "$RUNNER_TEMP/hello.paper" | tr -d '\r')
+            http="$RUNNER_TEMP/http-client.exe"
+          else
+            output=$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")
+            http="$RUNNER_TEMP/http-client"
+          fi
+          test "$output" = 42
+          node "$install/bin/paper.mjs" build "$install/examples/network/http-client.paper" -o "$http"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper-${{ matrix.platform }}
+          path: paper-compiler/build/release/${{ matrix.archive }}
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish release archives
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: paper-*
+          path: release
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          assets=(release/paper-linux-x64.tar.gz release/paper-windows-x64.zip)
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" --verify-tag --generate-notes
+          fi

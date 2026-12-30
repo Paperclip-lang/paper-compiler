@@ -4,6 +4,14 @@ This repository is the primary implementation of Paper. The compiler is self-hos
 
 The [Paper Language and Runtime Specification](specs/SPECIFICATION.md) is maintained here. See [Implemented language](#implemented-language) for current compiler support.
 
+## Install from a release
+
+Download `paper-linux-x64.tar.gz` or `paper-windows-x64.zip` from [GitHub Releases](https://github.com/nedobylskiy/paper-compiler/releases), then extract the archive. It contains the bootstrapped x64 compiler, the CLI and the native runtime sources. Install Node.js 20+ and Clang 17+ on Linux or LLVM-MinGW on Windows. The Windows archive includes the static OpenSSL libraries for programs that import `std:http`. On Linux, those programs use the system OpenSSL development package and `pkg-config`.
+
+From the extracted directory, run `./bin/paper run examples/stdlib.paper` on Linux or `.\bin\paper.cmd run examples\stdlib.paper` on Windows. Set `PAPER_CLANG` if the Clang driver you want to use is outside `PATH`.
+
+The [build workflow](.github/workflows/build-release.yml) verifies bootstrap for both targets and tests the extracted archives. Push a tag beginning with `v`, such as `v0.1.0`, to publish both downloads in a GitHub Release. Normal builds provide the same files as workflow artifacts.
+
 ## Build and verify
 
 Use Linux or Windows x86-64, Node.js 20+ and Clang 17+. On Windows use the LLVM-MinGW driver. Check out [paper-lang](https://github.com/nedobylskiy/paper-lang/tree/paper/compiler-v0.1) beside this repository for the original TypeScript compiler used to seed bootstrap and run differential tests. The bootstrap was verified with reference commit `28c398f`.

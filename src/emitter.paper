@@ -2362,26 +2362,61 @@ export function declaration(fn: i32): void {
     output(")");
 }
 
-function foreign(fn: i32): void {
-    declaration(fn);
-    output("{static ");
-    cType(functionResult(fn));
-    output(" (*p_native)(");
+function foreignParameters(fn: i32): void {
     if (arity(fn) == 0) output("void");
     for (let i = 0; i < arity(fn); i++) {
         if (i != 0) output(",");
         cType(parameterType(parameter(fn, i)));
     }
+}
+
+function staticForeignGuard(library: i32): void {
+    const digits = "0123456789abcdef";
+    output("#ifdef PAPER_STATIC_FFI_");
+    const end = tokenEnd(library) - tokenStart(library) - 1;
+    for (let index = 1; index < end; index++) {
+        const byte = tokenByte(library, index) as usize;
+        outputByte(digits[byte / 16] as i32);
+        outputByte(digits[byte % 16] as i32);
+    }
+    output("\n");
+}
+
+function foreign(fn: i32): void {
+    const library = libraryName(fn);
+    staticForeignGuard(library);
+    output("extern ");
+    cType(functionResult(fn));
+    output(" ");
+    variable("p_linked_ffi", fn);
+    output("(");
+    foreignParameters(fn);
+    output(") __asm__(");
+    quoted(foreignName(fn));
+    output(");\n#endif\n");
+    declaration(fn);
+    output("{\n");
+    staticForeignGuard(library);
+    cType(functionResult(fn));
+    output(" (*const p_native)(");
+    foreignParameters(fn);
+    output(")=");
+    variable("p_linked_ffi", fn);
+    output(";\n#else\nstatic ");
+    cType(functionResult(fn));
+    output(" (*p_native)(");
+    foreignParameters(fn);
     output(");");
     if (synchronizationEnabled()) output("P_native_lock();");
     output("if(!p_native)p_native=P_resolve(");
-    quoted(libraryName(fn));
+    quoted(library);
     output(",");
     quoted(foreignName(fn));
     output(",");
     cSite(functionName(fn));
     output(");");
     if (synchronizationEnabled()) output("P_native_unlock();");
+    output("\n#endif\n");
     if (functionResult(fn) != 0) output("return ");
     output("p_native(");
     for (let i = 0; i < arity(fn); i++) {

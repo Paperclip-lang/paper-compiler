@@ -111,6 +111,10 @@ Use `async function (value: i32): i32 { return value; }` or `async (value: i32) 
 
 Native packages can use `externalTask(operation: usize)` in an unsafe block inside an async function. It adopts a fresh native operation described by [runtime/external.h](runtime/external.h) and produces a linear `Promise<usize>`. The package owns the operation and defines the meaning and cleanup of the result. The executor drives one shared external event source while its operations are pending, limits its wait to the nearest Paper timer, and wakes it on worker completion. A driver may be reused by multiple operations. A driver and its state must live until those operations finish or are cancelled.
 
+### Static FFI bindings
+
+Native `paper build` and `paper run` accept `--static-ffi <library> <archive>`. Use the library spelling from the `extern ... from "library"` declaration, without the enclosing quotes. The selected bindings call symbols from the linked archive directly. Other FFI libraries use their usual dynamic loading. Use `--link-archive` for additional archives and `--link-lib` for system libraries. Pass archives before the libraries they depend on.
+
 Bind `new Channel<T>(capacity)` to a `const` inside an async function. Channel parameters retain an endpoint. `await channel.send(value)` waits for space and returns whether the message was accepted. Managed messages transfer ownership. `await channel.receive()` waits for a message and takes ownership on delivery. `channel.close()` lets receivers drain queued values. Receiving from a closed, empty channel or reaching deadlock cancels the task tree and reports a runtime error.
 
 Native builds automatically link the scheduler. When manually linking emitted C or LLVM artifacts, add `runtime/async.c` and add `runtime/memory.c` if the program uses explicit memory managers. The scheduler is vendored from `paper-lang` at `28c398f`. Run the reference pipeline with `./bin/paper run ../paper-lang/examples/pipeline.paper -O2`.

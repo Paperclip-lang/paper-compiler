@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync,
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync,
   realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,17 @@ const usage = [
   "  paper run <source.paper> [-O0|-O2] [-- arguments...]",
   "  paper build <source.paper> [-O0|-O2] [--emit native|c|llvm-ir|llvm-bc] [-o output] [--target triple]",
   "  paper emit-ir <source.paper> [--stage hir|mir|c|llvm] [-O0|-O2] [--target triple]",
+  "  Native link options: --static-ffi library archive, --link-archive archive, --link-lib name",
 ].join("\n");
+
+function archivePath(value) {
+  const file = resolve(value);
+  if (![".a", ".lib"].includes(extname(file).toLowerCase()) ||
+      !existsSync(file) || !statSync(file).isFile()) {
+    throw new Error("expected a static archive: " + value);
+  }
+  return file;
+}
 
 function options(args) {
   const [command, filename, ...flags] = args;
@@ -25,7 +35,9 @@ function options(args) {
   if (extname(source) !== ".paper" || !statSync(source).isFile()) {
     throw new Error("expected a .paper file");
   }
-  const opts = { command, source, target: compilerTarget, opt: "-O0", format: "native", stage: "llvm", args: [] };
+  const opts = { command, source, target: compilerTarget, opt: "-O0", format: "native", stage: "llvm", args: [],
+    staticFfi: new Map(), link: [] };
+  const canLink = command === "build" || command === "run";
   while (flags.length) {
     const flag = flags.shift();
     if (flag === "--" && command === "run") {
@@ -37,9 +49,21 @@ function options(args) {
     else if (flag === "--emit" && command === "build" && flags.length) opts.format = flags.shift();
     else if (flag === "--stage" && command === "emit-ir" && flags.length) opts.stage = flags.shift();
     else if (flag === "--target" && (command === "build" || command === "emit-ir") && flags.length) opts.target = assertTarget(flags.shift());
+    else if (flag === "--static-ffi" && canLink && flags.length >= 2) {
+      const library = flags.shift();
+      if (!library || opts.staticFfi.has(library)) throw new Error("expected a unique FFI library name");
+      opts.staticFfi.set(library, "-DPAPER_STATIC_FFI_" + Buffer.from(library).toString("hex"));
+      opts.link.push(archivePath(flags.shift()));
+    } else if (flag === "--link-archive" && canLink && flags.length) opts.link.push(archivePath(flags.shift()));
+    else if (flag === "--link-lib" && canLink && flags.length) {
+      const name = flags.shift();
+      if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(name)) throw new Error("invalid link library name: " + name);
+      opts.link.push("-l" + name);
+    }
     else throw new Error("unknown option " + flag);
   }
   if (!["native", "c", "llvm-ir", "llvm-bc"].includes(opts.format)) throw new Error("unsupported format " + opts.format);
+  if (opts.format !== "native" && opts.link.length) throw new Error("native link options require native output");
   if (!["hir", "mir", "c", "llvm"].includes(opts.stage)) throw new Error("unsupported IR stage " + opts.stage);
   return opts;
 }
@@ -143,12 +167,21 @@ function paper(args) {
   try {
     const status = compile({ output: source });
     if (status !== 0) return status;
-    const cc = ["--target=" + opts.target, "-std=gnu11", "-Werror=literal-range", opts.opt, "-I", join(root, "runtime"), source];
+    if (opts.staticFfi.size) {
+      const generated = new Set(readFileSync(source, "utf8").split(/\r?\n/));
+      for (const [library, definition] of opts.staticFfi) {
+        if (!generated.has("#ifdef " + definition.slice(2))) {
+          throw new Error("no FFI declaration matches " + library);
+        }
+      }
+    }
+    const cc = ["--target=" + opts.target, "-std=gnu11", "-Werror=literal-range", opts.opt, "-I", join(root, "runtime"),
+      ...opts.staticFfi.values(), source];
     const nativeSuffix = executableSuffix(opts.target);
     if (opts.command === "check") return run(clang, [...cc, "-fsyntax-only"]);
     if (opts.command === "run") {
       const binary = join(work, "program" + nativeSuffix);
-      run(clang, [...cc, ...runtimeArguments(source, opts.target), "-o", binary]);
+      run(clang, [...cc, ...runtimeArguments(source, opts.target), ...opts.link, "-o", binary]);
       return execute(binary, opts.target, { acceptFailure: true, args: opts.args });
     }
     if (opts.command === "emit-ir") {
@@ -169,7 +202,7 @@ function paper(args) {
     const suffix = { native: nativeSuffix, c: ".c", "llvm-ir": ".ll", "llvm-bc": ".bc" }[opts.format];
     const destination = artifactDestination(opts.output ?? resolve(basename(opts.source, ".paper") + suffix));
     const artifact = opts.format === "c" ? source : join(work, "artifact" + suffix);
-    if (opts.format === "native") run(clang, [...cc, ...runtimeArguments(source, opts.target), "-o", artifact]);
+    if (opts.format === "native") run(clang, [...cc, ...runtimeArguments(source, opts.target), ...opts.link, "-o", artifact]);
     else if (opts.format !== "c") {
       run(clang, [...cc, opts.format === "llvm-ir" ? "-S" : "-c", "-emit-llvm", "-o", artifact]);
     }

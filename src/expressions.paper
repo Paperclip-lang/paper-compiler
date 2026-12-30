@@ -217,6 +217,13 @@ function spawnCall(token: i32): i32 {
 
 function call(token: i32, hint: i32): i32 {
     if (tokenText(token, "zero") || tokenText(token, "print") || tokenText(token, "writeByte")) return builtinCall(token, hint);
+    if (tokenText(token, "externalTask")) {
+        if (state(4) == 0) tokenError(token, "externalTask requires an unsafe block");
+        requireAsync(token, "externalTask requires an async function");
+        const operation = expression(11);
+        need(")");
+        return make(9, containerType(5, 11, 0, token), token, -3, operation);
+    }
     if (tokenText(token, "spawn")) {
         enableSynchronization();
         const worker = spawnCall(token);

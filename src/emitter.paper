@@ -1042,6 +1042,7 @@ function cCall(node: i32): void {
     } else if (spawns) variable("p_spawn", fn);
     else if (fn > 0) variable("p_fn", fn);
     else if (fn == -2) output("P_write_byte");
+    else if (fn == -3) output("paper_external_task_start");
     else {
         const ty = nodeType(args);
         if (integer(ty) && signedInt(ty)) output("P_print_signed");
@@ -1088,6 +1089,10 @@ function cCall(node: i32): void {
         output(",P_location(");
         cSite(nodeToken(node));
         output(")");
+    }
+    if (fn == -3) {
+        output(",");
+        runtimeSite(nodeToken(node));
     }
     output(");");
     if (constructing) {

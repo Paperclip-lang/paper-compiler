@@ -19,7 +19,9 @@ function packageRelease(target) {
     for (const directory of ["bin", "runtime", "examples", "specs"]) {
       cpSync(join(root, directory), join(packageRoot, directory), { recursive: true });
     }
-    copyFileSync(join(root, "README.md"), join(packageRoot, "README.md"));
+    for (const file of ["README.md", "LICENSE"]) {
+      copyFileSync(join(root, file), join(packageRoot, file));
+    }
 
     const from = buildDirectory(root, target);
     const into = buildDirectory(packageRoot, target);

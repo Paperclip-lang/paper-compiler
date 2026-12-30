@@ -321,3 +321,7 @@ Run `./bin/paper emit-ir source.paper --stage hir` to see function signatures, e
 - `src/lexer.paper` tokenizes source. `src/symbols.paper` resolves imports, signatures and aggregate types.
 - `src/expressions.paper` and `src/statements.paper` check types and build control flow. `src/ownership.paper` verifies initialization and borrow liveness. `src/emitter.paper` emits C and `src/async_emit.paper` generates resumable frames.
 - `runtime/bootstrap.c` handles file I/O, output and generic scratch storage. `runtime/target.h` provides checked arithmetic, OS calls and native ABI support to generated programs.
+
+## License
+
+The Paper compiler is licensed under the [Apache License 2.0](LICENSE). The bundled OpenSSL distribution includes its own license in `build/openssl/windows/LICENSE.txt`.

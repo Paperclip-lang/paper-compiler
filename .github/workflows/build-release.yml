@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Paperclip-lang/paperclip-paper
-          ref: 5aa26effe2d1463977f51bc529e60d1bb15aaec2
+          ref: 1257dbc4addc5ca4a485d67a4c812636f2285e4f
           path: paperclip-paper
           sparse-checkout: runner
           persist-credentials: false
@@ -95,6 +95,12 @@ jobs:
         run: |
           node bootstrap.mjs --target "$TARGET" ../paper-lang
           node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
+
+      - name: Verify async callbacks and native linking
+        if: matrix.platform == 'linux-x64'
+        env:
+          PAPER_AR: /usr/bin/ar
+        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs
 
       - name: Verify the Linux archive without Node.js
         if: matrix.platform == 'linux-x64'

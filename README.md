@@ -71,6 +71,24 @@ Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32
 
 ### Strings
 
+Single and double quotes both produce a `string`. Both support escapes such as `\n`, `\x41`, `\u0041` and `\u{1F642}`. A backslash followed by a line break continues a quoted literal on the next line.
+
+Backtick templates can span lines and interpolate strings, booleans and numeric scalars. Substitutions evaluate from left to right. Use `\${` for a literal interpolation opener and escape a backtick with a backslash.
+
+```typescript
+function counted(parts: string[], count: i32): string {
+    return `${parts[0]}${count * 2}${parts[1]}`;
+}
+
+function main(): void {
+    const name = "Paper";
+    print(`Hello ${name}!`);
+    print(counted`Total ${21}.`);
+}
+```
+
+A template tag is a callable value. Its first parameter is a `string[]` containing the decoded text chunks, including empty chunks at the ends or between substitutions. Each subsequent parameter receives a substitution with its original type. The tag's return type is the type of the tagged expression.
+
 `string` is immutable UTF-8. `.length` counts bytes and indexing returns a `u8`. Use `+` to concatenate, `==` and `!=` for bytewise comparisons, and `slice` or `[start:end]` for checked byte ranges. `trim()` removes surrounding Unicode White_Space. `split(separator)` returns `string[]` and preserves empty fields.
 
 Opt into library methods with `import extension { decorate as wrap } from "./text_tools";`. A call to `text.wrap(prefix)` passes `text` as the first argument of the exported function. Extension methods are resolved from imports in the current module. The [string extension example](examples/string-extension/main.paper) can be run with `./bin/paper run examples/string-extension/main.paper`.

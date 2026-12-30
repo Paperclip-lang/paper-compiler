@@ -99,7 +99,7 @@ async function main(): void {
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
-  run(process.execPath, ["--test", ...["process.test.mjs", "child-process.test.mjs", "network.test.mjs", "http.test.mjs", "bytes.test.mjs", "io.test.mjs", "modules.test.mjs", "time.test.mjs"]
+  run(process.execPath, ["--test", ...["process.test.mjs", "child-process.test.mjs", "network.test.mjs", "http.test.mjs", "bytes.test.mjs", "io.test.mjs", "modules.test.mjs", "time.test.mjs", "templates.test.mjs"]
     .map(file => join(root, "tests", file))]);
   console.log("Windows bootstrap, CLI, Unicode imports, IR and native runtime checks passed.");
 }

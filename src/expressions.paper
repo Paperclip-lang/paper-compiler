@@ -1216,6 +1216,63 @@ function indirectCall(callee: i32, token: i32): i32 {
     return make(43, element(ty), token, callee, head);
 }
 
+function templateExpression(token: i32, tag: i32): i32 {
+    let args = 0;
+    let argumentTail = 0;
+    let param = 0;
+    let result = 14;
+    if (tag != 0) {
+        const ty = nodeType(tag);
+        if (!callable(ty)) tokenError(token, "template tag is not callable");
+        param = callableParameters(ty);
+        const parts = arrayType(14, -1, token);
+        if (param == 0 || callableInput(param) != parts) tokenError(token, "template tag requires string[] as its first parameter");
+        args = make(13, parts, token, 0, 0);
+        argumentTail = args;
+        param = callableNext(param);
+        result = element(ty);
+    }
+
+    let first = 0;
+    let tail = 0;
+    let index = 0;
+    while (true) {
+        const chunk = make(4, 14, next(), 0, 0);
+        if (first == 0) first = chunk;
+        tail = fsArgument(tail, chunk, index);
+        index++;
+        if (accept("`")) break;
+        need("$");
+        need("{");
+        if (tag == 0) {
+            let value = expression(-1);
+            const ty = nodeType(value);
+            if (ty != 14) {
+                if (!numeric(ty) && ty != 1) tokenError(nodeToken(value), "template substitution requires a string, bool, or numeric value");
+                value = stringCall(nodeToken(value), 8, 14, value, 0, 0);
+            }
+            tail = fsArgument(tail, value, 0);
+        } else {
+            if (param == 0) tokenError(cursor(), "too many template substitutions for tag");
+            const value = expression(callableInput(param));
+            if (callableConsumes(param)) {
+                requireOwned(value);
+                requireDomain(value, ambientDomain());
+            }
+            argumentTail = fsArgument(argumentTail, value, 0);
+            param = callableNext(param);
+        }
+        need("}");
+    }
+    if (tag != 0) {
+        if (param != 0) tokenError(token, "too few template substitutions for tag");
+        store(9, args, 3, first);
+        return make(43, result, token, tag, args);
+    }
+    if (first == tail) return first;
+    return make(41, 14, token, 7, first);
+}
+
 function primary(hint: i32): i32 {
     const token = next();
     const kind = tokenKind(token);
@@ -1225,6 +1282,7 @@ function primary(hint: i32): i32 {
     if (kind == 4) {
         return make(4, 14, token, 0, 0);
     }
+    if (tokenText(token, "`")) return templateExpression(token, 0);
     if (tokenText(token, "new")) return construct(token);
     if (tokenText(token, "await")) {
         requireAsync(token, "await requires an async function");
@@ -1655,10 +1713,11 @@ function prefix(hint: i32): i32 {
         return make(6, ty, op, value, 0);
     }
     let value = primary(hint);
-    while (at(".") || at("[") || at("(")) {
+    while (at(".") || at("[") || at("(") || at("`")) {
         const token = next();
         const ty = nodeType(value);
         if (tokenText(token, "(")) value = indirectCall(value, token);
+        else if (tokenText(token, "`")) value = templateExpression(token, value);
         else if (tokenText(token, ".")) {
             const member = name();
             if (channelType(ty) && (tokenText(member, "close") || tokenText(member, "send") || tokenText(member, "receive"))) {

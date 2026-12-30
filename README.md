@@ -105,6 +105,10 @@ The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`
 
 An `async function` schedules a task when called from another async function. The caller owns a `Promise<T>` and consumes it with `await`, `cancel(task)` or scope exit. Async functions can return `T` or annotate the result as `Promise<T>`. An await can stand alone or be the entire initializer, simple local assignment value or return value. The executor runs cooperatively on one OS thread. Use `await yieldNow()` to give other tasks a turn. Live borrows and explicit memory selections cannot cross suspension.
 
+Named async functions can be passed as callbacks. The type `async (i32) => i32` describes a callback whose call produces a `Promise<i32>`. Await it inside an async function with `const value = await callback(42);`. Managed parameters must transfer ownership, as in `async (move job: Job) => void` and `await callback(move job);`.
+
+Use `async function (value: i32): i32 { return value; }` or `async (value: i32) => value` for anonymous callbacks. With captures, use the type `async closure (...) => T`. Copyable values are captured by value, and managed values require `move async`. Each call takes its own copies of the managed captures, so the task can finish or be cancelled after the callback is dropped.
+
 Bind `new Channel<T>(capacity)` to a `const` inside an async function. Channel parameters retain an endpoint. `await channel.send(value)` waits for space and returns whether the message was accepted. Managed messages transfer ownership. `await channel.receive()` waits for a message and takes ownership on delivery. `channel.close()` lets receivers drain queued values. Receiving from a closed, empty channel or reaching deadlock cancels the task tree and reports a runtime error.
 
 Native builds automatically link the scheduler. When manually linking emitted C or LLVM artifacts, add `runtime/async.c` and add `runtime/memory.c` if the program uses explicit memory managers. The scheduler is vendored from `paper-lang` at `28c398f`. Run the reference pipeline with `./bin/paper run ../paper-lang/examples/pipeline.paper -O2`.

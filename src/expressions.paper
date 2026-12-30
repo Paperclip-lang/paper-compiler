@@ -16,7 +16,7 @@ import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
 import { cursor, seek, currentFile, at, next, accept, need, name, switchKeyword, closingToken } from "./cursor";
 import { baseClass, fieldAt, methodReceiver, firstConstructor, constructorClass, firstMethod, nextMethod, matchingMethod, scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
          arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
-         integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
+         integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
 import { objectShape, objectType } from "./symbols";
 
@@ -1126,6 +1126,8 @@ function construct(token: i32): i32 {
 // label belongs to the switch unless it is followed by a return type and arrow.
 function typeEnd(start: i32): i32 {
     let token = start;
+    if (tokenText(token, "async") && (tokenText(token + 1, "(") ||
+        (tokenText(token + 1, "closure") && tokenText(token + 2, "(")))) token++;
     if ((tokenText(token, "closure") || tokenText(token, "scoped")) && tokenText(token + 1, "(")) token++;
     if (tokenText(token, "(")) {
         const close = closingToken(token, "(", ")");
@@ -1159,17 +1161,27 @@ function startsArrow(open: i32): bool {
     return tokenText(close + 1, ":") && tokenText(typeEnd(close + 2), "=>");
 }
 
-function moveLiteral(token: i32): bool {
-    if (tokenText(token + 1, "(")) return startsArrow(token + 1);
-    if (tokenText(token + 1, "function") && tokenText(token + 2, "(")) return true;
-    return tokenKind(token + 1) == 1 && tokenText(token + 2, "=>");
+function startsFunctionLiteral(token: i32): bool {
+    if (tokenText(token, "(")) return startsArrow(token);
+    if (tokenText(token, "function") && tokenText(token + 1, "(")) return true;
+    return tokenKind(token) == 1 && tokenText(token + 1, "=>");
 }
 
-function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves: bool): i32 {
+function startsAsyncLiteral(token: i32): bool {
+    return tokenText(token, "async") && startsFunctionLiteral(token + 1);
+}
+
+function prefixedLiteral(hint: i32, moves: bool, asynchronous: bool): i32 {
+    const intro = next();
+    if (tokenText(intro, "function") && at("(")) return functionLiteral(intro, hint, false, false, moves, asynchronous);
+    return functionLiteral(intro, hint, true, !tokenText(intro, "("), moves, asynchronous);
+}
+
+function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves: bool, asynchronous: bool): i32 {
     let fn = literalFunction(token);
     if (fn == 0) {
         if (arrow) seek(token);
-        fn = declareLiteral(token, hint, arrow, single, moves);
+        fn = declareLiteral(token, hint, arrow, single, moves, asynchronous);
         discoverLiteral(fn);
     }
     seek(literalEnd(fn));
@@ -1192,9 +1204,17 @@ function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves
     return make(42, ty, token, fn, inputs);
 }
 
+function indirectCallResult(ty: i32, token: i32): i32 {
+    const result = element(ty);
+    if (!asyncCallable(ty)) return result;
+    requireAsync(token, "async call requires an async function");
+    return containerType(5, result, 0, token);
+}
+
 function indirectCall(callee: i32, token: i32): i32 {
     const ty = nodeType(callee);
     if (!callable(ty)) tokenError(token, "value is not callable");
+    const result = indirectCallResult(ty, token);
     let param = callableParameters(ty);
     let head = 0;
     let tail = 0;
@@ -1213,7 +1233,7 @@ function indirectCall(callee: i32, token: i32): i32 {
     }
     need(")");
     if (param != 0) tokenError(token, "wrong number of function arguments");
-    return make(43, element(ty), token, callee, head);
+    return make(43, result, token, callee, head);
 }
 
 function templateExpression(token: i32, tag: i32): i32 {
@@ -1230,7 +1250,7 @@ function templateExpression(token: i32, tag: i32): i32 {
         args = make(13, parts, token, 0, 0);
         argumentTail = args;
         param = callableNext(param);
-        result = element(ty);
+        result = indirectCallResult(ty, token);
     }
 
     let first = 0;
@@ -1291,14 +1311,17 @@ function primary(hint: i32): i32 {
     if (tokenText(token, "yieldNow")) tokenError(token, "use await yieldNow()");
     if (tokenText(token, "true")) return make(3, 1, token, 1, 0);
     if (tokenText(token, "false")) return make(3, 1, token, 0, 0);
-    if (tokenText(token, "move") && moveLiteral(token)) {
-        const intro = next();
-        if (tokenText(intro, "function")) return functionLiteral(intro, hint, false, false, true);
-        return functionLiteral(intro, hint, true, !tokenText(intro, "("), true);
+    if (tokenText(token, "move")) {
+        if (startsAsyncLiteral(cursor())) {
+            next();
+            return prefixedLiteral(hint, true, true);
+        }
+        if (startsFunctionLiteral(cursor())) return prefixedLiteral(hint, true, false);
     }
-    if (tokenText(token, "function") && at("(")) return functionLiteral(token, hint, false, false, false);
+    if (startsAsyncLiteral(token)) return prefixedLiteral(hint, false, true);
+    if (tokenText(token, "function") && at("(")) return functionLiteral(token, hint, false, false, false, false);
     if (tokenText(token, "(")) {
-        if (startsArrow(token)) return functionLiteral(token, hint, true, false, false);
+        if (startsArrow(token)) return functionLiteral(token, hint, true, false, false, false);
         const value = parse(1, hint);
         need(")");
         return value;
@@ -1316,7 +1339,7 @@ function primary(hint: i32): i32 {
         return make(39, hint, token, 12, 0);
     }
     if (kind == 1) {
-        if (at("=>")) return functionLiteral(token, hint, true, true, false);
+        if (at("=>")) return functionLiteral(token, hint, true, true, false, false);
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
@@ -1680,7 +1703,8 @@ function superCall(token: i32): i32 {
 }
 
 function prefix(hint: i32): i32 {
-    if ((at("move") && !moveLiteral(cursor())) || at("copy")) {
+    const operand = cursor() + 1;
+    if ((at("move") && !startsFunctionLiteral(operand) && !startsAsyncLiteral(operand)) || at("copy")) {
         const operator = next();
         const value = prefix(hint);
         const ty = nodeType(value);

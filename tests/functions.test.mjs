@@ -103,6 +103,175 @@ test("indirect calls reject incompatible types and forbidden effects", () => {
   }
 });
 
+test("named async callbacks transfer owned arguments and return awaitable tasks", () => {
+  const source = `
+    class Job { id: i32; drop(): void { print(this.id + 100); } }
+
+    async function process(move job: Job): Promise<Job> {
+      print(job.id);
+      if (job.id == 1) {
+        await yieldNow();
+        await yieldNow();
+      }
+      print(job.id + 10);
+      return move job;
+    }
+
+    function select(): async (move Job) => Job { return process; }
+
+    async function invoke(handler: async (move job: Job) => Job, move job: Job): Job {
+      return await handler(move job);
+    }
+
+    async function main(): void {
+      const handler = select();
+      const job = new Job(1);
+      const first = handler(move job);
+      const second = await invoke(handler, new Job(2));
+      print(second.id + 20);
+      const done = await first;
+      print(done.id + 20);
+      const cancelled = handler(new Job(3));
+      cancel(cancelled);
+    }`;
+  for (const opt of ["-O0", "-O2"]) {
+    const result = paper("async-callback", source, "run", opt);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.replaceAll("\r\n", "\n"), "1\n2\n12\n22\n11\n21\n103\n101\n102\n");
+  }
+  for (const stage of ["hir", "mir"]) {
+    const ir = paper("async-callback", source, "emit-ir", "--stage", stage);
+    assert.equal(ir.status, 0, ir.stderr);
+    assert.doesNotThrow(() => JSON.parse(ir.stdout));
+    assert.match(ir.stdout, /"async":true,"result":/);
+    assert.match(ir.stdout, /"kind":"call.indirect"/);
+  }
+});
+
+test("async callback types enforce the calling context and ownership", () => {
+  const declarations = `
+    class Job { id: i32; }
+    async function job(move value: Job): void {}
+    async function later(value: i32): i32 { return value; }
+    function now(value: i32): i32 { return value; }
+  `;
+  const invalid = [
+    ["async-in-sync", "function main(): void { const f = later; f(1); }", /async call requires an async function/],
+    ["async-as-sync", "function main(): void { const f: (i32) => i32 = later; }", /incompatible type/],
+    ["sync-as-async", "function main(): void { const f: async (i32) => i32 = now; }", /incompatible type/],
+    ["borrowed-parameter", "function invalid(f: async (Job) => void): void {} function main(): void {}",
+      /use a move parameter/],
+    ["move-required", "async function main(): void { const f = job; const value = new Job(1); await f(value); }",
+      /ownership transfer requires an owned value/],
+    ["moved-argument", "async function main(): void { const f = job; const value = new Job(1); await f(move value); print(value.id); }",
+      /already moved/],
+    ["consumed-task", "async function main(): void { const f = job; const task = f(new Job(1)); await task; cancel(task); }",
+      /already moved/],
+  ];
+  for (const [name, source, message] of invalid) {
+    const result = paper(name, declarations + source, "check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+  }
+});
+
+test("anonymous async functions support contextual parameters, await and owned arguments", () => {
+  const source = `
+    class Job { id: i32; }
+    async function twice(id: i32): i32 {
+      await yieldNow();
+      return id * 2;
+    }
+
+    async function call(handler: async (i32) => i32): i32 { return await handler(3); }
+
+    function select(): async (move Job) => i32 {
+      return async function (move job): Promise<i32> {
+        await yieldNow();
+        return job.id;
+      };
+    }
+
+    async function main(): void {
+      const short = await call(async value => await twice(value));
+      print(short);
+      const block = await call(async (value): i32 => { return await twice(value + 1); });
+      print(block);
+      const immediate = await (async (value: i32) => value + 1)(8);
+      print(immediate);
+      const callback = select();
+      const job = new Job(12);
+      const result = await callback(move job);
+      print(result);
+      const read = async (move input: Job) => input.id;
+      const readResult = await read(new Job(13));
+      print(readResult);
+      const pause = async () => await yieldNow();
+      await pause();
+    }`;
+  for (const opt of ["-O0", "-O2"]) {
+    const result = paper("async-literals", source, "run", opt);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.replaceAll("\r\n", "\n"), "6\n8\n9\n12\n13\n");
+  }
+});
+
+test("async closure tasks keep independent captures through completion and cancellation", () => {
+  const source = `
+    class Job { id: i32; drop(): void { print(this.id + 100); } }
+
+    function make(move job: Job): async closure (i32) => i32 {
+      let factor: i32 = 10;
+      const handler: async closure (i32) => i32 = move async (value) => {
+        print(job.id * factor + value);
+        await yieldNow();
+        return job.id + value;
+      };
+      factor = 20;
+      return move handler;
+    }
+
+    function release(move handler: async closure (i32) => i32): void {}
+
+    async function main(): void {
+      const handler = make(new Job(7));
+      const first = handler(1);
+      const second = handler(2);
+      const unstarted = handler(3);
+      release(move handler);
+      cancel(unstarted);
+      await yieldNow();
+      cancel(second);
+      const result = await first;
+      print(result);
+    }`;
+  for (const opt of ["-O0", "-O2"]) {
+    const result = paper("async-closure", source, "run", opt);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.replaceAll("\r\n", "\n"), "107\n107\n71\n72\n107\n107\n8\n");
+  }
+});
+
+test("async closures reject borrowed captures and require a matching callable type", () => {
+  const cases = [
+    ["borrowed-capture", `function main(): void {
+        const text = "hello";
+        const callback = async () => text.length;
+      }`, /async closures cannot borrow captures/],
+    ["borrowed-async-parameter", `function main(): void {
+        const callback = async function (text: string): usize { return text.length; };
+      }`, /use a move parameter/],
+    ["sync-literal-type", `function main(): void {
+        const callback: (i32) => i32 = async value => value;
+      }`, /incompatible type/],
+  ];
+  for (const [name, source, message] of cases) {
+    const result = paper(name, source, "check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+  }
+});
+
 test("callback access summaries propagate through a wrapper", () => {
   const wrapper = `
     class Cell { value: i32; }

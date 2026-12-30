@@ -18,7 +18,7 @@ import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken, digit } from "./lexer";
 import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, contractMethod, interfaceType, functionValueType, closureType, scopedClosure, functionClosure, firstCapture, lastCapture, nextCapture, previousCapture, captureType, captureMode, callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
-         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
+         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
@@ -76,9 +76,12 @@ function cClassField(ty: i32, field: i32): void {
 
 export function slotName(row: i32): void {
     if (row < 0) {
-        output("((");
-        variable("P_env", state(2));
-        output(" *)p_env)->");
+        if (inAsyncBody()) output("p_f->");
+        else {
+            output("((");
+            variable("P_env", state(2));
+            output(" *)p_env)->");
+        }
         variable("p_capture", -row);
         return;
     }
@@ -1965,14 +1968,16 @@ function emitAggregate(ty: i32, origin: i32): void {
     if (aggregateKind(ty) == 11 || closureType(ty)) {
         const result = element(ty);
         const first = callableParameters(ty);
-        emitAggregate(result, token);
+        const asynchronous = asyncCallable(ty);
+        if (!asynchronous) emitAggregate(result, token);
         for (let param = first; param != 0; param = callableNext(param)) {
             emitAggregate(callableInput(param), token);
         }
         const closure = closureType(ty);
         if (closure) output("typedef struct {");
         else output("typedef ");
-        cType(result);
+        if (asynchronous) output("Task *");
+        else cType(result);
         output(" (*");
         if (closure) output("invoke");
         else cType(ty);

@@ -8,7 +8,7 @@ import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutp
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
 import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
-         foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
+         asyncCallable, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr } from "./expressions";
@@ -121,6 +121,7 @@ function dumpType(ty: i32): void {
         else output(compositeName(kind));
         output("\"");
         if (callable(ty)) {
+            if (asyncCallable(ty)) output(",\"async\":true");
             output(",\"result\":");
             dumpType(element(ty));
             output(",\"parameters\":[");

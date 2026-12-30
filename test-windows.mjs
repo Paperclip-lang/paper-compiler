@@ -26,7 +26,8 @@ function stage(id, source, mode) {
   const binary = join(build, "stage" + id + ".exe");
   return capture(runner || binary, runner ? [binary] : [], {
     cwd: build,
-    env: { ...process.env, PAPER_BOOT_SOURCE: programPath(source, windowsTarget), PAPER_BOOT_IR: mode },
+    env: { ...process.env, PAPER_BOOT_SOURCE: programPath(source, windowsTarget), PAPER_BOOT_IR: mode,
+      PAPER_BOOT_TARGET: windowsTarget },
   });
 }
 
@@ -98,7 +99,7 @@ async function main(): void {
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
-  run(process.execPath, ["--test", ...["process.test.mjs", "child-process.test.mjs", "network.test.mjs", "http.test.mjs", "bytes.test.mjs", "io.test.mjs", "modules.test.mjs"]
+  run(process.execPath, ["--test", ...["process.test.mjs", "child-process.test.mjs", "network.test.mjs", "http.test.mjs", "bytes.test.mjs", "io.test.mjs", "modules.test.mjs", "time.test.mjs", "templates.test.mjs"]
     .map(file => join(root, "tests", file))]);
   console.log("Windows bootstrap, CLI, Unicode imports, IR and native runtime checks passed.");
 }

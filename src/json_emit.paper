@@ -1,7 +1,7 @@
 import { output, outputNumber } from "./platform";
 import { size } from "./table";
 import { outputToken } from "./lexer";
-import { integer, signedInt, bitWidth, aggregateKind, element, length, firstField, fieldName, fieldType } from "./symbols";
+import { integer, signedInt, bitWidth, aggregateKind, element, length, firstField, fieldName, fieldType, objectType } from "./symbols";
 import { jsonRecord, jsonShapeNeeded } from "./json";
 import { cType, variable, cField } from "./emitter";
 
@@ -14,6 +14,7 @@ function shapeKind(ty: i32): string {
     if (ty == 12 || ty == 13) return "SHAPE_FLOAT";
     if (ty == 14) return "SHAPE_STRING";
     if (jsonRecord(ty) == 1) return "SHAPE_VALUE";
+    if (objectType(ty)) return "SHAPE_OBJECT";
     const kind = aggregateKind(ty);
     if (kind == 1) return "SHAPE_RECORD";
     if (kind == 2) return "SHAPE_ARRAY";
@@ -29,7 +30,8 @@ function fields(ty: i32): void {
         output("{\"");
         outputToken(fieldName(field));
         output("\",offsetof(");
-        cType(ty);
+        if (objectType(ty)) variable("struct P_object", ty);
+        else cType(ty);
         output(",");
         cField(field);
         output("),&");
@@ -41,7 +43,8 @@ function fields(ty: i32): void {
 
 function shape(ty: i32): void {
     const kind = aggregateKind(ty);
-    if (kind == 1 && length(ty) > 0) fields(ty);
+    const record = kind == 1 || objectType(ty);
+    if (record && length(ty) > 0) fields(ty);
     output("static const PaperJsonShape ");
     variable("p_json_shape", ty);
     output("={.kind=");
@@ -50,7 +53,7 @@ function shape(ty: i32): void {
         output(",.bits=");
         outputNumber(bitWidth(ty));
     }
-    if (kind == 1 || kind == 2) {
+    if (record || kind == 2) {
         output(",.count=");
         outputNumber(length(ty));
     }
@@ -59,7 +62,7 @@ function shape(ty: i32): void {
         cType(element(ty));
         output("),.detail=&");
         variable("p_json_shape", element(ty));
-    } else if (kind == 1 && length(ty) > 0) {
+    } else if (record && length(ty) > 0) {
         output(",.detail=");
         variable("p_json_fields", ty);
     }

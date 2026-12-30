@@ -15,13 +15,14 @@ import { inAsyncBody, emitChannel, awaitResult, asyncDropCallback, asyncScaffold
 import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } from "./domains";
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
 import { size, state } from "./table";
-import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken } from "./lexer";
+import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken, digit } from "./lexer";
 import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, contractMethod, interfaceType, functionValueType, closureType, scopedClosure, functionClosure, firstCapture, lastCapture, nextCapture, previousCapture, captureType, captureMode, callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
-         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
+         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
+import { objectType } from "./symbols";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -75,9 +76,12 @@ function cClassField(ty: i32, field: i32): void {
 
 export function slotName(row: i32): void {
     if (row < 0) {
-        output("((");
-        variable("P_env", state(2));
-        output(" *)p_env)->");
+        if (inAsyncBody()) output("p_f->");
+        else {
+            output("((");
+            variable("P_env", state(2));
+            output(" *)p_env)->");
+        }
         variable("p_capture", -row);
         return;
     }
@@ -274,18 +278,35 @@ function unicode(code: i32): void {
     }
 }
 
-function hex(token: i32, index: i32, digits: i32): i32 {
+function hexValue(token: i32, c: i32): i32 {
+    if (digit(c)) return c - 48;
+    if (c >= 65 && c <= 70) return c - 55;
+    if (c >= 97 && c <= 102) return c - 87;
+    tokenError(token, "invalid hexadecimal string escape");
+    return 0;
+}
+
+function hex(token: i32, index: i32, digits: i32, end: i32): i32 {
+    if (index + digits > end) tokenError(token, "incomplete hexadecimal string escape");
     let code = 0;
     for (let i = 0; i < digits; i++) {
-        const c = tokenByte(token, index + i);
-        let value = -1;
-        if (c >= 48 && c <= 57) value = c - 48;
-        if (c >= 65 && c <= 70) value = c - 55;
-        if (c >= 97 && c <= 102) value = c - 87;
-        if (value < 0) tokenError(token, "invalid hexadecimal string escape");
-        code = code * 16 + value;
+        code = code * 16 + hexValue(token, tokenByte(token, index + i));
     }
     return code;
+}
+
+function bracedUnicode(token: i32, start: i32, end: i32): i32 {
+    let position = start;
+    let code = 0;
+    while (position < end && tokenByte(token, position) != 125) {
+        code = code * 16 + hexValue(token, tokenByte(token, position));
+        if (code > 1114111) tokenError(token, "Unicode code point is out of range");
+        position++;
+    }
+    if (position == start || position == end) tokenError(token, "expected a Unicode code point followed by '}'");
+    if (code >= 55296 && code <= 57343) tokenError(token, "Unicode code point is a surrogate");
+    unicode(code);
+    return position + 1;
 }
 
 function quoted(token: i32): void {
@@ -293,14 +314,26 @@ function quoted(token: i32): void {
     if (tokenKind(token) == 1) {
         outputToken(token);
     } else {
-        const end = tokenEnd(token) - tokenStart(token) - 1;
+        const chunk = tokenKind(token) == 7;
+        let end = tokenEnd(token) - tokenStart(token) - 1;
         let i = 1;
+        if (chunk) {
+            end++;
+            i = 0;
+        }
         while (i < end) {
             let c = tokenByte(token, i);
             i++;
             if (c == 92) {
                 c = tokenByte(token, i);
                 i++;
+                if (c == 10 || c == 13) {
+                    if (c == 13 && i < end && tokenByte(token, i) == 10) i++;
+                    continue;
+                }
+                if (digit(c) && (c != 48 || (i < end && digit(tokenByte(token, i))))) {
+                    tokenError(token, "legacy octal or decimal string escape");
+                }
                 if (c == 110) c = 10;
                 else if (c == 114) c = 13;
                 else if (c == 116) c = 9;
@@ -309,18 +342,22 @@ function quoted(token: i32): void {
                 else if (c == 98) c = 8;
                 else if (c == 118) c = 11;
                 else if (c == 120) {
-                    c = hex(token, i, 2);
+                    c = hex(token, i, 2, end);
                     i += 2;
                     unicode(c);
                     continue;
                 } else if (c == 117) {
-                    c = hex(token, i, 4);
+                    if (i < end && tokenByte(token, i) == 123) {
+                        i = bracedUnicode(token, i + 1, end);
+                        continue;
+                    }
+                    c = hex(token, i, 4, end);
                     i += 4;
                     if (c >= 55296 && c <= 56319) {
-                        if (tokenByte(token, i) != 92 || tokenByte(token, i + 1) != 117) {
+                        if (i + 2 > end || tokenByte(token, i) != 92 || tokenByte(token, i + 1) != 117) {
                             tokenError(token, "expected a low surrogate string escape");
                         }
-                        const low = hex(token, i + 2, 4);
+                        const low = hex(token, i + 2, 4, end);
                         if (low < 56320 || low > 57343) tokenError(token, "expected a low surrogate string escape");
                         c = 65536 + (c - 55296) * 1024 + low - 56320;
                         i += 6;
@@ -329,6 +366,9 @@ function quoted(token: i32): void {
                     unicode(c);
                     continue;
                 }
+            } else if (chunk && c == 13) {
+                if (i < end && tokenByte(token, i) == 10) i++;
+                c = 10;
             }
             outputHex(c);
         }
@@ -401,20 +441,23 @@ function jsonCall(node: i32): void {
     const args = nodeB(node);
     output(jsonSymbol(operation));
     output("(");
-    if (operation == 10) output("&");
-    variable("p_arg", args);
-    if (operation == 10) {
-        output(",&");
-        variable("p_json_shape", nodeType(args));
-    } else if (nodeNext(args) != 0) {
+    if (args != 0) {
+        const shape = operation == 10 || operation == 11;
+        if (shape) output("&");
+        variable("p_arg", args);
+        if (shape) {
+            output(",&");
+            variable("p_json_shape", nodeType(args));
+        } else if (nodeNext(args) != 0) {
+            output(",");
+            variable("p_arg", nodeNext(args));
+        }
         output(",");
-        variable("p_arg", nodeNext(args));
     }
     if (managed(nodeType(node))) {
-        output(",");
         emitHome(ambientDomain());
+        output(",");
     }
-    output(",");
     runtimeSite(nodeToken(node));
     output(");})");
 }
@@ -458,10 +501,55 @@ function stringSplit(node: i32): void {
     output(");result;})");
 }
 
+function stringJoin(node: i32): void {
+    output("P_text_join((P_string[]){");
+    let count = 0;
+    for (let arg = nodeB(node); arg != 0; arg = nodeNext(arg)) {
+        if (count != 0) output(",");
+        variable("p_arg", arg);
+        count++;
+    }
+    output("},");
+    outputNumber(count);
+    output(",");
+    stringHome();
+    output(",");
+    cSite(nodeToken(node));
+    output(");})");
+}
+
+function stringFormat(node: i32): void {
+    const arg = nodeB(node);
+    const ty = nodeType(arg);
+    const floating = ty == 12 || ty == 13;
+    if (floating) output("P_text_float(");
+    else output("P_text_format(");
+    stringHome();
+    output(",");
+    cSite(nodeToken(node));
+    if (floating) output(",(double)");
+    else if (ty == 1) output(",\"%s\",");
+    else if (signedInt(ty)) output(",\"%\" PRId64,(int64_t)");
+    else output(",\"%\" PRIu64,(uint64_t)");
+    variable("p_arg", arg);
+    if (ty == 12) output(",9");
+    else if (ty == 13) output(",17");
+    else if (ty == 1) output("?\"true\":\"false\"");
+    output(");})");
+}
+
 function stringCall(node: i32): void {
     const operation = nodeA(node);
     if (operation == 5) {
         stringSplit(node);
+        return;
+    }
+    if (operation == 7) {
+        stringJoin(node);
+        return;
+    }
+    if (operation == 8) {
+        stringFormat(node);
         return;
     }
     if (operation == 1) output("P_text_concat(");
@@ -991,6 +1079,10 @@ function cCall(node: i32): void {
     if (isClock) {
         if (args != 0) output(",");
         cSite(nodeToken(node));
+        if (fn == 3 && promiseType(nodeType(node))) {
+            output(",");
+            runtimeSite(nodeToken(node));
+        }
     }
     if (domainsEnabled() && fn == -1 && nodeType(args) == 14) {
         output(",P_location(");
@@ -1276,7 +1368,7 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
     if (kind == 4 || kind == 20 || (kind == 13 && aggregateKind(ty) == 4) || ((kind == 39 || kind == 41) && managed(ty))) {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
     }
-    if (kind == 41 || (kind == 39 && (nodeA(node) != 10 || managed(nodeType(nodeB(node))))) ||
+    if ((kind == 41 && nodeA(node) != 8) || (kind == 39 && nodeB(node) != 0 && (nodeA(node) < 10 || managed(nodeType(nodeB(node))))) ||
         ((kind == 11 || kind == 12) && managed(nodeType(nodeA(node))))) {
         effectFlow(memoryEffect(1, 2), token);
     }
@@ -1345,7 +1437,10 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         if (managed(ty)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
         if (nodeB(node) != 0 && operation != 5) effectFlow(memoryEffect(1, 2), token);
     }
-    if (kind == 18 && nodeA(node) == 3 && !tokenText(token, "between")) effectFlow(6, token);
+    if (kind == 18 && nodeA(node) == 3 && !tokenText(token, "between")) {
+        effectFlow(6, token);
+        if (promiseType(ty)) effectFlow(0, token);
+    }
     if (kind == 27 || kind == 29) effectFlow(1, token);
     if (kind == 28) dropFlow(nodeType(nodeA(node)), 0, token);
     if (kind == 34 || kind == 35 || kind == 36) effectFlow(5, token);
@@ -1545,6 +1640,17 @@ export function emitExpr(node: i32): void {
             output("=");
             emitExpr(item);
             output(";");
+            if (objectType(ty) && managed(nodeType(item))) {
+                output("paper_domain_require(");
+                variable("p_agg", node);
+                output("->");
+                cClassField(ty, nodeField(item));
+                output(",");
+                emitHome(ambientDomain());
+                output(",");
+                runtimeSite(nodeToken(item));
+                output(");");
+            }
         }
         variable("p_agg", node);
         output(";})");
@@ -1862,14 +1968,16 @@ function emitAggregate(ty: i32, origin: i32): void {
     if (aggregateKind(ty) == 11 || closureType(ty)) {
         const result = element(ty);
         const first = callableParameters(ty);
-        emitAggregate(result, token);
+        const asynchronous = asyncCallable(ty);
+        if (!asynchronous) emitAggregate(result, token);
         for (let param = first; param != 0; param = callableNext(param)) {
             emitAggregate(callableInput(param), token);
         }
         const closure = closureType(ty);
         if (closure) output("typedef struct {");
         else output("typedef ");
-        cType(result);
+        if (asynchronous) output("Task *");
+        else cType(result);
         output(" (*");
         if (closure) output("invoke");
         else cType(ty);

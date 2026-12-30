@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { linuxTarget, windowsTarget } from "../bin/host.mjs";
 
 const cli = fileURLToPath(new URL("../bin/paper.mjs", import.meta.url));
 
@@ -18,8 +19,8 @@ function project(t) {
       writeFileSync(file, content);
       return file;
     },
-    compile(name, command = "run") {
-      const result = spawnSync(process.execPath, [cli, command, join(root, name)], {
+    compile(name, command = "run", ...flags) {
+      const result = spawnSync(process.execPath, [cli, command, join(root, name), ...flags], {
         cwd: tmpdir(), encoding: "utf8", timeout: 30_000,
       });
       if (result.error) throw result.error;
@@ -68,6 +69,73 @@ test("bare imports prefer local files and resolve Paperclip exports and transiti
   const result = demo.compile("проект/src/main.paper");
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.replaceAll("\r\n", "\n"), "7\n10\n10\n3\n12\n");
+});
+
+test("module-level when selects imports and declarations for the output target at -O0", t => {
+  const demo = project(t);
+  demo.write("main.paper", `
+    import { show } from "./platform";
+    function main(): void { show(); }
+  `);
+  demo.write("platform.paper", `
+    when (target.os == "win32") {
+      when (target.os != "linux") {
+        import { announce } from "./windows";
+      } else {
+        import { announce } from "./missing";
+      }
+      extern function sleepWindows(ms: u32): void from "kernel32.dll" as "Sleep";
+      export function show(): void { announce(); }
+    } else when (target.os == "linux") {
+      import { announce } from "./linux";
+      extern function sleepLinux(us: u32): i32 from "libc.so.6" as "usleep";
+      export function show(): void { announce(); }
+    } else {
+      import { announce } from "./missing";
+      export function show(): MissingType {}
+    }
+  `);
+  demo.write("windows.paper", 'export function announce(): void { print("WINDOWS_BRANCH"); }');
+  demo.write("linux.paper", 'export function announce(): void { print("LINUX_BRANCH"); }');
+
+  const cString = text => Buffer.from(text).toString("hex").replace(/../g, "\\x$&");
+  for (const [target, included, excluded] of [
+    [windowsTarget, "WINDOWS_BRANCH", "LINUX_BRANCH"],
+    [linuxTarget, "LINUX_BRANCH", "WINDOWS_BRANCH"],
+  ]) {
+    const c = demo.compile("main.paper", "emit-ir", "--stage", "c", "--target", target, "-O0");
+    assert.equal(c.status, 0, c.stderr);
+    assert.ok(c.stdout.includes(cString(included)));
+    assert.ok(!c.stdout.includes(cString(excluded)));
+    assert.ok(!c.stdout.includes("target.os"));
+    const hir = demo.compile("main.paper", "emit-ir", "--stage", "hir", "--target", target);
+    assert.equal(hir.status, 0, hir.stderr);
+    const ir = JSON.parse(hir.stdout);
+    assert.equal(ir.functions.filter(fn => fn.name === "show").length, 1);
+    assert.deepEqual(ir.foreigns.map(fn => fn.name), [target === windowsTarget ? "sleepWindows" : "sleepLinux"]);
+  }
+
+  const result = demo.compile("main.paper");
+  assert.equal(result.status, 0, result.stderr);
+  const windows = process.platform === "win32" || !!process.env.PAPER_WINDOWS_RUNNER;
+  assert.equal(result.stdout.trim(), windows ? "WINDOWS_BRANCH" : "LINUX_BRANCH");
+});
+
+test("when validates branch structure and resolves imports only in the selected branch", t => {
+  const demo = project(t);
+  for (const [code, diagnostic] of [
+    ['when (target.os == "windows") {}', /expected target OS/],
+    ['when (target.os == "win32") { import { item } "./unused"; }', /error: from/],
+    ['when (target.os == "win32") { function invalid(): void { print(1; } }', /error: \)/],
+    ['when (target.os == "win32") { function invalid(): i32[2 {} }', /error: \]/],
+    ['when (target.os == "linux") { import { item } from "./missing"; }', /cannot resolve source file/],
+  ]) {
+    demo.write("main.paper", code + "\nfunction main(): void {}");
+    const result = demo.compile("main.paper", "emit-ir", "--stage", "c", "--target", linuxTarget);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /main\.paper:1:\d+: error:/);
+    assert.match(result.stderr, diagnostic);
+  }
 });
 
 test("package diagnostics distinguish invalid entries, hidden subpaths and explicit relative imports", t => {

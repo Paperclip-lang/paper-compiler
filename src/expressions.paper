@@ -16,8 +16,9 @@ import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
 import { cursor, seek, currentFile, at, next, accept, need, name, switchKeyword, closingToken } from "./cursor";
 import { baseClass, fieldAt, methodReceiver, firstConstructor, constructorClass, firstMethod, nextMethod, matchingMethod, scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
          arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
-         integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
+         integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
+import { objectShape, objectType } from "./symbols";
 
 // Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
 // as an item in an argument or aggregate list.
@@ -46,7 +47,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53;
 }
 
 export function rootOf(node: i32): i32 {
@@ -317,6 +318,83 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     return make(13, ty, token, head, 0);
 }
 
+function jsonLiteral(token: i32, value: i32): i32 {
+    requireJsonShape(nodeType(value), nodeToken(value));
+    return make(39, jsonValueType(), token, 11, value);
+}
+
+function objectLiteral(token: i32, hint: i32): i32 {
+    const json = jsonValueType() != 0 && hint == jsonValueType();
+    const known = objectType(hint);
+    enableDomains();
+    const names: i32[] = [];
+    const types: i32[] = [];
+    let head = 0;
+    let tail = 0;
+    while (!at("}")) {
+        const key = name();
+        for (let i: usize = 0; i < names.length; i++) {
+            if (sameToken(names[i], key)) tokenError(key, "duplicate field initializer");
+        }
+        let expected = hint;
+        if (known) {
+            const field = findField(hint, key);
+            if (field == 0) tokenError(key, "unknown field");
+            expected = fieldType(field);
+        }
+        need(":");
+        let item = 0;
+        if (json) {
+            item = parse(1, expected);
+            if (managed(nodeType(item)) && !ownsExpr(item)) {
+                item = jsonLiteral(nodeToken(item), item);
+            }
+        } else item = expression(expected);
+        const ty = nodeType(item);
+        if (ty == 0 || handleType(ty) || scopedClosure(ty) || managerType(ty)) {
+            tokenError(nodeToken(item), "invalid Object field type");
+        }
+        if (managed(ty)) {
+            requireOwned(item);
+            requireDomain(item, ambientDomain());
+        }
+        names.push(key);
+        types.push(ty);
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        if (!accept(",")) break;
+    }
+    need("}");
+    let ty = hint;
+    if (!known) ty = objectShape(token, names, types, json);
+    if (known && length(ty) != names.length as i32) tokenError(token, "aggregate initializer is missing elements");
+    let index: usize = 0;
+    for (let item = head; item != 0; item = nodeNext(item)) {
+        store(9, item, 7, findField(ty, names[index]));
+        index++;
+    }
+    const literal = make(20, ty, token, head, 0);
+    if (json) return jsonLiteral(token, literal);
+    return literal;
+}
+
+function jsonArray(token: i32, ty: i32): i32 {
+    let head = 0;
+    let tail = 0;
+    while (!at("]")) {
+        let item = parse(1, ty);
+        if (nodeType(item) != ty || !ownsExpr(item)) item = jsonLiteral(nodeToken(item), item);
+        requireDomain(item, ambientDomain());
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        if (!accept(",")) break;
+    }
+    need("]");
+    return jsonLiteral(token, make(13, arrayType(ty, -1, token), token, head, 0));
+}
+
 function mathArity(method: i32): i32 {
     if (tokenText(method, "atan2") || tokenText(method, "pow") || tokenText(method, "min") || tokenText(method, "max")) return 2;
     if (tokenText(method, "abs") || tokenText(method, "acos") || tokenText(method, "asin") ||
@@ -344,6 +422,13 @@ function clockMember(space: i32, method: i32): i32 {
             result = instantType();
         } else if (tokenText(method, "between")) {
             count = 2;
+        } else if (tokenText(method, "sleepSync")) {
+            hint = durationType();
+            result = 0;
+        } else if (tokenText(method, "sleep")) {
+            requireAsync(method, "Time.sleep requires an async function; use Time.sleepSync for blocking waits");
+            hint = 9;
+            result = containerType(5, 0, 0, method);
         } else if (!tokenText(method, "elapsed")) {
             tokenError(method, "unknown Time function");
         }
@@ -1041,6 +1126,8 @@ function construct(token: i32): i32 {
 // label belongs to the switch unless it is followed by a return type and arrow.
 function typeEnd(start: i32): i32 {
     let token = start;
+    if (tokenText(token, "async") && (tokenText(token + 1, "(") ||
+        (tokenText(token + 1, "closure") && tokenText(token + 2, "(")))) token++;
     if ((tokenText(token, "closure") || tokenText(token, "scoped")) && tokenText(token + 1, "(")) token++;
     if (tokenText(token, "(")) {
         const close = closingToken(token, "(", ")");
@@ -1074,17 +1161,27 @@ function startsArrow(open: i32): bool {
     return tokenText(close + 1, ":") && tokenText(typeEnd(close + 2), "=>");
 }
 
-function moveLiteral(token: i32): bool {
-    if (tokenText(token + 1, "(")) return startsArrow(token + 1);
-    if (tokenText(token + 1, "function") && tokenText(token + 2, "(")) return true;
-    return tokenKind(token + 1) == 1 && tokenText(token + 2, "=>");
+function startsFunctionLiteral(token: i32): bool {
+    if (tokenText(token, "(")) return startsArrow(token);
+    if (tokenText(token, "function") && tokenText(token + 1, "(")) return true;
+    return tokenKind(token) == 1 && tokenText(token + 1, "=>");
 }
 
-function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves: bool): i32 {
+function startsAsyncLiteral(token: i32): bool {
+    return tokenText(token, "async") && startsFunctionLiteral(token + 1);
+}
+
+function prefixedLiteral(hint: i32, moves: bool, asynchronous: bool): i32 {
+    const intro = next();
+    if (tokenText(intro, "function") && at("(")) return functionLiteral(intro, hint, false, false, moves, asynchronous);
+    return functionLiteral(intro, hint, true, !tokenText(intro, "("), moves, asynchronous);
+}
+
+function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves: bool, asynchronous: bool): i32 {
     let fn = literalFunction(token);
     if (fn == 0) {
         if (arrow) seek(token);
-        fn = declareLiteral(token, hint, arrow, single, moves);
+        fn = declareLiteral(token, hint, arrow, single, moves, asynchronous);
         discoverLiteral(fn);
     }
     seek(literalEnd(fn));
@@ -1107,9 +1204,17 @@ function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves
     return make(42, ty, token, fn, inputs);
 }
 
+function indirectCallResult(ty: i32, token: i32): i32 {
+    const result = element(ty);
+    if (!asyncCallable(ty)) return result;
+    requireAsync(token, "async call requires an async function");
+    return containerType(5, result, 0, token);
+}
+
 function indirectCall(callee: i32, token: i32): i32 {
     const ty = nodeType(callee);
     if (!callable(ty)) tokenError(token, "value is not callable");
+    const result = indirectCallResult(ty, token);
     let param = callableParameters(ty);
     let head = 0;
     let tail = 0;
@@ -1128,7 +1233,64 @@ function indirectCall(callee: i32, token: i32): i32 {
     }
     need(")");
     if (param != 0) tokenError(token, "wrong number of function arguments");
-    return make(43, element(ty), token, callee, head);
+    return make(43, result, token, callee, head);
+}
+
+function templateExpression(token: i32, tag: i32): i32 {
+    let args = 0;
+    let argumentTail = 0;
+    let param = 0;
+    let result = 14;
+    if (tag != 0) {
+        const ty = nodeType(tag);
+        if (!callable(ty)) tokenError(token, "template tag is not callable");
+        param = callableParameters(ty);
+        const parts = arrayType(14, -1, token);
+        if (param == 0 || callableInput(param) != parts) tokenError(token, "template tag requires string[] as its first parameter");
+        args = make(13, parts, token, 0, 0);
+        argumentTail = args;
+        param = callableNext(param);
+        result = indirectCallResult(ty, token);
+    }
+
+    let first = 0;
+    let tail = 0;
+    let index = 0;
+    while (true) {
+        const chunk = make(4, 14, next(), 0, 0);
+        if (first == 0) first = chunk;
+        tail = fsArgument(tail, chunk, index);
+        index++;
+        if (accept("`")) break;
+        need("$");
+        need("{");
+        if (tag == 0) {
+            let value = expression(-1);
+            const ty = nodeType(value);
+            if (ty != 14) {
+                if (!numeric(ty) && ty != 1) tokenError(nodeToken(value), "template substitution requires a string, bool, or numeric value");
+                value = stringCall(nodeToken(value), 8, 14, value, 0, 0);
+            }
+            tail = fsArgument(tail, value, 0);
+        } else {
+            if (param == 0) tokenError(cursor(), "too many template substitutions for tag");
+            const value = expression(callableInput(param));
+            if (callableConsumes(param)) {
+                requireOwned(value);
+                requireDomain(value, ambientDomain());
+            }
+            argumentTail = fsArgument(argumentTail, value, 0);
+            param = callableNext(param);
+        }
+        need("}");
+    }
+    if (tag != 0) {
+        if (param != 0) tokenError(token, "too few template substitutions for tag");
+        store(9, args, 3, first);
+        return make(43, result, token, tag, args);
+    }
+    if (first == tail) return first;
+    return make(41, 14, token, 7, first);
 }
 
 function primary(hint: i32): i32 {
@@ -1140,6 +1302,7 @@ function primary(hint: i32): i32 {
     if (kind == 4) {
         return make(4, 14, token, 0, 0);
     }
+    if (tokenText(token, "`")) return templateExpression(token, 0);
     if (tokenText(token, "new")) return construct(token);
     if (tokenText(token, "await")) {
         requireAsync(token, "await requires an async function");
@@ -1148,22 +1311,35 @@ function primary(hint: i32): i32 {
     if (tokenText(token, "yieldNow")) tokenError(token, "use await yieldNow()");
     if (tokenText(token, "true")) return make(3, 1, token, 1, 0);
     if (tokenText(token, "false")) return make(3, 1, token, 0, 0);
-    if (tokenText(token, "move") && moveLiteral(token)) {
-        const intro = next();
-        if (tokenText(intro, "function")) return functionLiteral(intro, hint, false, false, true);
-        return functionLiteral(intro, hint, true, !tokenText(intro, "("), true);
+    if (tokenText(token, "move")) {
+        if (startsAsyncLiteral(cursor())) {
+            next();
+            return prefixedLiteral(hint, true, true);
+        }
+        if (startsFunctionLiteral(cursor())) return prefixedLiteral(hint, true, false);
     }
-    if (tokenText(token, "function") && at("(")) return functionLiteral(token, hint, false, false, false);
+    if (startsAsyncLiteral(token)) return prefixedLiteral(hint, false, true);
+    if (tokenText(token, "function") && at("(")) return functionLiteral(token, hint, false, false, false, false);
     if (tokenText(token, "(")) {
-        if (startsArrow(token)) return functionLiteral(token, hint, true, false, false);
+        if (startsArrow(token)) return functionLiteral(token, hint, true, false, false, false);
         const value = parse(1, hint);
         need(")");
         return value;
     }
-    if (tokenText(token, "[")) return aggregate(token, hint, true);
-    if (tokenText(token, "{")) return aggregate(token, hint, false);
+    const json = jsonValueType() != 0 && hint == jsonValueType();
+    if (tokenText(token, "[")) {
+        if (json) return jsonArray(token, hint);
+        return aggregate(token, hint, true);
+    }
+    if (tokenText(token, "{")) {
+        if (hint < 0 || json || objectType(hint)) return objectLiteral(token, hint);
+        return aggregate(token, hint, false);
+    }
+    if (json && tokenText(token, "null") && resolveLocal(token) == 0) {
+        return make(39, hint, token, 12, 0);
+    }
     if (kind == 1) {
-        if (at("=>")) return functionLiteral(token, hint, true, true, false);
+        if (at("=>")) return functionLiteral(token, hint, true, true, false, false);
         const row = resolveLocal(token);
         if (row == 0) {
             const space = standardNamespace(currentFile(), token);
@@ -1527,7 +1703,8 @@ function superCall(token: i32): i32 {
 }
 
 function prefix(hint: i32): i32 {
-    if ((at("move") && !moveLiteral(cursor())) || at("copy")) {
+    const operand = cursor() + 1;
+    if ((at("move") && !startsFunctionLiteral(operand) && !startsAsyncLiteral(operand)) || at("copy")) {
         const operator = next();
         const value = prefix(hint);
         const ty = nodeType(value);
@@ -1560,10 +1737,11 @@ function prefix(hint: i32): i32 {
         return make(6, ty, op, value, 0);
     }
     let value = primary(hint);
-    while (at(".") || at("[") || at("(")) {
+    while (at(".") || at("[") || at("(") || at("`")) {
         const token = next();
         const ty = nodeType(value);
         if (tokenText(token, "(")) value = indirectCall(value, token);
+        else if (tokenText(token, "`")) value = templateExpression(token, value);
         else if (tokenText(token, ".")) {
             const member = name();
             if (channelType(ty) && (tokenText(member, "close") || tokenText(member, "send") || tokenText(member, "receive"))) {
@@ -1610,6 +1788,7 @@ function prefix(hint: i32): i32 {
                         if (ty == 14) tokenError(member, "unknown string member");
                         if (channelType(ty)) tokenError(member, "unknown channel operation");
                         if (sharedType(ty)) tokenError(member, "use a lock block or an atomic operation to access this handle");
+                        if (objectType(ty)) tokenError(member, "unknown Object field");
                         if (kind == 1 || kind == 3) tokenError(member, "unknown struct field");
                         tokenError(member, "expected a field");
                     }

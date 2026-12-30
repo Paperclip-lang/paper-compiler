@@ -1,11 +1,13 @@
 import { word, store, output, outputNumber } from "./platform";
 import { size, append, state } from "./table";
 import { functionAsync, functionName, functionResult, arity, parameter, parameterType, channelType, promiseType, threadType, sharedType, managed } from "./symbols";
+import { firstCapture, nextCapture, lastCapture, previousCapture, captureMode, captureType, captureName } from "./symbols";
 import { domainsEnabled } from "./domains";
 import { localId, localType, readSlot, cancelScope } from "./scope";
 import { suspendFlow, effectFlow, cancelDropFlow } from "./ownership";
+import { memoryEffect } from "./effects";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB } from "./expressions";
-import { cType, variable, slotName, fullExpr, declaration, runtimeSite } from "./emitter";
+import { cType, variable, slotName, fullExpr, declaration, runtimeSite, cSite } from "./emitter";
 
 export function inAsyncBody(): bool { return functionAsync(state(2)); }
 
@@ -25,6 +27,18 @@ export function recordFrameLocal(row: i32, owned: bool): void {
     frameMember(0, localId(row), localType(row), owned);
 }
 
+export function recordFrameCapture(capture: i32): void {
+    const ty = captureType(capture);
+    const owned = captureMode(capture) == 2;
+    frameMember(3, capture, ty, owned);
+    if (owned) {
+        const token = captureName(capture);
+        effectFlow(memoryEffect(0, 0), token);
+        effectFlow(memoryEffect(1, 2), token);
+        cancelDropFlow(ty, 0, 0, token);
+    }
+}
+
 export function beginAsyncBody(fn: i32): void {
     store(4, fn, 14, size(15) + 1);
     output("static int ");
@@ -38,12 +52,14 @@ export function beginAsyncBody(fn: i32): void {
 
 export function endAsyncBody(fn: i32): void {
     store(4, fn, 15, size(15));
-    output("return 1;default:abort();}}\n");
+    completeAsyncBody(fn);
+    output("default:abort();}}\n");
 }
 
 function memberName(kind: i32, id: i32): void {
     if (kind == 0) variable("p_l", id);
     else if (kind == 1) variable("p_pending", id);
+    else if (kind == 3) variable("p_capture", id);
     else variable("p_awaited", id);
 }
 
@@ -84,6 +100,13 @@ function cleanupMember(kind: i32, id: i32, ty: i32): void {
 
 export function cleanupFrameLocal(row: i32): void {
     cleanupMember(0, localId(row), localType(row));
+}
+
+export function completeAsyncBody(fn: i32): void {
+    for (let capture = lastCapture(fn); capture != 0; capture = previousCapture(capture)) {
+        if (captureMode(capture) == 2) cleanupMember(3, capture, captureType(capture));
+    }
+    output("return 1;\n");
 }
 
 function dropCallback(ty: i32): void {
@@ -255,6 +278,27 @@ export function asyncScaffold(fn: i32): void {
         frameAddress(0, i + 1);
         output("=");
         variable("p_l", i + 1);
+        output(";");
+    }
+    // The callback can be dropped as soon as the task has been started.
+    for (let capture = firstCapture(fn); capture != 0; capture = nextCapture(capture)) {
+        const owned = captureMode(capture) == 2;
+        frameAddress(3, capture);
+        output("=");
+        if (owned) {
+            variable("P_copy", captureType(capture));
+            output("(");
+        }
+        output("((");
+        variable("P_env", fn);
+        output(" *)p_env)->");
+        variable("p_capture", capture);
+        if (owned) {
+            if (domainsEnabled()) output(",NULL");
+            output(",");
+            cSite(captureName(capture));
+            output(")");
+        }
         output(";");
     }
     output("return task;}\n");

@@ -3,7 +3,7 @@ import { word, store } from "./platform";
 import { size, append } from "./table";
 import { tokenText, tokenError } from "./lexer";
 import { enableDomains } from "./domains";
-import { numeric, aggregateKind, element, length, firstField, fieldType } from "./symbols";
+import { numeric, aggregateKind, element, length, firstField, fieldType, objectType } from "./symbols";
 
 export function jsonEnabled(): bool { return word(0, 6, 0) != 0; }
 export function jsonValueType(): i32 { return word(0, 6, 0); }
@@ -91,6 +91,8 @@ export function jsonSymbol(method: i32): string {
     if (method == 7) return "paper_json_as_string";
     if (method == 8) return "paper_json_as_bool";
     if (method == 9) return "paper_json_number_text";
+    if (method == 11) return "paper_json_from_value";
+    if (method == 12) return "paper_json_null";
     return "paper_json_stringify";
 }
 
@@ -107,13 +109,14 @@ export function jsonShapeNeeded(ty: i32): bool { return word(18, ty, 0) != 0; }
 
 export function requireJsonShape(ty: i32, token: i32): void {
     const kind = aggregateKind(ty);
-    if (fsRecord(ty) || (ty != 1 && ty != 14 && !numeric(ty) && jsonRecord(ty) != 1 && kind != 1 && kind != 2 && kind != 4)) {
+    if (fsRecord(ty) || (ty != 1 && ty != 14 && !numeric(ty) && jsonRecord(ty) != 1 &&
+        kind != 1 && kind != 2 && kind != 4 && !objectType(ty))) {
         tokenError(token, "cannot stringify this type");
     }
     if (jsonShapeNeeded(ty)) return;
     store(18, ty, 0, 1);
     if (kind == 2 || kind == 4) requireJsonShape(element(ty), token);
-    if (kind == 1) {
+    if (kind == 1 || objectType(ty)) {
         for (let i = 0; i < length(ty); i++) requireJsonShape(fieldType(firstField(ty) + i), token);
     }
 }

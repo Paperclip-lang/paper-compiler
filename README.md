@@ -6,11 +6,11 @@ The [Paper Language and Runtime Specification](specs/SPECIFICATION.md) is mainta
 
 ## Install from a release
 
-Download `paper-linux-x64.tar.gz` or `paper-windows-x64.zip` from [GitHub Releases](https://github.com/nedobylskiy/paper-compiler/releases), then extract the archive. It contains the bootstrapped x64 compiler, the CLI and the native runtime sources. Install Node.js 20+ and Clang 17+ on Linux or LLVM-MinGW on Windows. The Windows archive includes the static OpenSSL libraries for programs that import `std:http`. On Linux, those programs use the system OpenSSL development package and `pkg-config`.
+Download `paper-linux-x64.tar.gz` or `paper-windows-x64.zip` from [GitHub Releases](https://github.com/Paperclip-lang/paper-compiler/releases), then extract the archive. The current workflow packages the bootstrapped x64 compiler, the native CLI and the runtime sources. Install Clang 17+ on Linux or LLVM-MinGW on Windows. The Windows archive includes the static OpenSSL libraries for programs that import `std:http`. On Linux, those programs use the system OpenSSL development package and `pkg-config`.
 
-From the extracted directory, run `./bin/paper run examples/stdlib.paper` on Linux or `.\bin\paper.cmd run examples\stdlib.paper` on Windows. Set `PAPER_CLANG` if the Clang driver you want to use is outside `PATH`.
+From a native archive, run `./bin/paper run examples/stdlib.paper` on Linux or `.\bin\paper.exe run examples\stdlib.paper` on Windows. The Windows archive also includes `paper.cmd`, which forwards to `paper.exe`. Set `PAPER_CLANG` if the Clang driver you want to use is outside `PATH`. The v0.4.0 archives use the Node.js-based CLI.
 
-The [build workflow](.github/workflows/build-release.yml) verifies bootstrap for both targets and tests the extracted archives. Push a tag beginning with `v`, such as `v0.1.0`, to publish both downloads in a GitHub Release. Normal builds provide the same files as workflow artifacts.
+The [build workflow](.github/workflows/build-release.yml) verifies bootstrap for both targets and tests the native CLI in both extracted archives with Node.js unavailable. Push a tag beginning with `v` to publish both downloads in a GitHub Release. Normal builds provide the same files as workflow artifacts.
 
 ## Build and verify
 
@@ -36,7 +36,7 @@ $env:PAPER_CLANG = "C:\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe"
 node .\test-windows.mjs ..\paper-lang
 ```
 
-The bootstrap builds stage 1 with the reference compiler, runs each successive compiler on the Paper sources, then checks the generated C byte for byte. It publishes the Windows executables and their support library in `build/windows`. The bridge also has a `libpaper-bootstrap.so` filename on Windows so that all generations use the same Paper FFI declarations. Both Windows filenames contain the PE DLL. The command-line driver uses Node.js to launch stage 2 and Clang.
+The bootstrap builds stage 1 with the reference compiler, runs each successive compiler on the Paper sources, then checks the generated C byte for byte. It publishes the Windows executables and their support library in `build/windows`. The bridge also has a `libpaper-bootstrap.so` filename on Windows so that all generations use the same Paper FFI declarations. Both Windows filenames contain the PE DLL. The source-tree CLI uses Node.js to launch stage 2 and Clang during development and tests. Release packaging builds the native CLI from the [Paperclip runner sources](https://github.com/Paperclip-lang/paperclip-paper/tree/main/runner).
 
 `paper` supports `check`, `run`, `build` and `emit-ir`. Build formats are `native`, `c`, `llvm-ir` and `llvm-bc`. `emit-ir --stage c` shows the directly generated C and `--stage llvm` shows Clang's LLVM IR. On Linux, pass `--target x86_64-w64-windows-gnu` to cross-compile Windows programs with LLVM-MinGW in `PAPER_CLANG`.
 
@@ -48,6 +48,7 @@ To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine e
 - Scalar types, value structs, fixed arrays and immutable UTF-8 strings. Local inference, definite initialization checks, and lexical scopes.
 - `if`, `while`, C-style `for`, `switch`, `break`, `continue` and `return`. [Switch statements](specs/SPECIFICATION.md#24-switch-statements) support numbers and strings, optional `default` and fallthrough. Left-to-right expression evaluation, short-circuit Booleans, source-located integer traps, checked casts and checked indexing.
 - Managed classes, dynamic arrays, immutable strings, `move`, and deep `copy`. Consuming parameters and owned returns transfer ownership. Classes can define `drop(): void`; drop order follows reverse declaration order, with the method running before owned fields are released. Read and write access summaries for borrowed parameters are inferred transitively.
+- Owned Object literals with inferred fields. A literal such as `let a = { a: 123, b: 'hello' }` infers `a.a` as `i32` and `a.b` as `string`. Fields have identifier names and can contain nested objects. Use `move` to transfer an existing owned value into a field, or `copy` to keep the original. Objects with the same field names and types have the same inferred type. Initializers evaluate in the order written.
 - Scalar native C ABI imports from Linux shared libraries and Windows DLLs inside `unsafe` blocks. Pure functions are checked against inferred effects.
 
 Ownership is checked on a control-flow graph. A backward analysis keeps borrows live until their last possible use. A forward analysis requires a value to be initialized on every incoming path before a read or move. Both analyses include loop back edges, short-circuit expressions, and early exits. Access checks currently use whole owners, including their projections.
@@ -70,6 +71,24 @@ Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32
 
 ### Strings
 
+Single and double quotes both produce a `string`. Both support escapes such as `\n`, `\x41`, `\u0041` and `\u{1F642}`. A backslash followed by a line break continues a quoted literal on the next line.
+
+Backtick templates can span lines and interpolate strings, booleans and numeric scalars. Substitutions evaluate from left to right. Use `\${` for a literal interpolation opener and escape a backtick with a backslash.
+
+```typescript
+function counted(parts: string[], count: i32): string {
+    return `${parts[0]}${count * 2}${parts[1]}`;
+}
+
+function main(): void {
+    const name = "Paper";
+    print(`Hello ${name}!`);
+    print(counted`Total ${21}.`);
+}
+```
+
+A template tag is a callable value. Its first parameter is a `string[]` containing the decoded text chunks, including empty chunks at the ends or between substitutions. Each subsequent parameter receives a substitution with its original type. The tag's return type is the type of the tagged expression.
+
 `string` is immutable UTF-8. `.length` counts bytes and indexing returns a `u8`. Use `+` to concatenate, `==` and `!=` for bytewise comparisons, and `slice` or `[start:end]` for checked byte ranges. `trim()` removes surrounding Unicode White_Space. `split(separator)` returns `string[]` and preserves empty fields.
 
 Opt into library methods with `import extension { decorate as wrap } from "./text_tools";`. A call to `text.wrap(prefix)` passes `text` as the first argument of the exported function. Extension methods are resolved from imports in the current module. The [string extension example](examples/string-extension/main.paper) can be run with `./bin/paper run examples/string-extension/main.paper`.
@@ -85,6 +104,10 @@ The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`
 ### Async functions and typed channels
 
 An `async function` schedules a task when called from another async function. The caller owns a `Promise<T>` and consumes it with `await`, `cancel(task)` or scope exit. Async functions can return `T` or annotate the result as `Promise<T>`. An await can stand alone or be the entire initializer, simple local assignment value or return value. The executor runs cooperatively on one OS thread. Use `await yieldNow()` to give other tasks a turn. Live borrows and explicit memory selections cannot cross suspension.
+
+Named async functions can be passed as callbacks. The type `async (i32) => i32` describes a callback whose call produces a `Promise<i32>`. Await it inside an async function with `const value = await callback(42);`. Managed parameters must transfer ownership, as in `async (move job: Job) => void` and `await callback(move job);`.
+
+Use `async function (value: i32): i32 { return value; }` or `async (value: i32) => value` for anonymous callbacks. With captures, use the type `async closure (...) => T`. Copyable values are captured by value, and managed values require `move async`. Each call takes its own copies of the managed captures, so the task can finish or be cancelled after the callback is dropped.
 
 Bind `new Channel<T>(capacity)` to a `const` inside an async function. Channel parameters retain an endpoint. `await channel.send(value)` waits for space and returns whether the message was accepted. Managed messages transfer ownership. `await channel.receive()` waits for a message and takes ownership on delivery. `channel.close()` lets receivers drain queued values. Receiving from a closed, empty channel or reaching deadlock cancels the task tree and reports a runtime error.
 
@@ -108,6 +131,20 @@ import { fetchAsync } from "@network/fetch/async";
 ```
 
 For a bare import, Paper first looks for a source file beside the importing module and then at the project root. The root is the nearest enclosing directory containing `paperclip.json`, with the entry file's directory as the fallback. Paper then searches `paper_modules/` from the importing module's directory upwards. A package's `paperclip.json` maps its public imports through `exports`, or `main` for the root import when `exports` is absent. Explicit `./` and `../` imports resolve relative to the importing file.
+
+### Conditional compilation
+
+Use module-level `when` blocks to select imports and declarations for the compilation target.
+
+```typescript
+when (target.os == "win32") {
+    import { sleepNative } from "./sleep_windows";
+} else when (target.os == "linux") {
+    import { sleepNative } from "./sleep_linux";
+}
+```
+
+Conditions compare `target.os` to `"win32"` or `"linux"` with `==` or `!=`. Blocks can contain nested `when` declarations, and a chain can end with an optional `else` block. The selected declarations belong to the enclosing module. The compiler checks the conditions, declaration structure and balanced delimiters across the branches. It resolves imports, checks bodies and emits code only for the selected branch. The build target comes from `--target` where supplied, including when cross-compiling.
 
 ### Standard library
 
@@ -137,11 +174,15 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 
 `Time.now()` samples the monotonic clock and returns an `Instant`. `Time.elapsed(start)` measures from an earlier instant to now. Both have the `time` effect. `Time.between(start, end)` subtracts two instants and can be called from a `pure` function. `Duration.fromNanoseconds`, `fromMilliseconds` and `fromSeconds` take a `u64`. Durations support checked addition and subtraction. `Duration.toNanoseconds` returns an exact `u64`, while `toMilliseconds` and `toSeconds` return `f64`. Run the [timing example](examples/time.paper) with `./bin/paper run examples/time.paper -O2`.
 
+For blocking delays, call `Time.sleepSync(Duration.fromMilliseconds(250))` or pass a duration constructed with `Duration.fromNanoseconds`. In an async function, `await Time.sleep(250)` waits for 250 milliseconds while other tasks can run. `Time.sleep(ms: u64)` returns a cancellable `Promise<void>`. Zero is valid for both methods. A successful wait honors the requested duration, and OS timer resolution and scheduling can delay resumption.
+
 ### JSON
 
 Import `JSON`, `JsonValue` and `JsonParseResult` from `std:json` or `std`. `JSON.parse(text)` returns a read-only result. Check `ok` before using its `value`. A failure carries `message`, a zero-based UTF-8 byte `offset`, and one-based `line` and byte `column`. The parser validates number syntax, UTF-8 and Unicode escapes and accepts up to 128 levels of nesting.
 
-Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a parsed value. Missing entries return JSON null, and `get` uses the last occurrence of a repeated key. `asString`, `asBool` and `numberText` extract scalar values. `JSON.stringify` produces compact JSON from parsed values, strings, booleans, numbers, supported value structs and arrays. Parsed values preserve number spelling and object key order. Paper integer values serialize exactly, and nonfinite floats serialize as JSON null.
+Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a JSON value. Missing entries return JSON null, and `get` uses the last occurrence of a repeated key. `asString`, `asBool` and `numberText` extract scalar values. `JSON.stringify` produces compact JSON from parsed values, strings, booleans, numbers, supported value structs, Objects and arrays. Parsed values preserve number spelling and object key order. Paper integer values serialize exactly, and nonfinite floats serialize as JSON null.
+
+In a `JsonValue` context, object and array literals construct a JSON value directly. For example, `let json: JsonValue = {a: 123, b: 'hello', items: [true, null, {n: 1}]}` accepts nested objects, mixed arrays, and `null`. Object literal keys use Paper identifiers. Use the JSON API to read the resulting value.
 
 Run the [JSON example](examples/json.paper) with `./bin/paper run examples/json.paper`. JSON values own their text in the active memory domain and follow its export policy. Native builds link the JSON runtime from `paper-lang` at `28c398f` automatically. When manually linking IR or bitcode, include `runtime/json.c` and `runtime/memory.c`.
 
@@ -321,3 +362,7 @@ Run `./bin/paper emit-ir source.paper --stage hir` to see function signatures, e
 - `src/lexer.paper` tokenizes source. `src/symbols.paper` resolves imports, signatures and aggregate types.
 - `src/expressions.paper` and `src/statements.paper` check types and build control flow. `src/ownership.paper` verifies initialization and borrow liveness. `src/emitter.paper` emits C and `src/async_emit.paper` generates resumable frames.
 - `runtime/bootstrap.c` handles file I/O, output and generic scratch storage. `runtime/target.h` provides checked arithmetic, OS calls and native ABI support to generated programs.
+
+## License
+
+The Paper compiler is licensed under the [Apache License 2.0](LICENSE). The bundled OpenSSL distribution includes its own license in `build/openssl/windows/LICENSE.txt`.

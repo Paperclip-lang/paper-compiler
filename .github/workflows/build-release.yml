@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  LLVM_MINGW_VERSION: '20261215'
+
 jobs:
   build:
     name: Build ${{ matrix.platform }}
@@ -43,6 +46,14 @@ jobs:
           ref: 28c398fcda3589af687e8a3375e3f0446f9c7930
           path: paper-lang
           persist-credentials: false
+      - name: Check out the native runner
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/paperclip-paper
+          ref: 5aa26effe2d1463977f51bc529e60d1bb15aaec2
+          path: paperclip-paper
+          sparse-checkout: runner
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -57,7 +68,6 @@ jobs:
       - name: Install Windows build tools
         if: matrix.platform == 'windows-x64'
         env:
-          LLVM_MINGW_VERSION: '20261215'
           LLVM_MINGW_SHA256: 7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
         run: |
           sudo apt-get update
@@ -81,33 +91,30 @@ jobs:
       - name: Bootstrap and package
         env:
           TARGET: ${{ matrix.target }}
+          PAPER_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
         run: |
           node bootstrap.mjs --target "$TARGET" ../paper-lang
-          node scripts/package-release.mjs "$TARGET"
+          node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
 
-      - name: Verify the extracted package
+      - name: Verify the Linux archive without Node.js
+        if: matrix.platform == 'linux-x64'
         env:
           ARCHIVE: ${{ matrix.archive }}
-          PLATFORM: ${{ matrix.platform }}
         run: |
           unset PAPER_OPENSSL_ROOT
-          mkdir "$RUNNER_TEMP/paper-install"
-          if [[ "$PLATFORM" == windows-x64 ]]; then
-            unzip -q "build/release/$ARCHIVE" -d "$RUNNER_TEMP/paper-install"
-          else
-            tar -xzf "build/release/$ARCHIVE" -C "$RUNNER_TEMP/paper-install"
-          fi
-          install="$RUNNER_TEMP/paper-install/paper-$PLATFORM"
-          printf '%s\n' 'function main(): void { print(42); }' > "$RUNNER_TEMP/hello.paper"
-          if [[ "$PLATFORM" == windows-x64 ]]; then
-            output=$(node "$install/bin/paper.mjs" run "$RUNNER_TEMP/hello.paper" | tr -d '\r')
-            http="$RUNNER_TEMP/http-client.exe"
-          else
-            output=$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")
-            http="$RUNNER_TEMP/http-client"
-          fi
-          test "$output" = 42
-          node "$install/bin/paper.mjs" build "$install/examples/network/http-client.paper" -o "$http"
+          mkdir "$RUNNER_TEMP/paper-install" "$RUNNER_TEMP/no-node"
+          printf '%s\n' '#!/bin/sh' 'exit 99' > "$RUNNER_TEMP/no-node/node"
+          chmod +x "$RUNNER_TEMP/no-node/node"
+          ln -s node "$RUNNER_TEMP/no-node/nodejs"
+          export PATH="$RUNNER_TEMP/no-node:$PATH"
+          tar -xzf "build/release/$ARCHIVE" -C "$RUNNER_TEMP/paper-install"
+          install="$RUNNER_TEMP/paper-install/paper-linux-x64"
+          test -z "$(find "$install" -type f -name '*.mjs' -print -quit)"
+          printf '%s\n' 'function twice(parts: string[], n: i32): string { return `${parts[0]}${n * 2}${parts[1]}`; }' 'function main(): void { print(twice`answer ${21}`); }' > "$RUNNER_TEMP/hello.paper"
+          test "$("$install/bin/paper" --version)" = "Paper $(cat "$install/VERSION")"
+          "$install/bin/paper" check "$RUNNER_TEMP/hello.paper"
+          test "$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")" = 'answer 42'
+          "$install/bin/paper" build "$install/examples/network/http-client.paper" -o "$RUNNER_TEMP/http-client"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -116,10 +123,58 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  verify-windows:
+    name: Verify the Windows archive without Node.js
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paper-windows-x64
+          path: ${{ runner.temp }}/artifacts
+      - name: Run the native Windows runner
+        shell: pwsh
+        env:
+          LLVM_MINGW_SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $toolchain = "llvm-mingw-${env:LLVM_MINGW_VERSION}-ucrt-x86_64"
+          $zip = Join-Path $env:RUNNER_TEMP "$toolchain.zip"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/${env:LLVM_MINGW_VERSION}/$toolchain.zip" -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne $env:LLVM_MINGW_SHA256) {
+            throw 'LLVM-MinGW archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          $env:PATH = "$(Join-Path $env:RUNNER_TEMP "$toolchain/bin");$env:SystemRoot/System32;$env:SystemRoot"
+          $env:PAPER_CLANG = $null
+          $env:PAPER_OPENSSL_ROOT = $null
+          if (Get-Command node -ErrorAction SilentlyContinue) { throw 'Node.js is on PATH' }
+          $installRoot = Join-Path $env:RUNNER_TEMP 'paper-install'
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP 'artifacts/paper-windows-x64.zip') -DestinationPath $installRoot
+          $install = Join-Path $installRoot 'paper-windows-x64'
+          if (Get-ChildItem -LiteralPath $install -Recurse -Filter '*.mjs') { throw 'Archive contains JavaScript launchers' }
+          $paper = Join-Path $install 'bin/paper.exe'
+          $version = (Get-Content -Raw (Join-Path $install 'VERSION')).Trim()
+          if ((& $paper --version) -ne "Paper $version" -or $LASTEXITCODE) { throw 'Incorrect Paper version' }
+          $hello = Join-Path $env:RUNNER_TEMP 'hello.paper'
+          @(
+            'function twice(parts: string[], n: i32): string { return `${parts[0]}${n * 2}${parts[1]}`; }'
+            'function main(): void { print(twice`answer ${21}`); }'
+          ) | Set-Content -LiteralPath $hello -Encoding ascii
+          & $paper check $hello
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((& $paper run $hello) -ne 'answer 42' -or $LASTEXITCODE) { throw 'Paper run smoke test failed' }
+          if ((& (Join-Path $install 'bin/paper.cmd') run $hello) -ne 'answer 42' -or $LASTEXITCODE) {
+            throw 'Paper launcher smoke test failed'
+          }
+          & $paper build (Join-Path $install 'examples/network/http-client.paper') -o (Join-Path $env:RUNNER_TEMP 'http-client.exe')
+          exit $LASTEXITCODE
+
   release:
     name: Publish release archives
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, verify-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

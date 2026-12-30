@@ -20,7 +20,8 @@ export function tokenByte(token: i32, index: i32): i32 {
 
 export function tokenText(token: i32, expected: string): bool {
     const length = tokenEnd(token) - tokenStart(token);
-    if ((length as usize) != expected.length) return false;
+    // Template chunks are text even when their bytes spell an operator or delimiter.
+    if ((length as usize) != expected.length || tokenKind(token) == 7) return false;
     for (let index = 0; index < length; index++) {
         if (tokenByte(token, index) != (expected[index] as i32)) return false;
     }
@@ -122,6 +123,7 @@ function quoted(file: i32, start: i32, quote: i32): i32 {
         if (c == 92) {
             end++;
             if (sourceByte(file, end) == -1) diagnostic(file, end, "unterminated string escape");
+            if (sourceByte(file, end) == 13 && sourceByte(file, end + 1) == 10) end++;
         }
         end++;
     }
@@ -134,53 +136,90 @@ function punctuation(c: i32): bool {
         c == 61 || c == 62 || c == 91 || c == 93 || c == 123 || c == 124 || c == 125;
 }
 
-export function lex(file: i32): void {
-    let p = 0;
-    let first = 0;
+function templateSubstitution(file: i32, start: i32): i32 {
+    let p = start;
+    let depth = 1;
+    while (depth > 0) {
+        const c = sourceByte(file, p);
+        if (c == -1) diagnostic(file, start - 2, "unterminated template substitution");
+        if (c == 123) depth++;
+        if (c == 125) depth--;
+        p = scanToken(file, p);
+    }
+    return p;
+}
+
+function template(file: i32, start: i32): i32 {
+    emitToken(6, file, start, start + 1);
+    let p = start + 1;
+    let chunk = p;
     while (sourceByte(file, p) != -1) {
         const c = sourceByte(file, p);
-        const next = sourceByte(file, p + 1);
-        if (c == 32 || c == 9 || c == 10 || c == 13) {
-            p++;
-        } else if (c == 47 && next == 47) {
-            while (sourceByte(file, p) >= 0 && sourceByte(file, p) != 10 && sourceByte(file, p) != 13) p++;
-        } else if (c == 47 && next == 42) {
-            p += 2;
-            while (!(sourceByte(file, p) == 42 && sourceByte(file, p + 1) == 47)) {
-                if (sourceByte(file, p) < 0) diagnostic(file, p, "unterminated block comment");
-                p++;
-            }
-            p += 2;
+        if (c == 96) {
+            emitToken(7, file, chunk, p);
+            emitToken(6, file, p, p + 1);
+            return p + 1;
+        }
+        if (c == 36 && sourceByte(file, p + 1) == 123) {
+            emitToken(7, file, chunk, p);
+            emitToken(6, file, p, p + 1);
+            emitToken(6, file, p + 1, p + 2);
+            p = templateSubstitution(file, p + 2);
+            chunk = p;
         } else {
-            const start = p;
-            let kind = 6;
-            if (alpha(c)) {
-                kind = 1;
-                p++;
-                while (alpha(sourceByte(file, p)) || digit(sourceByte(file, p))) p++;
-            } else if (digit(c) || (c == 46 && digit(next))) {
-                p = numberToken(file, p);
-                if (first == 0) first = size(1);
-                continue;
-            } else if (c == 34 || c == 39) {
-                kind = 4;
-                p = quoted(file, p, c);
-            } else if (punctuation(c)) {
-                p++;
-                if ((c == 61 && next == 62) || (next == 61 && (c == 33 || c == 37 || c == 42 || c == 43 || c == 45 ||
-                                    c == 47 || c == 60 || c == 61 || c == 62)) ||
-                    (c == next && (c == 38 || c == 43 || c == 45 || c == 124))) {
-                    p++;
-                    if ((c == 33 || c == 61) && next == 61 && sourceByte(file, p) == 61) p++;
-                }
-            } else {
-                diagnostic(file, p, "unexpected source byte");
-            }
-            const token = emitToken(kind, file, start, p);
-            if (first == 0) first = token;
+            if (c == 92 && sourceByte(file, p + 1) != -1) p++;
+            p++;
         }
     }
-    const last = emitToken(5, file, p, p);
-    if (first == 0) first = last;
-    store(2, file, 0, first);
+    diagnostic(file, start, "unterminated template literal");
+    return p;
+}
+
+function scanToken(file: i32, start: i32): i32 {
+    let p = start;
+    const c = sourceByte(file, p);
+    const next = sourceByte(file, p + 1);
+    if (c == 32 || c == 9 || c == 10 || c == 13) return p + 1;
+    if (c == 47 && next == 47) {
+        while (sourceByte(file, p) >= 0 && sourceByte(file, p) != 10 && sourceByte(file, p) != 13) p++;
+        return p;
+    }
+    if (c == 47 && next == 42) {
+        p += 2;
+        while (!(sourceByte(file, p) == 42 && sourceByte(file, p + 1) == 47)) {
+            if (sourceByte(file, p) < 0) diagnostic(file, p, "unterminated block comment");
+            p++;
+        }
+        return p + 2;
+    }
+    if (digit(c) || (c == 46 && digit(next))) return numberToken(file, p);
+    if (c == 96) return template(file, p);
+    let kind = 6;
+    if (alpha(c)) {
+        kind = 1;
+        p++;
+        while (alpha(sourceByte(file, p)) || digit(sourceByte(file, p))) p++;
+    } else if (c == 34 || c == 39) {
+        kind = 4;
+        p = quoted(file, p, c);
+    } else if (punctuation(c)) {
+        p++;
+        if ((c == 61 && next == 62) || (next == 61 && (c == 33 || c == 37 || c == 42 || c == 43 || c == 45 ||
+                            c == 47 || c == 60 || c == 61 || c == 62)) ||
+            (c == next && (c == 38 || c == 43 || c == 45 || c == 124))) {
+            p++;
+            if ((c == 33 || c == 61) && next == 61 && sourceByte(file, p) == 61) p++;
+        }
+    } else {
+        diagnostic(file, p, "unexpected source byte");
+    }
+    emitToken(kind, file, start, p);
+    return p;
+}
+
+export function lex(file: i32): void {
+    store(2, file, 0, size(1) + 1);
+    let p = 0;
+    while (sourceByte(file, p) != -1) p = scanToken(file, p);
+    emitToken(5, file, p, p);
 }

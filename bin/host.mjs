@@ -60,6 +60,7 @@ export function compilerRun(path, target, source, options = {}) {
     cwd: options.cwd,
     output: options.output,
     acceptFailure: true,
-    env: { ...process.env, PAPER_BOOT_SOURCE: programPath(source, target), PAPER_BOOT_IR: options.stage ?? "" },
+    env: { ...process.env, PAPER_BOOT_SOURCE: programPath(source, target), PAPER_BOOT_IR: options.stage ?? "",
+      PAPER_BOOT_TARGET: options.outputTarget ?? target },
   });
 }

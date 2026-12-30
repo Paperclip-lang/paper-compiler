@@ -47,7 +47,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53;
 }
 
 export function rootOf(node: i32): i32 {
@@ -422,6 +422,13 @@ function clockMember(space: i32, method: i32): i32 {
             result = instantType();
         } else if (tokenText(method, "between")) {
             count = 2;
+        } else if (tokenText(method, "sleepSync")) {
+            hint = durationType();
+            result = 0;
+        } else if (tokenText(method, "sleep")) {
+            requireAsync(method, "Time.sleep requires an async function; use Time.sleepSync for blocking waits");
+            hint = 9;
+            result = containerType(5, 0, 0, method);
         } else if (!tokenText(method, "elapsed")) {
             tokenError(method, "unknown Time function");
         }

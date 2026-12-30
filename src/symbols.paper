@@ -8,7 +8,7 @@ import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
 import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerKind, counterKind } from "./domains";
-import { word, store, fileCount, openImport } from "./platform";
+import { word, store, fileCount, openImport, targetWindows } from "./platform";
 import { append, size, state } from "./table";
 import { lex, tokenKind, tokenByte, tokenText, stringToken, tokenError, tokenStart, tokenEnd, firstToken, sameToken, digit } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced, closingToken } from "./cursor";
@@ -485,7 +485,7 @@ function checkName(file: i32, token: i32, allowImport: bool): void {
         (!allowImport && importAlias(file, token) != 0)) tokenError(token, "duplicate or reserved declaration");
 }
 
-function readImport(): void {
+function readImport(selected: bool): void {
     const begin = size(3) + 1;
     const extensionImport = accept("extension");
     need("{");
@@ -493,24 +493,31 @@ function readImport(): void {
         const imported = name();
         let alias = imported;
         if (accept("as")) alias = name();
-        const file = currentFile();
-        if (!extensionImport) {
-            // The child process module can shadow the built-in OS-thread spawn.
-            if (tokenText(imported, "spawn") && tokenText(alias, "spawn")) {
-                if (importAlias(file, alias) != 0) tokenError(alias, "duplicate or reserved declaration");
-            } else checkName(file, alias, false);
+        if (selected) {
+            const file = currentFile();
+            if (!extensionImport) {
+                // The child process module can shadow the built-in OS-thread spawn.
+                if (tokenText(imported, "spawn") && tokenText(alias, "spawn")) {
+                    if (importAlias(file, alias) != 0) tokenError(alias, "duplicate or reserved declaration");
+                } else checkName(file, alias, false);
+            }
+            const row = append(3);
+            if (extensionImport) store(3, row, 5, -1);
+            store(3, row, 0, file);
+            store(3, row, 2, imported);
+            store(3, row, 3, alias);
         }
-        const row = append(3);
-        if (extensionImport) store(3, row, 5, -1);
-        store(3, row, 0, file);
-        store(3, row, 2, imported);
-        store(3, row, 3, alias);
         if (!accept(",")) break;
     }
     need("}");
     need("from");
-    const path = next();
+    const path = cursor();
     if (tokenKind(path) != 4) tokenError(path, "expected a relative module path string");
+    next();
+    if (!selected) {
+        need(";");
+        return;
+    }
     const both = stringToken(path, "std");
     const math = stringToken(path, "std:math");
     const console = stringToken(path, "std:console");
@@ -652,10 +659,77 @@ function readImport(): void {
     need(";");
 }
 
-function collect(): void {
-    while (tokenKind(cursor()) != 5) {
+function targetPredicate(windows: bool): bool {
+    need("target");
+    need(".");
+    need("os");
+    const unequal = accept("!=");
+    if (!unequal) need("==");
+    const system = cursor();
+    const win32 = stringToken(system, "win32");
+    if (!win32 && !stringToken(system, "linux")) tokenError(system, "expected target OS 'win32' or 'linux'");
+    next();
+    if (unequal) return windows != win32;
+    return windows == win32;
+}
+
+function collectWhen(selected: bool, windows: bool): void {
+    let remaining = selected;
+    while (true) {
+        need("(");
+        const matches = targetPredicate(windows);
+        need(")");
+        need("{");
+        collect(true, remaining && matches, windows);
+        need("}");
+        if (matches) remaining = false;
+        if (!accept("else")) return;
+        if (!accept("when")) {
+            need("{");
+            collect(true, remaining, windows);
+            need("}");
+            return;
+        }
+    }
+}
+
+function declarationGroup(open: string, close: string, selected: bool): void {
+    if (selected) {
+        balanced(open, close);
+        return;
+    }
+    need(open);
+    // Validate the delimiters of an inactive declaration without resolving its body.
+    while (!accept(close)) {
+        if (at("(")) declarationGroup("(", ")", false);
+        else if (at("[")) declarationGroup("[", "]", false);
+        else if (at("{")) declarationGroup("{", "}", false);
+        else {
+            if (tokenKind(cursor()) == 5 || at(")") || at("]") || at("}")) need(close);
+            next();
+        }
+    }
+}
+
+function skipDeclarationTail(end: string, selected: bool): void {
+    while (!at(end)) {
+        if (at("(")) declarationGroup("(", ")", selected);
+        else if (at("[")) declarationGroup("[", "]", selected);
+        else {
+            if (tokenKind(cursor()) == 5 || at("}") || at(";") || at("{") || at(")") || at("]")) need(end);
+            next();
+        }
+    }
+}
+
+function collect(insideWhen: bool, selected: bool, windows: bool): void {
+    while (tokenKind(cursor()) != 5 && (!insideWhen || !at("}"))) {
+        if (accept("when")) {
+            collectWhen(selected, windows);
+            continue;
+        }
         if (accept("import")) {
-            readImport();
+            readImport(selected);
             continue;
         }
         const exported = accept("export");
@@ -672,6 +746,10 @@ function collect(): void {
         if (!isPure && !isAsync && !isThread && !isLocal && !foreign && (at("struct") || at("class") || at("interface"))) {
             const kind = next();
             const token = name();
+            const signature = cursor();
+            if (!tokenText(kind, "struct")) skipDeclarationTail("{", selected);
+            declarationGroup("{", "}", selected);
+            if (!selected) continue;
             checkName(currentFile(), token, false);
             const row = append(6);
             if (tokenText(kind, "class")) store(6, row, 0, 3);
@@ -679,20 +757,35 @@ function collect(): void {
             else store(6, row, 0, 1);
             store(6, row, 1, token);
             store(6, row, 2, currentFile());
-            store(6, row, 3, cursor());
+            store(6, row, 3, signature);
             if (exported) store(6, row, 6, 1);
-            if (!tokenText(kind, "struct")) {
-                while (!at("{") && tokenKind(cursor()) != 5) next();
-            }
-            balanced("{", "}");
         } else if (accept("function")) {
             const token = name();
+            const signature = cursor();
+            declarationGroup("(", ")", selected);
+            let body = 0;
+            if (foreign) {
+                skipDeclarationTail("from", selected);
+                need("from");
+                if (tokenKind(cursor()) != 4) tokenError(cursor(), "expected a shared library path");
+                next();
+                if (accept("as")) {
+                    if (tokenKind(cursor()) != 4) tokenError(cursor(), "expected a native symbol string");
+                    next();
+                }
+                need(";");
+            } else {
+                skipDeclarationTail("{", selected);
+                body = cursor();
+                declarationGroup("{", "}", selected);
+            }
+            if (!selected) continue;
             checkName(currentFile(), token, false);
             const row = append(4);
             store(4, row, 0, token);
             store(4, row, 1, currentFile());
             if (exported) store(4, row, 2, 1);
-            store(4, row, 3, cursor());
+            store(4, row, 3, signature);
             if (isPure) store(4, row, 10, 1);
             if (isThread) {
                 if (isAsync || foreign) tokenError(token, "thread functions must be synchronous Paper functions");
@@ -708,17 +801,10 @@ function collect(): void {
                 store(4, row, 13, 1);
                 store(0, 3, 0, 1);
             }
-            balanced("(", ")");
             if (foreign) {
                 if (isPure) tokenError(token, "extern functions cannot be pure");
-                while (!at(";") && tokenKind(cursor()) != 5) next();
-                need(";");
                 store(4, row, 8, -1);
-            } else {
-                while (!at("{") && tokenKind(cursor()) != 5) next();
-                store(4, row, 7, cursor());
-                balanced("{", "}");
-            }
+            } else store(4, row, 7, body);
         } else {
             tokenError(cursor(), "expected a supported module declaration");
         }
@@ -726,12 +812,13 @@ function collect(): void {
 }
 
 export function collectModules(): void {
+    const windows = targetWindows();
     let file = 0;
     while (file < fileCount()) {
         lex(file);
         seek(firstToken(file));
         setFile(file);
-        collect();
+        collect(false, true, windows);
         file++;
     }
     for (let row = 1; row <= size(3); row++) {

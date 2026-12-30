@@ -995,6 +995,10 @@ function cCall(node: i32): void {
     if (isClock) {
         if (args != 0) output(",");
         cSite(nodeToken(node));
+        if (fn == 3 && promiseType(nodeType(node))) {
+            output(",");
+            runtimeSite(nodeToken(node));
+        }
     }
     if (domainsEnabled() && fn == -1 && nodeType(args) == 14) {
         output(",P_location(");
@@ -1349,7 +1353,10 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         if (managed(ty)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
         if (nodeB(node) != 0 && operation != 5) effectFlow(memoryEffect(1, 2), token);
     }
-    if (kind == 18 && nodeA(node) == 3 && !tokenText(token, "between")) effectFlow(6, token);
+    if (kind == 18 && nodeA(node) == 3 && !tokenText(token, "between")) {
+        effectFlow(6, token);
+        if (promiseType(ty)) effectFlow(0, token);
+    }
     if (kind == 27 || kind == 29) effectFlow(1, token);
     if (kind == 28) dropFlow(nodeType(nodeA(node)), 0, token);
     if (kind == 34 || kind == 35 || kind == 36) effectFlow(5, token);

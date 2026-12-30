@@ -193,12 +193,13 @@ test("both capture paths drain large stdout and stderr, preserving raw bytes", (
   assert.equal(run.stdout, "1048577\n1048577\n0\n255\n42\n0\ntrue\ntrue\n42\n");
 });
 
-test("spawn lets the executor run while the child is blocked, and pending tasks can be dropped", () => {
+test("the executor wakes for a timer while waiting for a child, and pending tasks can be dropped", () => {
   const run = paper(`
     import { spawn, ChildProcessResult } from "std:child_process";
     import { fs } from "std:fs";
+    import { Time } from "std:time";
     async function release(): void {
-      await yieldNow();
+      await Time.sleep(10);
       const concurrent = await spawn(${child()}, ["second child"]);
       print(concurrent.stdout.trim());
       print(concurrent.status);
@@ -206,6 +207,7 @@ test("spawn lets the executor run while the child is blocked, and pending tasks 
     }
     async function main(): void {
       const task = spawn(${child()}, ["gate"]);
+      const timer = Time.sleep(60000);
       await release();
       const result: ChildProcessResult = await task;
       print(result.stdout);
@@ -213,6 +215,7 @@ test("spawn lets the executor run while the child is blocked, and pending tasks 
       print(result.stderr.length);
       const abandoned = spawn(${child()});
       cancel(abandoned);
+      cancel(timer);
       print("cancelled");
     }`);
   assert.equal(run.status, 0, run.stderr);

@@ -22,6 +22,7 @@ import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, cont
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
+import { objectType } from "./symbols";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -401,20 +402,23 @@ function jsonCall(node: i32): void {
     const args = nodeB(node);
     output(jsonSymbol(operation));
     output("(");
-    if (operation == 10) output("&");
-    variable("p_arg", args);
-    if (operation == 10) {
-        output(",&");
-        variable("p_json_shape", nodeType(args));
-    } else if (nodeNext(args) != 0) {
+    if (args != 0) {
+        const shape = operation == 10 || operation == 11;
+        if (shape) output("&");
+        variable("p_arg", args);
+        if (shape) {
+            output(",&");
+            variable("p_json_shape", nodeType(args));
+        } else if (nodeNext(args) != 0) {
+            output(",");
+            variable("p_arg", nodeNext(args));
+        }
         output(",");
-        variable("p_arg", nodeNext(args));
     }
     if (managed(nodeType(node))) {
-        output(",");
         emitHome(ambientDomain());
+        output(",");
     }
-    output(",");
     runtimeSite(nodeToken(node));
     output(");})");
 }
@@ -1276,7 +1280,7 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
     if (kind == 4 || kind == 20 || (kind == 13 && aggregateKind(ty) == 4) || ((kind == 39 || kind == 41) && managed(ty))) {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
     }
-    if (kind == 41 || (kind == 39 && (nodeA(node) != 10 || managed(nodeType(nodeB(node))))) ||
+    if (kind == 41 || (kind == 39 && nodeB(node) != 0 && (nodeA(node) < 10 || managed(nodeType(nodeB(node))))) ||
         ((kind == 11 || kind == 12) && managed(nodeType(nodeA(node))))) {
         effectFlow(memoryEffect(1, 2), token);
     }
@@ -1545,6 +1549,17 @@ export function emitExpr(node: i32): void {
             output("=");
             emitExpr(item);
             output(";");
+            if (objectType(ty) && managed(nodeType(item))) {
+                output("paper_domain_require(");
+                variable("p_agg", node);
+                output("->");
+                cClassField(ty, nodeField(item));
+                output(",");
+                emitHome(ambientDomain());
+                output(",");
+                runtimeSite(nodeToken(item));
+                output(");");
+            }
         }
         variable("p_agg", node);
         output(";})");

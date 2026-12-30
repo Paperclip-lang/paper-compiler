@@ -18,6 +18,7 @@ import { baseClass, fieldAt, methodReceiver, firstConstructor, constructorClass,
          arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
+import { objectShape, objectType } from "./symbols";
 
 // Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
 // as an item in an argument or aggregate list.
@@ -315,6 +316,83 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     }
     if (!dynamic && count != length(ty)) tokenError(token, "aggregate initializer is missing elements");
     return make(13, ty, token, head, 0);
+}
+
+function jsonLiteral(token: i32, value: i32): i32 {
+    requireJsonShape(nodeType(value), nodeToken(value));
+    return make(39, jsonValueType(), token, 11, value);
+}
+
+function objectLiteral(token: i32, hint: i32): i32 {
+    const json = jsonValueType() != 0 && hint == jsonValueType();
+    const known = objectType(hint);
+    enableDomains();
+    const names: i32[] = [];
+    const types: i32[] = [];
+    let head = 0;
+    let tail = 0;
+    while (!at("}")) {
+        const key = name();
+        for (let i: usize = 0; i < names.length; i++) {
+            if (sameToken(names[i], key)) tokenError(key, "duplicate field initializer");
+        }
+        let expected = hint;
+        if (known) {
+            const field = findField(hint, key);
+            if (field == 0) tokenError(key, "unknown field");
+            expected = fieldType(field);
+        }
+        need(":");
+        let item = 0;
+        if (json) {
+            item = parse(1, expected);
+            if (managed(nodeType(item)) && !ownsExpr(item)) {
+                item = jsonLiteral(nodeToken(item), item);
+            }
+        } else item = expression(expected);
+        const ty = nodeType(item);
+        if (ty == 0 || handleType(ty) || scopedClosure(ty) || managerType(ty)) {
+            tokenError(nodeToken(item), "invalid Object field type");
+        }
+        if (managed(ty)) {
+            requireOwned(item);
+            requireDomain(item, ambientDomain());
+        }
+        names.push(key);
+        types.push(ty);
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        if (!accept(",")) break;
+    }
+    need("}");
+    let ty = hint;
+    if (!known) ty = objectShape(token, names, types, json);
+    if (known && length(ty) != names.length as i32) tokenError(token, "aggregate initializer is missing elements");
+    let index: usize = 0;
+    for (let item = head; item != 0; item = nodeNext(item)) {
+        store(9, item, 7, findField(ty, names[index]));
+        index++;
+    }
+    const literal = make(20, ty, token, head, 0);
+    if (json) return jsonLiteral(token, literal);
+    return literal;
+}
+
+function jsonArray(token: i32, ty: i32): i32 {
+    let head = 0;
+    let tail = 0;
+    while (!at("]")) {
+        let item = parse(1, ty);
+        if (nodeType(item) != ty || !ownsExpr(item)) item = jsonLiteral(nodeToken(item), item);
+        requireDomain(item, ambientDomain());
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        if (!accept(",")) break;
+    }
+    need("]");
+    return jsonLiteral(token, make(13, arrayType(ty, -1, token), token, head, 0));
 }
 
 function mathArity(method: i32): i32 {
@@ -1160,8 +1238,18 @@ function primary(hint: i32): i32 {
         need(")");
         return value;
     }
-    if (tokenText(token, "[")) return aggregate(token, hint, true);
-    if (tokenText(token, "{")) return aggregate(token, hint, false);
+    const json = jsonValueType() != 0 && hint == jsonValueType();
+    if (tokenText(token, "[")) {
+        if (json) return jsonArray(token, hint);
+        return aggregate(token, hint, true);
+    }
+    if (tokenText(token, "{")) {
+        if (hint < 0 || json || objectType(hint)) return objectLiteral(token, hint);
+        return aggregate(token, hint, false);
+    }
+    if (json && tokenText(token, "null") && resolveLocal(token) == 0) {
+        return make(39, hint, token, 12, 0);
+    }
     if (kind == 1) {
         if (at("=>")) return functionLiteral(token, hint, true, true, false);
         const row = resolveLocal(token);
@@ -1610,6 +1698,7 @@ function prefix(hint: i32): i32 {
                         if (ty == 14) tokenError(member, "unknown string member");
                         if (channelType(ty)) tokenError(member, "unknown channel operation");
                         if (sharedType(ty)) tokenError(member, "use a lock block or an atomic operation to access this handle");
+                        if (objectType(ty)) tokenError(member, "unknown Object field");
                         if (kind == 1 || kind == 3) tokenError(member, "unknown struct field");
                         tokenError(member, "expected a field");
                     }

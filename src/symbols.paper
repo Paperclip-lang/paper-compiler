@@ -345,6 +345,43 @@ export function managed(ty: i32): bool {
 export function fieldName(id: i32): i32 { return word(7, id, 0); }
 export function fieldType(id: i32): i32 { return word(7, id, 1); }
 
+export function objectType(ty: i32): bool {
+    return aggregateKind(ty) == 3 && word(6, ty - 14, 13) != 0;
+}
+
+export function objectShape(token: i32, names: i32[], types: i32[], ordered: bool): i32 {
+    const count = names.length as i32;
+    let shape = 1;
+    if (ordered) shape = 2; // JSON encoding follows the literal's source order.
+    for (let row = 1; row <= size(6); row++) {
+        const ty = row + 14;
+        if (word(6, row, 13) != shape || length(ty) != count) continue;
+        let matches = true;
+        for (let i = 0; i < count; i++) {
+            const field = findField(ty, names[i]);
+            if (field == 0 || fieldType(field) != types[i] || (ordered && field != firstField(ty) + i)) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return ty;
+    }
+    const row = append(6);
+    const ty = row + 14;
+    store(6, row, 0, 3);
+    store(6, row, 1, token);
+    store(6, row, 4, count);
+    store(6, row, 5, size(7) + 1);
+    store(6, row, 13, shape);
+    for (let i = 0; i < count; i++) {
+        const field = append(7);
+        store(7, field, 0, names[i]);
+        store(7, field, 1, types[i]);
+        store(7, field, 3, ty);
+    }
+    return ty;
+}
+
 export function findField(ty: i32, token: i32): i32 {
     for (let i = 0; i < length(ty); i++) {
         const field = fieldAt(ty, i);
@@ -1231,10 +1268,10 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
 
 export function resolveSignatures(): void {
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if ((aggregateKind(ty) == 3 && jsonRecord(ty) == 0 && !childRecord(ty) && !networkRecord(ty) && httpRecord(ty) == 0 && !ioRecord(ty)) || interfaceType(ty)) readParents(ty);
+        if ((aggregateKind(ty) == 3 && !objectType(ty) && jsonRecord(ty) == 0 && !childRecord(ty) && !networkRecord(ty) && httpRecord(ty) == 0 && !ioRecord(ty)) || interfaceType(ty)) readParents(ty);
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) {
-        if (jsonRecord(ty) == 0 && !fsRecord(ty) && !childRecord(ty) && !networkRecord(ty) && httpRecord(ty) == 0 && !ioRecord(ty) &&
+        if (!objectType(ty) && jsonRecord(ty) == 0 && !fsRecord(ty) && !childRecord(ty) && !networkRecord(ty) && httpRecord(ty) == 0 && !ioRecord(ty) &&
             (aggregateKind(ty) == 1 || aggregateKind(ty) == 3 || interfaceType(ty))) resolveMembers(ty);
     }
     for (let id = 1; id <= size(4); id++) readSignature(id);

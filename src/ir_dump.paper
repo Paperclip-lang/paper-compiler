@@ -16,6 +16,7 @@ import { jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerCode } from "./domains";
 import { hasEffect, orderedEffect, outputEffect } from "./effects";
 import { irStage } from "./ir_records";
+import { objectType } from "./symbols";
 
 function jsonBool(value: bool): void {
     if (value) output("true");
@@ -116,7 +117,8 @@ function dumpType(ty: i32): void {
             output("\"");
         }
     } else {
-        output(compositeName(kind));
+        if (objectType(ty)) output("object");
+        else output(compositeName(kind));
         output("\"");
         if (callable(ty)) {
             output(",\"result\":");
@@ -136,7 +138,8 @@ function dumpType(ty: i32): void {
             output(",\"id\":");
             outputNumber(ty);
             output(",\"name\":");
-            if (jsonRecord(ty) == 1) output("\"JsonValue\"");
+            if (objectType(ty)) output("\"Object\"");
+            else if (jsonRecord(ty) == 1) output("\"JsonValue\"");
             else if (jsonRecord(ty) == 2) output("\"JsonParseResult\"");
             else if (ioRecord(ty)) output("\"Stream\"");
             else if (httpRecord(ty) == 1) output("\"HttpRequest\"");

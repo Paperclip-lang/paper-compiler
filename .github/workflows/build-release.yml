@@ -162,6 +162,9 @@ jobs:
           & $paper check $hello
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((& $paper run $hello) -ne '42' -or $LASTEXITCODE) { throw 'Paper run smoke test failed' }
+          if ((& (Join-Path $install 'bin/paper.cmd') run $hello) -ne '42' -or $LASTEXITCODE) {
+            throw 'Paper launcher smoke test failed'
+          }
           & $paper build (Join-Path $install 'examples/network/http-client.paper') -o (Join-Path $env:RUNNER_TEMP 'http-client.exe')
           exit $LASTEXITCODE
 

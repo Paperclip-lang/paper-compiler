@@ -34,6 +34,7 @@ function packageRelease(target, runnerSource) {
     const runner = join(bin, "paper" + executableSuffix(target));
     mkdirSync(bin);
     run(process.execPath, [join(root, "bin", "paper.mjs"), "build", runnerSource, "--target", target, "-O2", "-o", runner]);
+    if (windows) writeFileSync(join(bin, "paper.cmd"), '@echo off\r\n"%~dp0paper.exe" %*\r\nexit /b %errorlevel%\r\n');
     writeFileSync(join(packageRoot, "VERSION"), (process.env.PAPER_RELEASE_VERSION ?? "dev").replace(/^v(?=\d)/, "") + "\n");
     if (!windows) {
       chmodSync(join(into, compiler), 0o755);

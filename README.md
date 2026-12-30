@@ -8,7 +8,7 @@ The [Paper Language and Runtime Specification](specs/SPECIFICATION.md) is mainta
 
 Download `paper-linux-x64.tar.gz` or `paper-windows-x64.zip` from [GitHub Releases](https://github.com/Paperclip-lang/paper-compiler/releases), then extract the archive. The current workflow packages the bootstrapped x64 compiler, the native CLI and the runtime sources. Install Clang 17+ on Linux or LLVM-MinGW on Windows. The Windows archive includes the static OpenSSL libraries for programs that import `std:http`. On Linux, those programs use the system OpenSSL development package and `pkg-config`.
 
-From a native archive, run `./bin/paper run examples/stdlib.paper` on Linux or `.\bin\paper.exe run examples\stdlib.paper` on Windows. Set `PAPER_CLANG` if the Clang driver you want to use is outside `PATH`. The v0.4.0 archives use the Node.js-based CLI and `paper.cmd` on Windows.
+From a native archive, run `./bin/paper run examples/stdlib.paper` on Linux or `.\bin\paper.exe run examples\stdlib.paper` on Windows. The Windows archive also includes `paper.cmd`, which forwards to `paper.exe`. Set `PAPER_CLANG` if the Clang driver you want to use is outside `PATH`. The v0.4.0 archives use the Node.js-based CLI.
 
 The [build workflow](.github/workflows/build-release.yml) verifies bootstrap for both targets and tests the native CLI in both extracted archives with Node.js unavailable. Push a tag beginning with `v` to publish both downloads in a GitHub Release. Normal builds provide the same files as workflow artifacts.
 

@@ -272,6 +272,19 @@ test("async closures reject borrowed captures and require a matching callable ty
   }
 });
 
+test("native external operations require an unsafe async context", () => {
+  const cases = [
+    ["external-safe", "async function main(): void { const task = externalTask(0); }", /requires an unsafe block/],
+    ["external-sync", "function main(): void { unsafe { const task = externalTask(0); } }", /requires an async function/],
+    ["external-type", 'async function main(): void { unsafe { const task = externalTask("op"); } }', /incompatible type/],
+  ];
+  for (const [name, source, message] of cases) {
+    const result = paper(name, source, "check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+  }
+});
+
 test("callback access summaries propagate through a wrapper", () => {
   const wrapper = `
     class Cell { value: i32; }

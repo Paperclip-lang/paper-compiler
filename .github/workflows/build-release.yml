@@ -196,7 +196,7 @@ jobs:
         include:
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - runner: macos-15
+          - runner: macos-26
             target: arm64-apple-darwin
     steps:
       - uses: actions/checkout@v4

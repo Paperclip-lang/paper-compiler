@@ -221,6 +221,7 @@ jobs:
           prefix="$(brew --prefix openssl@3)"
           test -f "$prefix/lib/libssl.a"
           echo "PAPER_CLANG=$(xcrun --find clang)" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
           echo "PAPER_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
       - name: Bootstrap and test the native compiler
         env:

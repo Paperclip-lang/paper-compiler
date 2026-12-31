@@ -6,11 +6,11 @@ The [Paper Language and Runtime Specification](specs/SPECIFICATION.md) is mainta
 
 ## Install from a release
 
-Download `paper-linux-x64.tar.gz` or `paper-windows-x64.zip` from [GitHub Releases](https://github.com/Paperclip-lang/paper-compiler/releases), then extract the archive. The current workflow packages the bootstrapped x64 compiler, the native CLI and the runtime sources. Install Clang 17+ on Linux or LLVM-MinGW on Windows. The Windows archive includes the static OpenSSL libraries for programs that import `std:http`. On Linux, those programs use the system OpenSSL development package and `pkg-config`.
+Download the archive for your host from [GitHub Releases](https://github.com/Paperclip-lang/paper-compiler/releases). The workflow produces `paper-linux-x64.tar.gz`, `paper-linux-arm64.tar.gz`, `paper-windows-x64.zip`, `paper-macos-arm64.tar.gz` and `paper-macos-x64.tar.gz`. Install Clang 17+ on Linux, LLVM-MinGW on Windows, or Xcode Command Line Tools on macOS. The Windows archive includes static OpenSSL. Install the system OpenSSL development files on Linux or set `PAPER_OPENSSL_ROOT` to an OpenSSL installation on macOS when building programs that import `std:http` from a standalone archive. The Paperclip package selects the host toolchain and its OpenSSL files automatically.
 
 From a native archive, run `./bin/paper run examples/stdlib.paper` on Linux or `.\bin\paper.exe run examples\stdlib.paper` on Windows. The Windows archive also includes `paper.cmd`, which forwards to `paper.exe`. Set `PAPER_CLANG` if the Clang driver you want to use is outside `PATH`. The v0.4.0 archives use the Node.js-based CLI.
 
-The [build workflow](.github/workflows/build-release.yml) verifies bootstrap for both targets and tests the native CLI in both extracted archives with Node.js unavailable. Push a tag beginning with `v` to publish both downloads in a GitHub Release. Normal builds provide the same files as workflow artifacts.
+The [build workflow](.github/workflows/build-release.yml) verifies bootstrap and runs the CLI from each archive with Node.js unavailable. Push a tag beginning with `v` to publish the compiler archives in a GitHub Release. Normal builds provide the same files as workflow artifacts.
 
 ## Build and verify
 
@@ -42,9 +42,9 @@ The bootstrap builds stage 1 with the reference compiler, runs each successive c
 
 To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine executable or wrapper with the default `Z:` mapping, then run `node test-windows.mjs ../paper-lang` with LLVM-MinGW in `PAPER_CLANG`. The test runs the Windows compiler, checks Unicode imports and diagnostics, compares HIR/MIR dumps, and executes Windows programs built directly and from bitcode.
 
-### Linux ARM64 and macOS on Apple Silicon
+### Linux ARM64 and macOS
 
-The target triples are `aarch64-unknown-linux-gnu` and `arm64-apple-darwin`. A compiler running on either host selects its native target by default. From another host, pass `--target` to select the output platform. Building native output or LLVM IR requires a Clang driver with the target sysroot or SDK. Set `PAPER_CLANG` to a driver configured for that target.
+The target triples are `aarch64-unknown-linux-gnu`, `arm64-apple-darwin` for Apple Silicon and `x86_64-apple-darwin` for Intel Macs. The compiler selects the host's native target by default. From another host, pass `--target` to select the output platform and set `PAPER_CLANG` to a Clang driver configured with the target sysroot or SDK.
 
 Copy the `stage2.c` produced by an x64 bootstrap of the same compiler revision to the ARM64 host. On Windows the seed is in `build/windows/stage2.c`. On Linux x64 it is in `build/stage2.c`.
 

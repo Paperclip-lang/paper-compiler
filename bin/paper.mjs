@@ -4,7 +4,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTarget, buildDirectory, clangTargetArguments, compilerRun, execute, executableSuffix,
-  isLinux, macTarget, nativeTarget, run, windowsTarget } from "./host.mjs";
+  isDarwin, isLinux, nativeTarget, run, windowsTarget } from "./host.mjs";
 import { bundledWindowsOpenSsl, staticOpenSsl } from "./openssl.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -71,7 +71,7 @@ function options(args) {
 function openSslArguments(target) {
   const configured = process.env.PAPER_OPENSSL_ROOT;
   const windows = target === windowsTarget;
-  if (configured || windows || target === macTarget) {
+  if (configured || windows || isDarwin(target)) {
     let installation;
     if (configured) installation = staticOpenSsl(resolve(configured));
     else if (windows) installation = staticOpenSsl(join(root, "build", "openssl", "windows")) ?? bundledWindowsOpenSsl(root, clang);

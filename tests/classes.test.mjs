@@ -34,7 +34,7 @@ const hierarchy = `
   }
 `;
 
-test("rejects an inherited receiver that would bypass an override", () => {
+test("inherited methods dispatch virtually and private methods stay local", () => {
   const result = paper("bypassed-override", `
     class Counter {
       value: i32;
@@ -47,10 +47,14 @@ test("rejects an inherited receiver that would bypass an override", () => {
         if (this.value + amount <= this.limit) super.add(amount);
       }
     }
-    function main(): void { new Bounded(0, 0).add(); }
-  `, "check");
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /borrowing as a base class would bypass an override/);
+    function main(): void {
+      const bounded = new Bounded(0, 0);
+      bounded.add();
+      print(bounded.value);
+    }
+  `, "run");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "0");
 
   const privateMethod = paper("private-base-method", `
     class Base {
@@ -78,13 +82,54 @@ test("rejects an inherited receiver that would bypass an override", () => {
     }
     class Derived extends Base { override add(): void {} }
     function bump(c: Base): void { c.add(); }
-    function main(): void { new Derived(); }
-  `, "check");
-  assert.equal(constructor.status, 1, constructor.stderr);
-  assert.match(constructor.stderr, /borrowing as a base class would bypass an override/);
+    function main(): void {
+      const value = new Derived();
+      value.add();
+      print(value.value);
+    }
+  `, "run");
+  assert.equal(constructor.status, 0, constructor.stderr);
+  assert.equal(constructor.stdout.trim(), "1");
 });
 
-test("rejects base argument conversions that bypass an override", () => {
+test("super selects the base body while nested calls keep the virtual receiver", () => {
+  const source = (body, addOne) => `
+    class Counter {
+      value: i32;
+      add(n: i32): void { this.value += n; }
+      read(): i32 { return this.value; }
+      addOne(): void { ${body} }
+    }
+    function observe(c: Counter): void { print(c.read()); }
+    class BoundedCounter extends Counter {
+      limit: i32;
+      override add(n: i32): void {
+        if (this.value + n <= this.limit) super.add(n);
+      }
+      override read(): i32 { return this.limit + 7; }
+      override addOne(): void { ${addOne} }
+    }
+    function main(): void {
+      const c = new BoundedCounter(0, 0);
+      c.addOne();
+      print(c.value);
+    }
+  `;
+  for (const [name, body, expected] of [
+    ["method", "this.add(1);", "0"],
+    ["alias", "const alias = this; observe(alias);", "7\n0"],
+    ["closure", "const run = () => observe(this); run();", "7\n0"],
+  ]) {
+    const result = paper("super-forwarding-" + name, source(body, "super.addOne();"), "run");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.replaceAll("\r\n", "\n").trim(), expected);
+  }
+  const safe = paper("super-direct", source("this.add(1);", "this.add(1);"), "run");
+  assert.equal(safe.status, 0, safe.stderr);
+  assert.equal(safe.stdout.trim(), "0");
+});
+
+test("base arguments and inherited forwarding preserve virtual method selection", () => {
   const source = `
     class Counter {
       value: i32;
@@ -115,10 +160,11 @@ test("rejects base argument conversions that bypass an override", () => {
         const c = new Child(0, 0);
         c.add(1);
         ${statement}
+        print(c.value);
       }
-    `, "check");
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /borrowing as a base class would bypass an override/);
+    `, "run", "-O2");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "0");
   }
   const valid = paper("preserved-base-methods", source + `
     function bumpBounded(c: Bounded): void { c.add(1); }
@@ -133,6 +179,67 @@ test("rejects base argument conversions that bypass an override", () => {
   `, "run");
   assert.equal(valid.status, 0, valid.stderr);
   assert.equal(valid.stdout.replaceAll("\r\n", "\n"), "0\n1\n");
+});
+
+test("construction, copying, and destruction set the active virtual receiver", () => {
+  const result = paper("virtual-lifecycle", `
+    class Base {
+      constructor() { print(this.read()); }
+      read(): i32 { return 1; }
+      drop(): void { print(this.read()); }
+    }
+    class Derived extends Base {
+      text: string;
+      constructor() { super(); this.text = "four"; }
+      override read(): i32 { return this.text.length as i32; }
+      drop(): void { print(this.read()); }
+    }
+    function read(value: Base): void { print(value.read()); }
+    function main(): void {
+      const original = new Derived();
+      read(original);
+      const duplicate = copy original;
+      read(duplicate);
+    }
+  `, "run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "1\n4\n4\n4\n1\n4\n1\n");
+});
+
+test("virtual calls include override effects, exclusive access, and checked exceptions", () => {
+  const hierarchy = `
+    class Base { value: i32; change(): void {} }
+    class Derived extends Base { override change(): void { print(1); this.value += 1; } }
+    function update(value: Base): void { value.change(); }
+  `;
+  const effect = paper("virtual-effect", hierarchy + `
+    pure function run(value: Base): void { value.change(); }
+    function main(): void {}
+  `, "check");
+  assert.equal(effect.status, 1, effect.stderr);
+  assert.match(effect.stderr, /has effects:.*io/);
+  const loan = paper("virtual-loan", hierarchy + `
+    function main(): void {
+      const owner = new Derived(0);
+      const alias = owner;
+      update(alias);
+    }
+  `, "check");
+  assert.equal(loan.status, 1, loan.stderr);
+  assert.match(loan.stderr, /read-only alias cannot supply exclusive access/);
+  const throws = paper("virtual-throws", `
+    class Base { read(): i32 throws Exception { return 1; } }
+    class Safe extends Base { override read(): i32 { return 2; } }
+    class Failure extends Base {
+      override read(): i32 throws Exception { throw new Exception("failure"); }
+    }
+    function read(value: Base): void {
+      try { print(value.read()); } catch (error) { print(error.message); }
+    }
+    function main(): void { read(new Safe()); read(new Failure()); }
+  `, "run");
+  assert.equal(throws.status, 0, throws.stderr);
+  assert.equal(throws.stdout.replaceAll("\r\n", "\n"), "2\nfailure\n");
 });
 
 test("base parameters borrow the complete derived owner and preserve overload ranking", () => {

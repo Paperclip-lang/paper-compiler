@@ -78,6 +78,8 @@ export function jsonMethod(token: i32): i32 {
     if (tokenText(token, "asBool")) return 8;
     if (tokenText(token, "numberText")) return 9;
     if (tokenText(token, "stringify")) return 10;
+    if (tokenText(token, "q")) return 14;
+    if (tokenText(token, "asNumber")) return 15;
     return 0;
 }
 
@@ -93,15 +95,19 @@ export function jsonSymbol(method: i32): string {
     if (method == 9) return "paper_json_number_text";
     if (method == 11) return "paper_json_from_value";
     if (method == 12) return "paper_json_null";
+    if (method == 13) return "paper_json_parse_value";
+    if (method == 14) return "paper_json_query";
+    if (method == 15) return "paper_json_as_number";
     return "paper_json_stringify";
 }
 
 export function jsonReturnType(method: i32): i32 {
     if (method == 1) return jsonResultType();
     if (method == 2) return 4;
-    if (method == 3 || method == 5) return jsonValueType();
+    if (method == 3 || method == 5 || method == 14) return jsonValueType();
     if (method == 4 || method == 8) return 1;
     if (method == 6) return 11;
+    if (method == 15) return 13;
     return 14;
 }
 

@@ -34,6 +34,7 @@ struct PaperJsonShape {
 };
 
 JsonParseResult *paper_json_parse(PaperSequence *source, PaperDomain *home, const char *at);
+JsonValue *paper_json_parse_value(PaperSequence *source, PaperDomain *home, const char *at);
 int32_t paper_json_kind(JsonValue *json, const char *at);
 JsonValue *paper_json_get(JsonValue *json, PaperSequence *key, PaperDomain *home, const char *at);
 int32_t paper_json_has(JsonValue *json, PaperSequence *key, const char *at);
@@ -42,6 +43,8 @@ uint64_t paper_json_length(JsonValue *json, const char *at);
 PaperSequence *paper_json_as_string(JsonValue *json, PaperDomain *home, const char *at);
 int32_t paper_json_as_bool(JsonValue *json, const char *at);
 PaperSequence *paper_json_number_text(JsonValue *json, PaperDomain *home, const char *at);
+JsonValue *paper_json_query(JsonValue *json, PaperSequence *path, PaperDomain *home, const char *at);
+double paper_json_as_number(JsonValue *json, const char *at);
 PaperSequence *paper_json_stringify(const void *source, const PaperJsonShape *shape, PaperDomain *home, const char *at);
 JsonValue *paper_json_from_value(const void *source, const PaperJsonShape *shape, PaperDomain *home, const char *at);
 JsonValue *paper_json_null(PaperDomain *home, const char *at);

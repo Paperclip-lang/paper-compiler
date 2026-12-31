@@ -224,6 +224,7 @@ class Counter {
     value: i32;
 
     add(amount: i32): void { this.value += amount; }
+    addOne(): void { this.add(1); }
 }
 
 class BoundedCounter extends Counter implements Resettable {
@@ -233,14 +234,12 @@ class BoundedCounter extends Counter implements Resettable {
         if (this.value + amount <= this.limit) super.add(amount);
     }
 
-    add(): void { this.add(1); }
-
     reset(): void { this.value = 0; }
 }
 
 function main(): void {
-    const counter = new BoundedCounter(0, 10);
-    counter.add(3);
+    const counter = new BoundedCounter(0, 0);
+    counter.addOne();
     print(counter.value);
 }
 ```
@@ -255,11 +254,11 @@ A class with no explicit constructor and no explicit constructor in its ancestry
 
 Public classes are declared with `export class`. Named imports such as `import { Counter as RemoteCounter } from "./remote"` assign local aliases that resolve to the original class identity in type annotations, inheritance clauses and construction expressions.
 
-Method selection is static, using the receiver's exact class type. An inherited method keeps its declaring class as the static type of `this`. An inherited call borrows the base subobject at the original allocation address, preserving the original memory domain and checking access against the whole owner. Ownership and storage retain the concrete class type. Copying a derived object deep-copies all its owned fields. Destruction runs the derived class's `drop()` and drops its fields, then repeats the process for each base in order.
+Development. Overload resolution uses the receiver's static type and the argument types. Calls to public and protected instance methods then dispatch to the most-derived implementation of the selected signature on the active receiver. An inherited method keeps its declaring class as the static type of `this`. Calls on that receiver still dispatch virtually. A call such as `super.addOne()` selects only the base body directly. If that body calls `this.add(1)`, the nested call selects the active receiver's implementation of `add`. Private methods and static methods use static dispatch.
 
-Development. An implicit borrow of a derived object as a base class is allowed only when every non-private instance method visible through that base resolves to the same implementation on the derived type. This rule applies both to a non-consuming argument and to the receiver of an inherited method or constructor. It prevents inherited code from forwarding its base receiver to a function that would bypass an override. The diagnostic is reported where the implicit borrow would occur. An explicit `super.method(...)` selects a base implementation, and `super(...)` initializes the base subobject.
+A non-consuming parameter of a base class type can borrow a derived object. The borrow retains the active receiver, preserves the allocation's memory domain and checks access against the original owner. Overloads prefer an exact argument type and, among base conversions, a closer ancestor. Passing an owner to a `move` parameter, assigning to a binding and returning an object require the exact type.
 
-An allowed base borrow refers to the same allocation. Access is checked against the original owner, and cleanup retains the concrete class. Overloads prefer an exact argument type and, among valid base conversions, a closer ancestor. Passing an owner to a `move` parameter, assigning to a binding and returning an object still require the exact type.
+The compiler checks virtual calls against the union of possible implementations' effects and parameter access requirements. An override preserves the result type and parameter ownership and can propagate only exceptions covered by the inherited signature. During execution of a constructor or destruction of a class subobject, dispatch is limited to the class currently being constructed or destroyed. Once construction returns, the complete object's class is active.
 
 An `interface` declares method signatures and can extend other interfaces. Its name is used exclusively in inheritance clauses. A concrete class satisfies an inherited interface when its visible methods cover each required overload with the same result and ownership rules. A `pure` requirement also checks the implementation's inferred effects. Interface declarations carry no object layout or runtime dispatch.
 
@@ -308,7 +307,7 @@ A proposed extension permits `Promise<auto>` and other solvable nested placehold
 
 `struct` defines a value aggregate with fields; it is copyable only if all fields meet copy rules. A `class` defines an identity-bearing, normally owned object. A value may contain an owner; then copying is not an implicit bitwise operation. The compiler tracks separate properties such as trivially copyable, deep-copyable, transferable, shareable, local and snapshot-compatible. These are proposed internal traits, not forgeable empty interfaces. Implementations of unsafe intrinsic traits need trusted validation.
 
-Interface conformance is opt-in through `extends` or `implements`, as described in [§2.7](#27-class-methods-inheritance-and-interfaces). The compiler checks the required public method signatures, ownership rules and any `pure` requirement. Interface names are used in inheritance clauses only. Method calls are resolved statically on concrete class types.
+Interface conformance is opt-in through `extends` or `implements`, as described in [§2.7](#27-class-methods-inheritance-and-interfaces). The compiler checks required public method signatures, ownership rules and any `pure` requirement. Interface names are used in inheritance clauses only. Virtual calls use class receivers.
 
 The design for future generic substitutions and discriminated unions requires preserving ownership, effects, domain relationships, resource locality and ABI identity. Proposed narrowing relies on checked tags and exhaustive discriminant analysis. A type assertion must preserve lifetime and memory safety.
 
@@ -317,6 +316,35 @@ The design for future generic substitutions and discriminated unions requires pr
 Implemented since v0.3.0. An object literal such as `{ task: "compile", files: 3, ok: true }` creates an owned Object with fixed field names and inferred types. Field names are identifiers. Initializers evaluate in written order, and Objects with the same field names and types have the same inferred type regardless of field order. An existing managed value used to initialize a field must be transferred with `move` or duplicated with `copy`.
 
 When the expected type is `JsonValue`, object and array literals construct JSON directly and can include mixed arrays and JSON `null`. `JSON.stringify` also accepts supported Paper scalars, structs, Objects and arrays and produces compact JSON. Import `JSON` and `JsonValue` from `std:json` or `std`. See the [JSON example](../examples/json.paper) for parsing and serialization.
+
+Development. A context that expects a concrete class can use `JSON.parse(text)` directly. The compiler selects an accessible static overload named `from` with exactly one `JsonValue` parameter and the expected class as its result. The factory receives the successfully parsed value under the normal parameter ownership rules. Its inferred effects and checked exceptions apply at the call site. Invalid JSON produces a source-located runtime error before the factory runs. The ordinary `JsonParseResult` form reports syntax errors as values.
+
+```typescript
+import { JSON, JsonValue } from "std:json";
+
+class ConfigError extends Exception {}
+
+class Config {
+    timeoutMs: f64;
+
+    static from(json: JsonValue): Config throws ConfigError {
+        const timeout = json.q("server?.timeoutMs");
+        if (timeout.kind() != JSON.Number) throw new ConfigError("expected a numeric timeout");
+        return new Config(timeout.asNumber());
+    }
+}
+
+function main(): void {
+    try {
+        const config: Config = JSON.parse('{"server":{"timeoutMs":250.5}}');
+        print(config.timeoutMs);
+    } catch (error: ConfigError) {
+        print(error.message);
+    }
+}
+```
+
+`value.q(path)` and `JSON.q(value, path)` return an owned `JsonValue`. Use dot-separated property names and zero-based bracket indices. The empty path copies the root value. A missing final property or out-of-range index yields JSON null. The optional operator `?.` short-circuits on a null or missing receiver, including before a bracket index as in `items?.[0]`. A required step on the wrong kind and a malformed path produce runtime errors. Use `JSON.get` for literal property names containing path separators. `asNumber()` converts a JSON number to `f64` and rejects a different JSON kind or an infinite result. `numberText()` returns the exact numeric text.
 
 ### 3.4 Collections and strings
 
@@ -1324,7 +1352,7 @@ The following are deliberately not silently fixed by this draft. Resolve them in
 | Grammar | Extend subset/fork vs dedicated grammar; contextual keyword policy; exact source extension |
 | Alias semantics | Scoped non-owning aliases by default; borrowed return syntax/diagnostic when inference is ambiguous |
 | Deep copy | Exact rules for graph cycles, shared values, anchors/IDs and resource-specific clone contracts |
-| Class semantics | Future virtual dispatch and runtime interface values with checked ownership and effects |
+| Class semantics | Future runtime interface values with checked ownership and effects |
 | Type inference | Integer default, numeric widening, `number` alias, `auto` in generic and recursive signatures |
 | Strings | Grapheme-aware operations and a standard text library |
 | Arithmetic | Checked integer failures, explicit wrapping/saturation, float environment |

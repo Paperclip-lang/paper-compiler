@@ -3,7 +3,8 @@ import { markEffect, recordEffectCall, recordEffectAccess, recordDropEffects, me
 import { word, store } from "./platform";
 import { size, resize, state, setState, append } from "./table";
 import { tokenError } from "./lexer";
-import { exclusiveAccess, callableTarget, callableAccessType, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed } from "./symbols";
+import { exclusiveAccess, callableTarget, callableAccessType, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed,
+         virtualAccess, virtualAccessMethod, virtualAccessParameter, nextVirtualTarget } from "./symbols";
 
 // The ownership graph is rebuilt for each function after its signature is known.
 // Table 10 holds basic blocks, table 12 lifetime events and table 13 loans.
@@ -66,6 +67,10 @@ export function forgetFlow(slot: i32, token: i32): void { event(2, slot, token);
 export function useFlow(slot: i32, token: i32): void { event(3, slot, token); }
 export function callFlow(callee: i32, context: i32, token: i32): void {
     const row = event(8, callee, token);
+    if (row != 0) store(12, row, 3, context);
+}
+export function virtualCallFlow(callee: i32, context: i32, token: i32): void {
+    const row = event(14, callee, token);
     if (row != 0) store(12, row, 3, context);
 }
 export function indirectCallFlow(node: i32, signature: i32, context: i32, token: i32): void {
@@ -196,6 +201,12 @@ function collectAccess(): void {
             const kind = word(12, op, 0);
             const fn = state(2);
             if (kind == 8) recordEffectCall(fn, word(12, op, 1), word(12, op, 3));
+            if (kind == 14) {
+                const root = word(12, op, 1);
+                for (let target = root; target != 0; target = nextVirtualTarget(root, target)) {
+                    recordEffectCall(fn, target, word(12, op, 3));
+                }
+            }
             if (kind == 13) {
                 const ty = word(12, op, 3);
                 for (let target = callableTarget(ty); target != 0; target = nextCallableTarget(ty, target)) {
@@ -217,7 +228,12 @@ function collectAccess(): void {
             const mode = word(12, op, 3);
             if (mode == -1) markParameterExclusive(caller);
             else if (mode > 0) accessDependency(caller, mode);
-            else if (mode < -1) {
+            else if (virtualAccess(mode)) {
+                const root = virtualAccessMethod(mode);
+                for (let target = root; target != 0; target = nextVirtualTarget(root, target)) {
+                    accessDependency(caller, virtualAccessParameter(target, mode));
+                }
+            } else if (mode < -1) {
                 const ty = callableAccessType(mode);
                 for (let target = callableTarget(ty); target != 0; target = nextCallableTarget(ty, target)) {
                     accessDependency(caller, callableAccessParameter(target, mode));

@@ -11,7 +11,7 @@ import { callable, closureType, firstCapture, nextCapture, captureMode, captureT
          asyncCallable, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
-import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr } from "./expressions";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr, virtualCall } from "./expressions";
 import { jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerCode } from "./domains";
 import { hasEffect, orderedEffect, outputEffect } from "./effects";
@@ -362,6 +362,7 @@ function expression(node: i32): void {
     if (kind == 5 || kind == 24) optionalId("local", word(9, node, 12));
     else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 45) {
         if ((kind == 9 || kind == 34) && a > 0) optionalId("callee", a);
+        if (virtualCall(node)) output(",\"virtual\":true");
         nodeList("args", b, false);
     } else if (kind == 42) {
         optionalId("function", a);
@@ -498,6 +499,7 @@ function operation(row: i32): void {
     else if (kind == 10) output("drop");
     else if (kind == 12) output("cancel.drop");
     else if (kind == 13) output("call.indirect");
+    else if (kind == 14) output("call.virtual");
     else output(statementKind(subject));
     output("\",\"at\":");
     location(word(12, row, 2));
@@ -520,7 +522,7 @@ function operation(row: i32): void {
             if (kind == 5) optionalId("loan", word(12, row, 8));
         }
     } else if (kind == 7) optionalId("value", subject);
-    else if (kind == 8) optionalId("callee", subject);
+    else if (kind == 8 || kind == 14) optionalId("callee", subject);
     else if (kind == 13) optionalId("value", subject);
     else if (kind == 9) {
         output(",\"effect\":\"");

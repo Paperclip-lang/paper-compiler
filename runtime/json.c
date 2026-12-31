@@ -350,6 +350,26 @@ static PaperSequence *null_text(PaperDomain *home, const char *at) {
     return literal(home, "null", at);
 }
 
+static JsonValue *compact_value(Parser *parser, Output *out, PaperSequence *source,
+                                PaperDomain *home, const char *at) {
+    paper_domain_export(source, home, at);
+    start_output(out, home, out->size, at);
+    parser->input.position = 0;
+    if (!document(parser)) fail(at, "JSON input changed during parsing");
+    return json_value(home, finish_output(out), at);
+}
+
+JsonValue *paper_json_parse_value(PaperSequence *source, PaperDomain *home, const char *at) {
+    Output out = { .at = at };
+    Parser parser = { .input = input_for(source, at), .compact = &out };
+    if (!document(&parser)) {
+        fprintf(stderr, "%s: runtime error: invalid JSON at byte %" PRIu64 ": %s\n",
+                at, parser.error_at, parser.error);
+        exit(1);
+    }
+    return compact_value(&parser, &out, source, home, at);
+}
+
 JsonParseResult *paper_json_parse(PaperSequence *source, PaperDomain *home, const char *at) {
     Output out = { .at = at };
     Parser parser = { .input = input_for(source, at), .compact = &out };
@@ -357,11 +377,7 @@ JsonParseResult *paper_json_parse(PaperSequence *source, PaperDomain *home, cons
     JsonParseResult *result = paper_domain_alloc(home, sizeof(*result), at);
     *result = (JsonParseResult){ .ok = ok };
     if (ok) {
-        paper_domain_export(source, home, at);
-        start_output(&out, home, out.size, at);
-        parser.input.position = 0;
-        if (!document(&parser)) fail(at, "JSON input changed during parsing");
-        result->value = json_value(home, finish_output(&out), at);
+        result->value = compact_value(&parser, &out, source, home, at);
         result->message = literal(home, "", at);
     } else {
         result->value = json_value(home, null_text(home, at), at);
@@ -410,29 +426,31 @@ int32_t paper_json_kind(JsonValue *json, const char *at) {
 
 typedef struct {
     Input key;
+    uint64_t end;
     bool same;
 } KeyMatch;
 
 static void match_byte(void *context, unsigned char byte) {
     KeyMatch *match = context;
-    if (match->same && peek(&match->key) == byte) match->key.position++;
+    if (match->same && match->key.position < match->end && peek(&match->key) == byte) match->key.position++;
     else match->same = false;
 }
 
-static Slice lookup(JsonValue *json, PaperSequence *key, const char *at) {
+static Slice lookup(JsonValue *json, uint64_t offset, PaperSequence *key, Slice name, const char *at) {
     Parser parser = { .input = input_for(json->text, at) };
+    parser.input.position = offset;
     if (!accept(&parser, '{')) fail(at, "expected a JSON object");
     Slice found = {0};
     if (accept(&parser, '}')) return found;
-    KeyMatch match = { .key = input_for(key, at) };
+    KeyMatch match = { .key = input_for(key, at), .end = name.start + name.size };
     Sink sink = { match_byte, &match };
     do {
-        match.key.position = 0;
+        match.key.position = name.start;
         match.same = true;
         if (!string(&parser, &sink) || !accept(&parser, ':')) fail(at, "invalid internal JSON object");
         uint64_t start = parser.input.position;
         if (!value(&parser, 1)) fail(at, "invalid internal JSON value");
-        if (match.same && match.key.position == key->length) {
+        if (match.same && match.key.position == match.end) {
             found = (Slice){ start, parser.input.position - start };
         }
     } while (accept(&parser, ','));
@@ -440,16 +458,17 @@ static Slice lookup(JsonValue *json, PaperSequence *key, const char *at) {
 }
 
 JsonValue *paper_json_get(JsonValue *json, PaperSequence *key, PaperDomain *home, const char *at) {
-    Slice found = lookup(json, key, at);
+    Slice found = lookup(json, 0, key, (Slice){0, key->length}, at);
     return json_value(home, found.size ? copy_slice(json->text, found, home, at) : null_text(home, at), at);
 }
 
 int32_t paper_json_has(JsonValue *json, PaperSequence *key, const char *at) {
-    return lookup(json, key, at).size != 0;
+    return lookup(json, 0, key, (Slice){0, key->length}, at).size != 0;
 }
 
-static uint64_t scan_array(JsonValue *json, uint64_t index, Slice *found, const char *at) {
+static uint64_t scan_array(JsonValue *json, uint64_t offset, uint64_t index, Slice *found, const char *at) {
     Parser parser = { .input = input_for(json->text, at) };
+    parser.input.position = offset;
     if (!accept(&parser, '[')) fail(at, "expected a JSON array");
     if (accept(&parser, ']')) return 0;
     uint64_t count = 0;
@@ -467,12 +486,86 @@ static uint64_t scan_array(JsonValue *json, uint64_t index, Slice *found, const 
 
 JsonValue *paper_json_at(JsonValue *json, uint64_t index, PaperDomain *home, const char *at) {
     Slice found = {0};
-    scan_array(json, index, &found, at);
+    scan_array(json, 0, index, &found, at);
     return json_value(home, found.size ? copy_slice(json->text, found, home, at) : null_text(home, at), at);
 }
 
 uint64_t paper_json_length(JsonValue *json, const char *at) {
-    return scan_array(json, 0, NULL, at);
+    return scan_array(json, 0, 0, NULL, at);
+}
+
+static uint64_t query_index(Input *path, const char *at) {
+    path->position++;
+    int byte = peek(path);
+    if (!digit(byte)) fail(at, "expected an array index in JSON path");
+    uint64_t index = 0;
+    do {
+        unsigned value = (unsigned)(byte - '0');
+        if (index > (UINT64_MAX - value) / 10) fail(at, "JSON path index is out of range");
+        index = index * 10 + value;
+        path->position++;
+        byte = peek(path);
+    } while (digit(byte));
+    if (byte != ']') fail(at, "expected ']' in JSON path");
+    path->position++;
+    return index;
+}
+
+static Slice query_key(Input *path, const char *at) {
+    uint64_t start = path->position;
+    for (int byte = peek(path); byte > ' ' && byte != '.' && byte != '?' && byte != '[' && byte != ']';
+         byte = peek(path)) {
+        path->position++;
+    }
+    if (path->position == start) fail(at, "expected a property name in JSON path");
+    return (Slice){start, path->position - start};
+}
+
+JsonValue *paper_json_query(JsonValue *json, PaperSequence *path, PaperDomain *home, const char *at) {
+    Input route = input_for(path, at);
+    Input data = input_for(json->text, at);
+    Slice found = {0, json->text->length};
+    bool optional = false, skipped = false, allow_index = true;
+    while (peek(&route) >= 0) {
+        if (!skipped && optional) {
+            data.position = found.start;
+            skipped = !found.size || peek(&data) == 'n';
+        }
+        bool index = allow_index && peek(&route) == '[';
+        uint64_t offset = found.start;
+        if (index) {
+            uint64_t item = query_index(&route, at);
+            if (!skipped) {
+                if (!found.size) fail(at, "expected a JSON array");
+                found = (Slice){0};
+                scan_array(json, offset, item, &found, at);
+            }
+        } else {
+            Slice key = query_key(&route, at);
+            if (!skipped) {
+                if (!found.size) fail(at, "expected a JSON object");
+                found = lookup(json, offset, path, key, at);
+            }
+        }
+        int separator = peek(&route);
+        if (separator < 0) break;
+        optional = separator == '?';
+        if (optional) {
+            route.position++;
+            separator = peek(&route);
+            if (separator != '.') fail(at, "expected '?.' in JSON path");
+        }
+        if (separator == '.') {
+            route.position++;
+            allow_index = optional;
+            if (peek(&route) < 0) fail(at, "expected a segment after '.' in JSON path");
+        } else if (separator == '[') {
+            allow_index = true;
+        } else {
+            fail(at, "expected '.', '?.' or '[' in JSON path");
+        }
+    }
+    return json_value(home, !skipped && found.size ? copy_slice(json->text, found, home, at) : null_text(home, at), at);
 }
 
 PaperSequence *paper_json_as_string(JsonValue *json, PaperDomain *home, const char *at) {
@@ -512,6 +605,33 @@ typedef _locale_t NumericLocale;
 #else
 typedef locale_t NumericLocale;
 #endif
+
+double paper_json_as_number(JsonValue *json, const char *at) {
+    if (paper_json_kind(json, at) != JSON_NUMBER) fail(at, "expected a JSON number");
+    PaperSequence *text = json->text;
+    if (text->length >= SIZE_MAX) fail(at, "JSON number is too large");
+    char *bytes = malloc((size_t)text->length + 1);
+    if (!bytes) fail(at, "cannot allocate JSON number");
+    paper_buffer_read(text->buffer, paper_domain_of(text), 0, bytes, text->length, at);
+    bytes[text->length] = '\0';
+#ifdef _WIN32
+    NumericLocale locale = _create_locale(LC_NUMERIC, "C");
+    if (!locale) fail(at, "cannot initialize JSON numeric locale");
+    double result = _strtod_l(bytes, NULL, locale);
+    _free_locale(locale);
+#else
+    NumericLocale locale = newlocale(LC_NUMERIC_MASK, "C", NULL);
+    if (!locale) fail(at, "cannot initialize JSON numeric locale");
+    NumericLocale previous = uselocale(locale);
+    if (!previous) fail(at, "cannot select JSON numeric locale");
+    double result = strtod(bytes, NULL);
+    uselocale(previous);
+    freelocale(locale);
+#endif
+    free(bytes);
+    if (!isfinite(result)) fail(at, "JSON number is outside f64 range");
+    return result;
+}
 
 typedef struct {
     Output *out;

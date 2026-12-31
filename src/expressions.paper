@@ -18,7 +18,7 @@ import { baseClass, baseDistance, fieldAt, methodReceiver, firstConstructor, con
          arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
-import { objectShape, objectType, borrowingBaseBypassesOverride } from "./symbols";
+import { objectShape, objectType, firstOverride } from "./symbols";
 
 // Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
 // as an item in an argument or aggregate list.
@@ -29,6 +29,11 @@ export function nodeA(node: i32): i32 { return word(9, node, 3); }
 export function nodeB(node: i32): i32 { return word(9, node, 4); }
 export function nodeNext(node: i32): i32 { return word(9, node, 6); }
 export function nodeField(node: i32): i32 { return word(9, node, 7); }
+export function virtualCall(node: i32): bool {
+    const fn = nodeA(node);
+    return nodeKind(node) == 9 && fn > 0 && firstOverride(fn) != 0 &&
+        !tokenText(nodeToken(nodeB(node)), "super");
+}
 
 function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
     const node = append(9);
@@ -128,16 +133,29 @@ function requireArgument(item: i32, param: i32): void {
     }
 }
 
-function callArgument(ty: i32, consumes: bool): i32 {
-    const item = parse(1, ty);
-    if (nodeType(item) == ty) return item;
-    if (consumes || baseDistance(nodeType(item), ty) < 0) requireType(item, ty);
-    if (borrowingBaseBypassesOverride(nodeType(item), ty)) rejectBaseBorrow(item);
-    return item;
+function contextualJsonParse(value: i32, wanted: i32): i32 {
+    if (nodeKind(value) != 39 || nodeA(value) != 1 || aggregateKind(wanted) != 3 || jsonRecord(wanted) != 0) return value;
+    const token = nodeToken(value);
+    for (let owner = wanted; owner != 0; owner = baseClass(owner)) {
+        for (let fn = firstStaticMethod(owner); fn != 0; fn = nextMethod(fn)) {
+            if (!tokenText(functionName(fn), "from") || arity(fn) != 1 ||
+                parameterType(parameter(fn, 0)) != jsonValueType() || matchingMethod(wanted, fn) != fn) continue;
+            if (functionResult(fn) < 0) inferFunction(fn, token);
+            if (functionResult(fn) != wanted) return value;
+            requireMethodAccess(fn, token);
+            const parsed = make(39, jsonValueType(), token, 13, nodeB(value));
+            requireArgument(parsed, parameter(fn, 0));
+            return make(9, wanted, token, fn, parsed);
+        }
+    }
+    return value;
 }
 
-function rejectBaseBorrow(item: i32): void {
-    tokenError(nodeToken(item), "borrowing as a base class would bypass an override");
+function callArgument(ty: i32, consumes: bool): i32 {
+    const item = contextualJsonParse(parse(1, ty), ty);
+    if (nodeType(item) == ty) return item;
+    if (consumes || baseDistance(nodeType(item), ty) < 0) requireType(item, ty);
+    return item;
 }
 
 function argumentsFor(fn: i32, receiver: i32): i32 {
@@ -499,8 +517,17 @@ function jsonMember(method: i32): i32 {
     if (hint == 14 && nodeType(first) != hint) tokenError(nodeToken(first), "JSON.parse expects a string");
     if (hint == jsonValueType() && nodeType(first) != hint) tokenError(nodeToken(first), "JSON operation expects a JsonValue");
     if (operation == 10) requireJsonShape(nodeType(first), nodeToken(first));
-    if (operation == 3 || operation == 4 || operation == 5) {
-        need(",");
+    if (operation == 3 || operation == 4 || operation == 5 || operation == 14) need(",");
+    else {
+        accept(",");
+        need(")");
+        return make(39, jsonReturnType(operation), method, operation, first);
+    }
+    return jsonAccess(method, operation, first);
+}
+
+function jsonAccess(method: i32, operation: i32, first: i32): i32 {
+    if (operation == 3 || operation == 4 || operation == 5 || operation == 14) {
         let key = 14;
         if (operation == 5) key = 11;
         store(9, first, 6, expression(key));
@@ -1576,7 +1603,7 @@ function literalFits(node: i32, ty: i32): bool {
 }
 
 function overloadArgument(hint: i32): i32 {
-    if (hint >= 0) return parse(1, hint);
+    if (hint >= 0) return contextualJsonParse(parse(1, hint), hint);
     let literal = cursor();
     const negative = tokenText(literal, "-");
     if (negative || tokenText(literal, "+")) literal++;
@@ -1586,13 +1613,6 @@ function overloadArgument(hint: i32): i32 {
         return expression(9);
     }
     return expression(-1);
-}
-
-function checkMethodReceiver(receiver: i32, fn: i32): void {
-    if (receiver == 0 || tokenText(nodeToken(receiver), "super")) return;
-    const derived = nodeType(receiver);
-    const base = methodReceiver(fn);
-    if (derived != base && borrowingBaseBypassesOverride(derived, base)) rejectBaseBorrow(receiver);
 }
 
 // The candidate table is a stack so parsing a nested argument can resolve
@@ -1624,7 +1644,6 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
     if (last == floor + 1) {
         const fn = word(28, last, 0);
         requireMethodAccess(fn, token);
-        checkMethodReceiver(receiver, fn);
         return namedCall(fn, token, receiver);
     }
     store(0, 11, 1, last);
@@ -1649,7 +1668,6 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         else store(9, tail, 6, item);
         tail = item;
         let matched = false;
-        let blockedBaseBorrow = false;
         for (let row = floor + 1; row <= last; row++) {
             const score = word(28, row, 1);
             if (score < 0) continue;
@@ -1659,10 +1677,6 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
             else {
                 let conversion = baseDistance(nodeType(item), wanted);
                 if (parameterConsumes(param)) conversion = -1;
-                if (conversion > 0 && borrowingBaseBypassesOverride(nodeType(item), wanted)) {
-                    conversion = -1;
-                    blockedBaseBorrow = true;
-                }
                 if (literalFits(item, wanted)) conversion = 1;
                 if (conversion < 0) store(28, row, 1, -1);
                 else {
@@ -1672,7 +1686,6 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
             }
         }
         if (!matched) {
-            if (blockedBaseBorrow) rejectBaseBorrow(item);
             if (constructing) tokenError(nodeToken(item), "no matching constructor overload for argument types");
             tokenError(nodeToken(item), "no matching method overload for argument types");
         }
@@ -1697,7 +1710,6 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
     }
     store(0, 11, 1, floor);
     requireMethodAccess(winner, token);
-    checkMethodReceiver(receiver, winner);
     tail = receiver;
     for (let i = implicit; i < count + implicit; i++) {
         const param = parameter(winner, i);
@@ -1819,6 +1831,9 @@ function prefix(hint: i32): i32 {
                 value = make(12, 11, member, value, 0);
             } else if (ty == 14 && (tokenText(member, "trim") || tokenText(member, "split") || tokenText(member, "slice"))) {
                 value = stringMember(value, member);
+            } else if (jsonRecord(ty) == 1 && at("(") && jsonMethod(member) >= 2 && jsonMethod(member) != 10) {
+                need("(");
+                value = jsonAccess(member, jsonMethod(member), value);
             } else if (childStreamRecord(ty) && tokenText(member, "wait") && at("(")) {
                 value = childWait(member, value);
             } else if (ioRecord(ty)) {
@@ -1976,7 +1991,7 @@ function awaitYield(token: i32): i32 {
 }
 
 export function expression(hint: i32): i32 {
-    const node = parse(1, hint);
+    const node = contextualJsonParse(parse(1, hint), hint);
     requireType(node, hint);
     return node;
 }

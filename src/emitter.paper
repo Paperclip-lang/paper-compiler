@@ -1,7 +1,8 @@
 import { ioEnabled, ioAsyncEnabled, ioRecord, ioSymbol } from "./io";
 import { bytesEnabled, bytesWriting, bytesNumberName, bytesBigEndian } from "./bytes";
 import { httpEnabled, httpAsyncEnabled, httpOperation, httpStreamEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
-import { staticFieldCount, staticFieldType, staticFieldInitializer, exclusiveAccess } from "./symbols";
+import { staticFieldCount, staticFieldType, staticFieldInitializer, exclusiveAccess, baseDistance, taggedClass,
+         firstOverride, matchingMethod, functionConstructor } from "./symbols";
 import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
 import { childRecord, childFieldName, childProcessEnabled, childProcessAsync, childStreamRecord, childStreamType } from "./child_process";
 import { processEnabled } from "./process";
@@ -21,8 +22,8 @@ import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, cont
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
-import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
-import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite } from "./expressions";
+import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall } from "./expressions";
 import { objectType } from "./symbols";
 import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
@@ -75,6 +76,22 @@ function cClassField(ty: i32, field: i32): void {
         for (let owner = ty; owner != declared; owner = baseClass(owner)) output("p_base.");
     }
     cField(field);
+}
+
+function cClassTag(ty: i32): void {
+    for (let owner = ty; baseClass(owner) != 0; owner = baseClass(owner)) output("p_base.");
+    output("p_class");
+}
+
+function setClassTag(name: string, id: i32, layout: i32, active: i32): void {
+    if (!taggedClass(layout)) return;
+    if (id == 0) output(name);
+    else variable(name, id);
+    output("->");
+    cClassTag(layout);
+    output("=");
+    outputNumber(active);
+    output(";");
 }
 
 function exceptionField(index: i32): void { cField(fieldAt(exceptionBase(), index)); }
@@ -1037,6 +1054,7 @@ function cCall(node: i32): void {
     const named = nodeKind(node) == 9 || constructing;
     let fn = nodeA(node);
     const args = nodeB(node);
+    const virtual = virtualCall(node);
     const guarded = exceptionBase() != 0 && (named || indirect);
     const fallible = named && firstThrown(fn) != 0;
     if (fallible) {
@@ -1080,7 +1098,8 @@ function cCall(node: i32): void {
             emitBorrow(arg);
             let mode = 0;
             if (fn > 0 && named) mode = parameter(fn, index);
-            if (indirect) mode = -input - 1;
+            if (virtual) mode = -2 * mode - 1;
+            if (indirect) mode = -2 * input;
             if (mode != 0 && exclusiveAccess(mode)) rejectStaticCopyWrite(arg);
             loan = startBorrow(rootOf(arg), nodeToken(arg), mode);
         } else emitExpr(arg);
@@ -1176,7 +1195,10 @@ function cCall(node: i32): void {
     }
     const isClock = nodeKind(node) == 18;
     const spawns = nodeKind(node) == 34;
-    if ((named || spawns) && fn > 0) callFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
+    if (virtual) virtualCallFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
+    else if ((named || spawns) && fn > 0) callFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
+    const constructor = named && fn > 0 && functionConstructor(fn);
+    if (constructor) setClassTag("p_arg", args, nodeType(args), methodReceiver(fn));
     if (fallible) {
         output("P_exception *");
         variable("p_failure", node);
@@ -1200,6 +1222,7 @@ function cCall(node: i32): void {
         output("P_math_");
         outputToken(nodeToken(node));
     } else if (spawns) variable("p_spawn", fn);
+    else if (virtual) variable("p_virtual", fn);
     else if (fn > 0) variable("p_fn", fn);
     else if (fn == -2) output("P_write_byte");
     else if (fn == -3) output("paper_external_task_start");
@@ -1270,6 +1293,7 @@ function cCall(node: i32): void {
         runtimeSite(nodeToken(node));
     }
     output(");");
+    if (constructor) setClassTag("p_arg", args, nodeType(args), nodeType(args));
     if (fallible) {
         output("if(");
         variable("p_failure", node);
@@ -1826,6 +1850,7 @@ export function emitExpr(node: i32): void {
             cSite(token);
             output(");");
         } else output("={0};");
+        if (aggregate == 3) setClassTag("p_agg", node, ty, ty);
         for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
             if (aggregate == 4) {
                 variable("P_push", ty);
@@ -2234,6 +2259,9 @@ function emitAggregate(ty: i32, origin: i32): void {
             emitAggregate(base, token);
             bytes = word(6, base - 14, 8) as i64;
             alignment = word(6, base - 14, 9) as i64;
+        } else if (taggedClass(ty)) {
+            bytes = 4;
+            alignment = 4;
         }
         for (let n = 0; n < ownFieldCount(ty); n++) {
             const field = firstField(ty) + n;
@@ -2250,7 +2278,7 @@ function emitAggregate(ty: i32, origin: i32): void {
             output("struct ");
             variable("P_object", base);
             output(" p_base;");
-        }
+        } else if (taggedClass(ty)) output("int32_t p_class;");
         for (let n = 0; n < ownFieldCount(ty); n++) {
             const field = firstField(ty) + n;
             cType(fieldType(field));
@@ -2427,6 +2455,7 @@ function ownershipBodies(ty: i32): void {
         if (!domainsEnabled()) output("free(value->items);");
     } else {
         for (let owner = ty; owner != 0; owner = baseClass(owner)) {
+            setClassTag("value", 0, ty, owner);
             const drop = classDrop(owner);
             if (drop != 0) {
                 variable("p_fn", drop);
@@ -2469,6 +2498,7 @@ function ownershipBodies(ty: i32): void {
         domainSequenceCopy(ty);
     } else if (domainsEnabled()) output(" result=paper_domain_alloc(home,sizeof(*result),site);");
     else output(" result=P_allocate(sizeof(*result),at);");
+    setClassTag("result", 0, ty, ty);
     if (dynamic && !domainsEnabled()) {
         output("for(uint64_t i=0;i<value->length;i++){");
         variable("P_push", ty);
@@ -2574,12 +2604,12 @@ function closureEnvironment(fn: i32): void {
     output("return &result->base;}\n");
 }
 
-export function declaration(fn: i32): void {
+function namedDeclaration(fn: i32, name: string): void {
     output("static ");
     if (functionAsync(fn)) output("Task *");
     else cType(functionResult(fn));
     output(" ");
-    variable("p_fn", fn);
+    variable(name, fn);
     output("(");
     const closure = functionClosure(fn);
     if (closure) output("void *p_env");
@@ -2597,6 +2627,50 @@ export function declaration(fn: i32): void {
     }
     if (firstThrown(fn) != 0) output(",P_exception **p_error");
     output(")");
+}
+
+export function declaration(fn: i32): void { namedDeclaration(fn, "p_fn"); }
+
+function virtualImplementation(signature: i32, target: i32): void {
+    const returnsValue = functionResult(signature) != 0;
+    if (returnsValue) output("return ");
+    variable("p_fn", target);
+    output("(");
+    if (domainsEnabled()) output("p_home,");
+    if (signature != target) {
+        output("(");
+        cType(methodReceiver(target));
+        output(")");
+    }
+    output("p_l1");
+    for (let i = 1; i < arity(signature); i++) {
+        output(",");
+        if (parameterConsumes(parameter(signature, i))) variable("p_in", i + 1);
+        else variable("p_l", i + 1);
+    }
+    if (firstThrown(target) != 0) output(",p_error");
+    output(");");
+    if (!returnsValue) output("return;");
+}
+
+function virtualDispatch(fn: i32): void {
+    const receiver = methodReceiver(fn);
+    namedDeclaration(fn, "p_virtual");
+    output("{switch(p_l1->");
+    cClassTag(receiver);
+    output("){");
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (baseDistance(ty, receiver) <= 0) continue;
+        const target = matchingMethod(ty, fn);
+        if (target == fn) continue;
+        output("case ");
+        outputNumber(ty);
+        output(":");
+        virtualImplementation(fn, target);
+    }
+    output("default:");
+    virtualImplementation(fn, fn);
+    output("}}\n");
 }
 
 function foreignParameters(fn: i32): void {
@@ -2778,6 +2852,9 @@ export function preamble(entry: i32): void {
         if (contractMethod(fn)) continue;
         declaration(fn);
         output(";\n");
+    }
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (firstOverride(fn) != 0) virtualDispatch(fn);
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) {
         if (managed(ty)) ownershipDeclarations(ty);

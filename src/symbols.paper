@@ -193,6 +193,26 @@ export function baseDistance(derived: i32, base: i32): i32 {
 }
 export function firstConstructor(ty: i32): i32 { return word(29, ty, 5); }
 export function functionConstructor(fn: i32): bool { return word(31, fn, 3) != 0; }
+export function firstOverride(fn: i32): i32 { return word(31, fn, 8); }
+
+export function nextVirtualTarget(root: i32, fn: i32): i32 {
+    if (firstOverride(fn) != 0) return firstOverride(fn);
+    for (let cursor = fn; cursor != root; cursor = word(31, cursor, 10)) {
+        const sibling = word(31, cursor, 9);
+        if (sibling != 0) return sibling;
+    }
+    return 0;
+}
+
+function classRoot(ty: i32): i32 {
+    let root = ty;
+    while (baseClass(root) != 0) root = baseClass(root);
+    return root;
+}
+
+export function taggedClass(ty: i32): bool {
+    return aggregateKind(ty) == 3 && word(29, classRoot(ty), 8) != 0;
+}
 
 export function constructorClass(ty: i32, token: i32): i32 {
     for (let owner = ty; owner != 0; owner = baseClass(owner)) {
@@ -256,7 +276,12 @@ export function requireMethodAccess(fn: i32, token: i32): void {
 
 export function firstMethod(ty: i32): i32 { return word(29, ty, 1); }
 export function nextMethod(fn: i32): i32 { return word(31, fn, 0); }
-export function requiresPureMethod(fn: i32): bool { return word(31, fn, 2) != 0; }
+export function requiresPureMethod(fn: i32): bool {
+    for (let method = fn; method != 0; method = word(31, method, 10)) {
+        if (word(31, method, 2) != 0) return true;
+    }
+    return false;
+}
 
 export function ownFieldCount(ty: i32): i32 {
     if (baseClass(ty) == 0) return length(ty);
@@ -338,16 +363,6 @@ export function sharedKind(token: i32): i32 {
     if (tokenText(token, "RwLock")) return 8;
     if (tokenText(token, "Atomic")) return 9;
     return 0;
-}
-
-export function borrowingBaseBypassesOverride(derived: i32, base: i32): bool {
-    for (let owner = base; owner != 0; owner = baseClass(owner)) {
-        for (let method = firstMethod(owner); method != 0; method = nextMethod(method)) {
-            if (methodVisibility(method) == 2 || matchingMethod(base, method) != method) continue;
-            if (matchingMethod(derived, method) != method) return true;
-        }
-    }
-    return false;
 }
 
 export function concurrencyName(token: i32): bool {
@@ -982,16 +997,31 @@ function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchron
 }
 
 export function callableAccessType(mode: i32): i32 {
-    return word(26, -mode - 1, 3);
+    return word(26, -mode / 2, 3);
 }
 
 export function callableAccessParameter(fn: i32, mode: i32): i32 {
-    return parameter(fn, word(26, -mode - 1, 4));
+    return parameter(fn, word(26, -mode / 2, 4));
+}
+
+// Negative even modes represent callable parameters. Negative odd modes below
+// -1 represent virtual method parameters. -1 is an unconditional write.
+export function virtualAccess(mode: i32): bool { return mode < -1 && (-mode % 2) != 0; }
+export function virtualAccessMethod(mode: i32): i32 { return word(5, -mode / 2, 4); }
+export function virtualAccessParameter(fn: i32, mode: i32): i32 {
+    return parameter(fn, word(5, -mode / 2, 5));
 }
 
 export function exclusiveAccess(mode: i32): bool {
     if (mode >= 0) return mode != 0 && parameterExclusive(mode);
     if (mode == -1) return true;
+    if (virtualAccess(mode)) {
+        const root = virtualAccessMethod(mode);
+        for (let fn = root; fn != 0; fn = nextVirtualTarget(root, fn)) {
+            if (parameterExclusive(virtualAccessParameter(fn, mode))) return true;
+        }
+        return false;
+    }
     const ty = callableAccessType(mode);
     for (let fn = callableTarget(ty); fn != 0; fn = nextCallableTarget(ty, fn)) {
         if (parameterExclusive(callableAccessParameter(fn, mode))) return true;
@@ -1388,6 +1418,12 @@ function readParameters(id: i32, hint: i32, single: bool): void {
     if (!single) need(")");
     store(4, id, 5, start);
     store(4, id, 6, count);
+    if (receiver != 0) {
+        for (let i = 0; i < count; i++) {
+            store(5, start + i, 4, id);
+            store(5, start + i, 5, i);
+        }
+    }
 }
 
 function readSignature(id: i32): void {
@@ -1589,6 +1625,12 @@ export function validateMethodContracts(): void {
                     tokenError(functionName(fn), "override cannot narrow member access");
                 }
                 checkMethodContract(fn, parent, functionName(fn));
+                if (list == 0) {
+                    store(31, fn, 9, firstOverride(parent));
+                    store(31, fn, 10, parent);
+                    store(31, parent, 8, fn);
+                    store(29, classRoot(ty), 8, 1);
+                }
             }
         }
         checkInterfaces(ty, ty);

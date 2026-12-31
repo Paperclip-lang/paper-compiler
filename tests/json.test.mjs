@@ -24,7 +24,7 @@ function source(name, text) {
 }
 
 function paper(...args) {
-  return invoke(join(root, "bin/paper"), args);
+  return invoke(process.execPath, [join(root, "bin/paper.mjs"), ...args]);
 }
 
 function original(...args) {
@@ -34,6 +34,102 @@ function original(...args) {
 function lines(out) {
   return out.replaceAll("\r\n", "\n").trimEnd().split("\n");
 }
+
+test("contextual JSON.parse calls the matching static factory with checked effects", () => {
+  const library = `
+    import { JSON as Json, JsonValue } from "std:json";
+    class ConfigError extends Exception {}
+    class Config {
+      port: f64;
+      static from(text: string): Config { return new Config(-1); }
+      static from(json: JsonValue): Config throws ConfigError {
+        if (json.kind() != Json.Object) throw new ConfigError("expected config object");
+        return new Config(json.q("server.port").asNumber());
+      }
+    }
+    function load(text: string): Config throws ConfigError { return Json.parse(text); }
+    function show(config: Config): void { print(config.port); }
+  `;
+  const result = paper("run", source("factory", library + `
+    function main(): void {
+      try {
+        const config: Config = Json.parse('{"server":{"port":8080}}');
+        show(config);
+        show(Json.parse('{"server":{"port":9000}}'));
+        const invalid = load('null');
+        print(invalid.port);
+      } catch (error: ConfigError) {
+        print(error.message);
+      }
+      const syntax = Json.parse('{');
+      print(syntax.ok);
+    }
+  `), "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(lines(result.stdout), ["8080", "9000", "expected config object", "false"]);
+
+  const unchecked = paper("check", source("factory-unhandled", library + `
+    function main(): void { const config: Config = Json.parse('{}'); }
+  `));
+  assert.equal(unchecked.status, 1, unchecked.stderr);
+  assert.match(unchecked.stderr, /must be caught or declared/);
+
+  const invalid = paper("run", source("factory-syntax", `
+    import { JSON, JsonValue } from "std:json";
+    class Config {
+      static from(move json: JsonValue): Config {
+        print("factory ran");
+        return new Config();
+      }
+    }
+    function main(): void { const config: Config = JSON.parse('{'); }
+  `));
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.equal(invalid.stdout, "");
+  assert.match(invalid.stderr, /invalid JSON at byte/);
+});
+
+test("JSON paths support optional traversal, array indexes, and typed reads", () => {
+  const result = paper("run", source("paths", `
+    import { JSON, JsonValue } from "std:json";
+    function main(): void {
+      const json: JsonValue = {
+        data: { hello: { number: 42.5, label: "ready", enabled: true }, nil: null },
+        items: [{ value: 7 }, { value: 9 }]
+      };
+      print(json.q("data.hello?.number").asNumber());
+      print(json.q("data.hello.label").asString());
+      print(json.q("data.hello.enabled").asBool());
+      print(JSON.q(json, "items[1].value").numberText());
+      print(json.q("items?.[0].value").asNumber());
+      print(json.q("items[9]?.value").kind() == JSON.Null);
+      print(json.q("data.nil?.missing.more").kind() == JSON.Null);
+      print(json.q("data.absent").kind() == JSON.Null);
+      print(json.q("").kind() == JSON.Object);
+      const keys = JSON.parse('{"é":{"x":1},"é":{"x":2}}');
+      print(keys.value.q("é.x").asNumber());
+    }
+  `), "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(lines(result.stdout), ["42.5", "ready", "true", "9", "7", "true", "true", "true", "true", "2"]);
+
+  for (const [name, statement, diagnostic] of [
+    ["required", 'json.q("missing.leaf");', /expected a JSON object/],
+    ["invalid", 'json.q("missing?.child[");', /expected an array index/],
+    ["type", 'json.q("label").asNumber();', /expected a JSON number/],
+    ["range", 'JSON.parse("1e999").value.asNumber();', /outside f64 range/],
+  ]) {
+    const failure = paper("run", source("path-" + name, `
+      import { JSON, JsonValue } from "std:json";
+      function main(): void {
+        const json: JsonValue = { label: "text" };
+        ${statement}
+      }
+    `));
+    assert.equal(failure.status, 1, failure.stderr);
+    assert.match(failure.stderr, diagnostic);
+  }
+});
 
 test("std:json parses nested values and preserves exact number text and Unicode", () => {
   const document = String.raw` {

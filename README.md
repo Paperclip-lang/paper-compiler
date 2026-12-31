@@ -104,7 +104,7 @@ Ownership is checked on a control-flow graph. A backward analysis keeps borrows 
 
 ### Classes and interfaces
 
-Classes support methods with a borrowing `this`, overload resolution by argument count and types, and single-class inheritance with `extends`. Derived classes can call base methods with `super` and initialize inherited fields first. Interfaces declare method requirements for classes to inherit through `extends` or `implements`. The compiler resolves methods statically using the receiver's class. [Class methods, inheritance and interfaces](specs/SPECIFICATION.md#27-class-methods-inheritance-and-interfaces)
+Classes support methods with a borrowing `this`, overload resolution by argument count and types, and single-class inheritance with `extends`. The compiler selects the overload statically. An overridable instance method then dispatches to the implementation for the active receiver class, including through a borrowed base parameter. A `super` call selects the base implementation directly. Interfaces declare method requirements for classes to inherit through `extends` or `implements`. [Class methods, inheritance and interfaces](specs/SPECIFICATION.md#27-class-methods-inheritance-and-interfaces)
 
 Classes can declare overloaded `constructor(...)` bodies for `new`. At the start of a constructor, initialize each field declared by the class with `this.field = value`. Compute initial values using parameters and local bindings. A derived constructor starts with `super(...)` to initialize the base. Classes without an explicit or inherited constructor accept field values in declaration order, with base fields first.
 
@@ -236,6 +236,10 @@ For blocking delays, call `Time.sleepSync(Duration.fromMilliseconds(250))` or pa
 Import `JSON`, `JsonValue` and `JsonParseResult` from `std:json` or `std`. `JSON.parse(text)` returns a read-only result. Check `ok` before using its `value`. A failure carries `message`, a zero-based UTF-8 byte `offset`, and one-based `line` and byte `column`. The parser validates number syntax, UTF-8 and Unicode escapes and accepts up to 128 levels of nesting.
 
 Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a JSON value. Missing entries return JSON null, and `get` uses the last occurrence of a repeated key. `asString`, `asBool` and `numberText` extract scalar values. `JSON.stringify` produces compact JSON from parsed values, strings, booleans, numbers, supported value structs, Objects and arrays. Parsed values preserve number spelling and object key order. Paper integer values serialize exactly, and nonfinite floats serialize as JSON null.
+
+Use `value.q("data.hello?.someNumber")` or `JSON.q(value, path)` to read a nested value. Paths support dot-separated keys and zero-based array indices such as `items[0].name`. A `?.` after a null or missing value returns JSON null. The result is a `JsonValue` and supports `kind()`, `asNumber()`, `asString()`, `asBool()` and `numberText()`. `asNumber()` returns an `f64`. Use `numberText()` to preserve the original numeric spelling.
+
+When a class is the expected type of `JSON.parse(text)`, the compiler can call that class's accessible static `from(JsonValue)` overload. The factory must return the expected class, and its `throws` clause applies at the original call site. Malformed input in this form produces a source-located runtime error. Use the ordinary `JsonParseResult` form when the program needs to recover from malformed input.
 
 In a `JsonValue` context, object and array literals construct a JSON value directly. For example, `let json: JsonValue = {a: 123, b: 'hello', items: [true, null, {n: 1}]}` accepts nested objects, mixed arrays, and `null`. Object literal keys use Paper identifiers. Use the JSON API to read the resulting value.
 

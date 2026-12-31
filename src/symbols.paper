@@ -6,7 +6,7 @@ import { childRecord, childResultType, childFieldName, childMethod, ensureChildR
 import { processMember } from "./process";
 import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
-import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
+import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName, jsonMethod, jsonCanThrow } from "./json";
 import { managerType, managerKind, counterKind, enableDomains } from "./domains";
 import { word, store, fileCount, openImport, compilationTarget, exceptionModule } from "./platform";
 import { append, size, state } from "./table";
@@ -925,7 +925,7 @@ export function collectModules(): void {
         if (tokenText(token, "Exception") || tokenText(token, "try") || tokenText(token, "throw") || tokenText(token, "throws")) {
             needsExceptions = true;
         } else if (usesJson && tokenText(token + 1, "(") &&
-                   (tokenText(token, "from") || tokenText(token, "q") || tokenText(token, "asNumber"))) {
+                   (tokenText(token, "from") || jsonCanThrow(jsonMethod(token)))) {
             needsExceptions = true;
         }
     }

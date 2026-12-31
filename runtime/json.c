@@ -458,12 +458,17 @@ static Slice lookup(JsonValue *json, uint64_t offset, PaperSequence *key, Slice 
     return found;
 }
 
-JsonValue *paper_json_get(JsonValue *json, PaperSequence *key, PaperDomain *home, const char *at) {
+JsonValue *paper_json_get(JsonValue *json, PaperSequence *key, PaperDomain *home, const char *at, const char **error) {
+    if (paper_json_kind(json, at) != JSON_OBJECT) return json_input_error(error, "expected a JSON object");
     Slice found = lookup(json, 0, key, (Slice){0, key->length}, at);
     return json_value(home, found.size ? copy_slice(json->text, found, home, at) : null_text(home, at), at);
 }
 
-int32_t paper_json_has(JsonValue *json, PaperSequence *key, const char *at) {
+int32_t paper_json_has(JsonValue *json, PaperSequence *key, const char *at, const char **error) {
+    if (paper_json_kind(json, at) != JSON_OBJECT) {
+        *error = "expected a JSON object";
+        return 0;
+    }
     return lookup(json, 0, key, (Slice){0, key->length}, at).size != 0;
 }
 
@@ -485,13 +490,18 @@ static uint64_t scan_array(JsonValue *json, uint64_t offset, uint64_t index, Sli
     return count;
 }
 
-JsonValue *paper_json_at(JsonValue *json, uint64_t index, PaperDomain *home, const char *at) {
+JsonValue *paper_json_at(JsonValue *json, uint64_t index, PaperDomain *home, const char *at, const char **error) {
+    if (paper_json_kind(json, at) != JSON_ARRAY) return json_input_error(error, "expected a JSON array");
     Slice found = {0};
     scan_array(json, 0, index, &found, at);
     return json_value(home, found.size ? copy_slice(json->text, found, home, at) : null_text(home, at), at);
 }
 
-uint64_t paper_json_length(JsonValue *json, const char *at) {
+uint64_t paper_json_length(JsonValue *json, const char *at, const char **error) {
+    if (paper_json_kind(json, at) != JSON_ARRAY) {
+        *error = "expected a JSON array";
+        return 0;
+    }
     return scan_array(json, 0, 0, NULL, at);
 }
 
@@ -571,9 +581,12 @@ JsonValue *paper_json_query(JsonValue *json, PaperSequence *path, PaperDomain *h
     return json_value(home, !skipped && found.size ? copy_slice(json->text, found, home, at) : null_text(home, at), at);
 }
 
-PaperSequence *paper_json_as_string(JsonValue *json, PaperDomain *home, const char *at) {
+PaperSequence *paper_json_as_string(JsonValue *json, PaperDomain *home, const char *at, const char **error) {
     Parser parser = { .input = input_for(json->text, at) };
-    if (peek(&parser.input) != '"') fail(at, "expected a JSON string");
+    if (peek(&parser.input) != '"') {
+        *error = "expected a JSON string";
+        return NULL;
+    }
     paper_domain_export(json->text, home, at);
     Output out = { .at = at };
     Sink sink = { output_byte, &out };
@@ -584,15 +597,21 @@ PaperSequence *paper_json_as_string(JsonValue *json, PaperDomain *home, const ch
     return finish_output(&out);
 }
 
-int32_t paper_json_as_bool(JsonValue *json, const char *at) {
+int32_t paper_json_as_bool(JsonValue *json, const char *at, const char **error) {
     Input in = input_for(json->text, at);
     int c = peek(&in);
-    if (c != 't' && c != 'f') fail(at, "expected a JSON Boolean");
+    if (c != 't' && c != 'f') {
+        *error = "expected a JSON Boolean";
+        return 0;
+    }
     return c == 't';
 }
 
-PaperSequence *paper_json_number_text(JsonValue *json, PaperDomain *home, const char *at) {
-    if (paper_json_kind(json, at) != JSON_NUMBER) fail(at, "expected a JSON number");
+PaperSequence *paper_json_number_text(JsonValue *json, PaperDomain *home, const char *at, const char **error) {
+    if (paper_json_kind(json, at) != JSON_NUMBER) {
+        *error = "expected a JSON number";
+        return NULL;
+    }
     return copy_slice(json->text, (Slice){0, json->text->length}, home, at);
 }
 

@@ -10,8 +10,12 @@ function main(): void {
 
     const parsed: JsonParseResult = JSON.parse("{\"name\": \"Paper\", \"positions\": [3, 4]}");
     if (parsed.ok) {
-        console.log(JSON.asString(JSON.get(parsed.value, "name")));
-        console.log(JSON.length(JSON.get(parsed.value, "positions")));
+        try {
+            console.log(JSON.asString(JSON.get(parsed.value, "name")));
+            console.log(JSON.length(JSON.get(parsed.value, "positions")));
+        } catch (error) {
+            console.error(error.message);
+        }
     }
 
     const invalid = JSON.parse("{\"positions\": [3,]}");

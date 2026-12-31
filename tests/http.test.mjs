@@ -406,11 +406,18 @@ test("HTTPS verifies the peer and reuses the buffered and streaming HTTP APIs", 
       import { http } from "std:http";
       import { io, pipe } from "std:io";
       import { JSON } from "std:json";
+      function printVersion(body: string): void {
+        const parsed = JSON.parse(body);
+        try {
+          print(JSON.asString(JSON.get(parsed.value, "version")));
+        } catch (error) {
+          print(error.message);
+        }
+      }
       async function main(): void {
         const metadata = http.get("${url}/metadata");
         print(metadata.status);
-        const parsed = JSON.parse(metadata.body);
-        print(JSON.asString(JSON.get(parsed.value, "version")));
+        printVersion(metadata.body);
         const response = http.getStream("${url}/archive");
         const archive = io.openWrite("https-download.bin");
         const received = await pipe(response.body, archive);

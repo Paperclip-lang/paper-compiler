@@ -330,8 +330,7 @@ class Config {
     static from(json: JsonValue): Config throws ConfigError, JsonError {
         const timeout = json.q("server?.timeoutMs");
         if (timeout.kind() != JSON.Number) throw new ConfigError("expected a numeric timeout");
-        const timeoutMs = timeout.asNumber();
-        return new Config(timeoutMs);
+        return new Config(timeout.asNumber());
     }
 }
 
@@ -347,7 +346,7 @@ function main(): void {
 
 `value.q(path)` and `JSON.q(value, path)` return an owned `JsonValue`. Use dot-separated property names and zero-based bracket indices. The empty path copies the root value. A missing final property or out-of-range index yields JSON null. The optional operator `?.` short-circuits on a null or missing receiver, including before a bracket index as in `items?.[0]`. A required step on the wrong kind and a malformed path throw `JsonError`. Use `JSON.get` for literal property names containing path separators. `asNumber()` converts a JSON number to `f64` and throws `JsonError` for a different JSON kind or an infinite result. `numberText()` returns the exact numeric text.
 
-`JsonError` is a checked subclass of `Exception` exported by `std:json` and `std`. Catch or declare it according to the [synchronous checked exception rules](#51-checked-exceptions). This applies to contextual parsing, path queries and numeric extraction.
+`JsonError` is a checked subclass of `Exception` exported by `std:json` and `std`. Catch or declare it according to the [synchronous checked exception rules](#51-checked-exceptions). Both namespace calls and instance methods declare `JsonError` when reading a value can fail. `get` and `has` require an object, and `at` and `length` require an array. A missing key yields JSON null from `get` and false from `has`. An out-of-range index yields JSON null from `at`. `asString`, `asBool`, `numberText` and `asNumber` require the corresponding JSON kind. The same checked exception applies to contextual parsing and path queries. `kind` inspects any JSON value without throwing. Ordinary `JSON.parse` reports invalid input through `JsonParseResult`.
 
 ### 3.4 Collections and strings
 
@@ -491,7 +490,7 @@ function main(): void {
 - `throw` consumes an owned exception. Throw a fresh object with `throw new Type(...);` or transfer a named owner with `throw move error;`. The catch binding owns the original object, so a typed handler can read subclass fields. Rethrowing preserves the concrete class, payload and existing trace. Crossing a scope on an exceptional path destroys live local owners and releases guards as on other scope exits.
 - Checked exception constructs and calls that declare `throws` require synchronous execution and the ambient memory domain. A throwing function must be called directly. Constructors, `pure` functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause in v0.8.0.
 
-For a call with a `throws` clause inside an owned-value initializer such as a constructor argument, bind the call result first, then construct the value.
+Arguments to `new Class(...)` are evaluated left to right before the instance is allocated. If an argument throws, earlier owned arguments are dropped and the exception propagates normally. This applies to explicit constructors and positional class initialization. Object literal fields use the same evaluation and cleanup rules. For a throwing expression that initializes an element of a managed array literal, bind its result before the literal.
 
 ### 5.2 Exception stack traces
 

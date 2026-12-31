@@ -44,8 +44,8 @@ test("contextual JSON.parse calls the matching static factory with checked effec
       static from(text: string): Config { return new Config(-1); }
       static from(json: JsonValue): Config throws ConfigError, JsonError {
         if (json.kind() == Json.Null) throw new ConfigError("expected config object");
-        const port = json.q("server.port").asNumber();
-        return new Config(port);
+        const port = json.q("server.port");
+        return new Config(port.asNumber());
       }
     }
     function load(text: string): Config throws ConfigError, JsonError { return Json.parse(text); }
@@ -111,6 +111,16 @@ test("contextual JSON.parse calls the matching static factory with checked effec
   `));
   assert.equal(wrongKind.status, 0, wrongKind.stderr);
   assert.deepEqual(lines(wrongKind.stdout), ["expected a JSON object", "alive"]);
+
+  const wrongPort = paper("run", source("factory-wrong-port", library + `
+    function main(): void {
+      try { show(load('{"server":{"port":"invalid"}}')); }
+      catch (error) { print(error.message); }
+      print("alive");
+    }
+  `));
+  assert.equal(wrongPort.status, 0, wrongPort.stderr);
+  assert.deepEqual(lines(wrongPort.stdout), ["expected a JSON number", "alive"]);
 });
 
 test("JSON paths support optional traversal, array indexes, and typed reads", () => {
@@ -169,6 +179,62 @@ test("JSON paths support optional traversal, array indexes, and typed reads", ()
   assert.match(unchecked.stderr, /JsonError must be caught or declared/);
 });
 
+function withCatch(program) {
+  const opening = program.indexOf("function main(): void {") + "function main(): void {".length;
+  const closing = program.lastIndexOf("}");
+  return program.slice(0, opening) + "\n      try {" + program.slice(opening, closing) +
+    "} catch (error) { print(error.message); }\n" + program.slice(closing);
+}
+
+test("all JSON readers throw a checked JsonError on a wrong kind", () => {
+  const readers = [
+    ["get", '[]', ', "host"', "object"],
+    ["has", '[]', ', "host"', "object"],
+    ["at", '{}', ', 0', "array"],
+    ["length", '{}', '', "array"],
+    ["asString", '42', '', "string"],
+    ["asBool", '42', '', "Boolean"],
+    ["numberText", 'false', '', "number"],
+  ];
+  const imports = 'import { JSON, JsonError } from "std:json";';
+  const checks = readers.flatMap(([method, input, args, kind]) => [
+    ["JSON." + method + "(value.value" + args + ")", input, kind],
+    ["value.value." + method + "(" + args.slice(2) + ")", input, kind],
+  ]);
+  const body = checks.map(([call, input]) => `
+    try {
+      const value = JSON.parse(${JSON.stringify(input)});
+      ${call};
+    } catch (error: JsonError) {
+      print(error.message);
+    }`).join("\n");
+  const path = source("read-errors", imports + `
+    function main(): void {
+      ${body}
+      print("continued");
+    }
+  `);
+  for (const opt of ["-O0", "-O2"]) {
+    const run = paper("run", path, opt);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(lines(run.stdout), [
+      ...checks.map(([, , kind]) => "expected a JSON " + kind), "continued",
+    ]);
+  }
+  for (const [index, [call, input]] of checks.entries()) {
+    const unhandled = source("unhandled-read-" + index, `
+      import { JSON } from "std:json";
+      function main(): void {
+        const value = JSON.parse(${JSON.stringify(input)});
+        ${call};
+      }
+    `);
+    const run = paper("check", unhandled);
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /JsonError must be caught or declared/);
+  }
+});
+
 test("std:json parses nested values and preserves exact number text and Unicode", () => {
   const document = String.raw` {
     "nested": [true, false, null, "é\uD83D\uDE00", 18446744073709551615, -1.250e+04],
@@ -176,7 +242,7 @@ test("std:json parses nested values and preserves exact number text and Unicode"
     "\u006eame": 2,
     "a\u0000": "escaped"
   } `;
-  const path = source("document", `
+  const documentProgram = `
     import { JSON as Json, JsonValue, JsonParseResult } from "std:json";
     import { console } from "std";
     function main(): void {
@@ -188,11 +254,13 @@ test("std:json parses nested values and preserves exact number text and Unicode"
       console.log(Json.has(parsed.value, "name"), Json.numberText(Json.get(parsed.value, "name")));
       console.log(Json.asString(Json.get(parsed.value, "a\\0")), Json.has(parsed.value, "absent"), Json.kind(Json.at(nested, 42)) == Json.Null);
       console.log(Json.stringify(parsed.value));
-    }`);
+    }`;
+  const legacy = source("document-legacy", documentProgram);
+  const path = source("document", withCatch(documentProgram));
   for (const opt of ["-O0", "-O2"]) {
     const run = paper("run", path, opt);
     assert.equal(run.status, 0, run.stderr);
-    const expected = original("run", path, opt);
+    const expected = original("run", legacy, opt);
     assert.equal(expected.status, 0, expected.stderr);
     assert.equal(run.stdout, expected.stdout);
     assert.deepEqual(lines(run.stdout), [
@@ -244,7 +312,7 @@ test("parse failures return a diagnostic with byte offset, line and column", () 
 });
 
 test("stringify supports Paper scalars, structs, fixed arrays and managed arrays", () => {
-  const path = source("stringify", `
+  const path = source("stringify", withCatch(`
     import { JSON, JsonValue } from "std:json";
     struct Point { xy: i16[2]; weight: f64; visible: bool; }
     struct Empty {}
@@ -253,7 +321,8 @@ test("stringify supports Paper scalars, structs, fixed arrays and managed arrays
       const points: Point[] = [point, point];
       const strings: string[] = ["hi\\n\\0é", "\\\"\\\\", ""];
       const parsed = JSON.parse("[1, true]");
-      const values: JsonValue[] = [copy parsed.value, JSON.at(parsed.value, 1)];
+      const item = JSON.at(parsed.value, 1);
+      const values: JsonValue[] = [copy parsed.value, move item];
       const empty: Empty[] = [zero(), zero()];
       const matrix: u8[2][2] = [[0, 255], [3, 4]];
       print(JSON.stringify(points));
@@ -263,7 +332,7 @@ test("stringify supports Paper scalars, structs, fixed arrays and managed arrays
       print(JSON.stringify(matrix));
       print(JSON.stringify(-9223372036854775808));
       print(JSON.stringify(0.0 / 0.0));
-    }`);
+    }`));
   const run = paper("run", path, "-O2");
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(lines(run.stdout), [
@@ -277,15 +346,22 @@ test("JSON values respect memory domains and link from native bitcode", () => {
   const key = "a".repeat(600);
   const text = "é".repeat(2600);
   const path = source("domains", `
-    import { JSON } from "std:json";
+    import { JSON, JsonValue } from "std:json";
+    function printDecoded(value: JsonValue, key: string): void {
+      try {
+        const decoded = JSON.asString(JSON.get(value, key));
+        print(decoded.length);
+        print(JSON.stringify(decoded).length);
+      } catch (error) {
+        print(error.message);
+      }
+    }
     function main(): void {
       const storage = new TieredMemory(16384);
       memory (storage) {
         const parsed = JSON.parse(${JSON.stringify(JSON.stringify({ [key]: text }))});
         print(parsed.ok);
-        const decoded = JSON.asString(JSON.get(parsed.value, ${JSON.stringify(key)}));
-        print(decoded.length);
-        print(JSON.stringify(decoded).length);
+        printDecoded(parsed.value, ${JSON.stringify(key)});
       }
       print(memoryLogical(storage));
     }`);
@@ -330,10 +406,6 @@ test("the checker enforces JSON types, immutable results and effects", () => {
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, diagnostic);
   }
-  const misuse = source("kind", 'import { JSON } from "std:json"; function main(): void { JSON.asBool(JSON.parse("0").value); }');
-  const run = paper("run", misuse, "-O2");
-  assert.equal(run.status, 1, run.stderr);
-  assert.match(run.stderr, /runtime error: expected a JSON Boolean/);
 });
 
 test("imported JSON types retain identity across modules and copy in the destination domain", () => {
@@ -344,7 +416,7 @@ test("imported JSON types retain identity across modules and copy in the destina
       return copy result.value;
     }
   `);
-  const path = source("json-imports", `
+  const importedProgram = `
     import { decode } from "./json-module";
     import { JSON, JsonValue } from "std";
     struct Point { x: i32; y: i32; }
@@ -360,14 +432,16 @@ test("imported JSON types retain identity across modules and copy in the destina
       print(JSON.numberText(JSON.get(saved, "n")));
       print(memoryLogical(arena));
     }
-  `);
+  `;
+  const legacy = source("json-imports-legacy", importedProgram);
+  const path = source("json-imports", withCatch(importedProgram));
   for (const opt of ["-O0", "-O2"]) {
-    const expected = original("run", path, opt);
+    const expected = original("run", legacy, opt);
     const actual = paper("run", path, opt);
     assert.equal(expected.status, 0, expected.stderr);
     assert.equal(actual.status, 0, actual.stderr);
-    assert.equal(actual.stdout, '{"x":12,"y":34}\n9007199254740993\n0\n');
-    assert.equal(actual.stdout, expected.stdout);
+    assert.deepEqual(lines(actual.stdout), ['{"x":12,"y":34}', "9007199254740993", "0"]);
+    assert.deepEqual(lines(actual.stdout), lines(expected.stdout));
   }
   const missing = source("missing-import", 'function main(): void { JSON.parse("null"); }');
   const actual = paper("check", missing);

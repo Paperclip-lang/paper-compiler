@@ -102,6 +102,59 @@ test("preserves the dynamic payload when rethrowing and drops owners on exceptio
   assert.equal(result.stdout, "released\nfailure\ndropped exception\nreleased\n5\ndropped exception\n7\n");
 });
 
+test("throwing new arguments release earlier owners before catch and skip construction", t => {
+  const paper = project(t, `
+    class Resource {
+      id: i32;
+      drop(): void { print(this.id); }
+    }
+    class Explicit {
+      resource: Resource;
+      number: i32;
+      constructor(move resource: Resource, number: i32, last: i32) {
+        this.resource = move resource;
+        this.number = number + last;
+        print(42);
+      }
+      drop(): void { print(43); }
+    }
+    class Positional {
+      resource: Resource;
+      number: i32;
+      last: i32;
+      drop(): void { print(44); }
+    }
+    function first(id: i32): Resource {
+      print(id + 10);
+      return new Resource(id);
+    }
+    function number(failure: bool): i32 throws Exception {
+      print(20);
+      if (failure) throw new Exception("bad argument");
+      return 1;
+    }
+    function last(): i32 { print(30); return 2; }
+    function main(): void {
+      try { new Explicit(first(1), number(true), last()); }
+      catch (error) { print(error.message); }
+      try { new Positional(first(2), number(true), last()); }
+      catch (error) { print(error.message); }
+      try { new Explicit(first(3), number(false), last()); }
+      catch (error) { print(error.message); }
+      try { new Positional(first(4), number(false), last()); }
+      catch (error) { print(error.message); }
+      try { const record = { resource: first(5), number: number(true), last: last() }; }
+      catch (error) { print(error.message); }
+    }
+  `);
+  for (const opt of ["-O0", "-O2"]) {
+    const result = paper("run", opt);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "11\n20\n1\nbad argument\n12\n20\n2\nbad argument\n" +
+      "13\n20\n30\n42\n43\n3\n14\n20\n30\n44\n4\n15\n20\n5\nbad argument\n");
+  }
+});
+
 test("rejects escaping, uncovered, and wrongly typed exceptions", t => {
   const prefix = 'function fail(): void throws Exception { throw new Exception("failure"); }\n';
   for (const [source, error] of [

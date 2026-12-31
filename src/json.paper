@@ -83,6 +83,10 @@ export function jsonMethod(token: i32): i32 {
     return 0;
 }
 
+export function jsonCanThrow(method: i32): bool {
+    return (method >= 3 && method <= 9) || method >= 13;
+}
+
 export function jsonSymbol(method: i32): string {
     if (method == 1) return "paper_json_parse";
     if (method == 2) return "paper_json_kind";

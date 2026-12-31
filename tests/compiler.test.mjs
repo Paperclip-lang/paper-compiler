@@ -44,7 +44,7 @@ test("matches the reference compiler on arithmetic, modules, arrays, structs and
     "examples/arithmetic.paper", "examples/points.paper", "examples/modules/main.paper",
     "benchmarks/fibonacci.paper", "benchmarks/pi.paper", "benchmarks/matrix.paper",
   ].map(name => join(reference, name));
-  files.push(join(root, "examples/stdlib.paper"), join(root, "examples/json.paper"));
+  files.push(join(root, "examples/stdlib.paper"));
   for (const file of files) {
     const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", file, "-O2"]);
     const actual = paper("run", file, "-O2");
@@ -53,6 +53,14 @@ test("matches the reference compiler on arithmetic, modules, arrays, structs and
     assert.equal(actual.stdout, expected.stdout, file);
     assert.equal(actual.stderr, expected.stderr, file);
   }
+  const legacyJson = join(reference, "examples/json.paper");
+  const expectedJson = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", legacyJson, "-O2"]);
+  const actualJson = paper("run", join(root, "examples/json.paper"), "-O2");
+  assert.equal(expectedJson.status, 0, expectedJson.stderr);
+  assert.equal(actualJson.status, 0, actualJson.stderr);
+  assert.equal(actualJson.stdout, expectedJson.stdout);
+  assert.equal(actualJson.stderr, expectedJson.stderr);
+
   const clock = paper("run", join(root, "examples/time.paper"), "-O2");
   assert.equal(clock.status, 0, clock.stderr);
   assert.match(clock.stdout, /^fib\(36\) 14930352\nelapsed ms [\d.]+\n$/);

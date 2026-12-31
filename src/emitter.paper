@@ -9,7 +9,7 @@ import { processEnabled } from "./process";
 import { pathEnabled } from "./path";
 import { fsEnabled, fsAsyncEnabled, fsRecord, fsFieldName } from "./fs";
 import { effectDomain, memoryEffect } from "./effects";
-import { jsonEnabled, jsonRecord, jsonFieldName, jsonSymbol } from "./json";
+import { jsonEnabled, jsonRecord, jsonFieldName, jsonSymbol, jsonCanThrow } from "./json";
 import { emitJsonShapes } from "./json_emit";
 import { threadScaffold, emitJoin, emitShared, emitAtomic } from "./sync_emit";
 import { inAsyncBody, emitChannel, awaitResult, asyncDropCallback, asyncScaffold, asyncMain } from "./async_emit";
@@ -101,6 +101,19 @@ function exceptionCleanup(floor: i32): void {
     for (let row = size(8); row > floor; row--) {
         if (owner(row)) dropFlow(localType(row), localId(row), localName(row));
         if (guardMode(row) != 0) effectFlow(4, localName(row));
+    }
+}
+
+// Argument owners waiting to be transferred are C cleanup locals. Their
+// destructors also participate in the Paper effect graph on exceptional exits.
+function stageArgumentOwner(node: i32): void {
+    store(9, node, 13, word(0, 20, 9));
+    store(0, 20, 9, node);
+}
+
+function dropStagedArguments(token: i32): void {
+    for (let item = word(0, 20, 9); item != 0; item = word(9, item, 13)) {
+        dropFlow(nodeType(item), 0, token);
     }
 }
 
@@ -593,7 +606,7 @@ function jsonCall(node: i32): void {
     const operation = nodeA(node);
     const args = nodeB(node);
     const token = nodeToken(node);
-    const fallible = operation >= 13;
+    const fallible = jsonCanThrow(operation);
     if (fallible) {
         checkThrowingContext(token);
         checkThrow(jsonErrorType(), token);
@@ -638,6 +651,7 @@ function jsonCall(node: i32): void {
         const continued = flowBlock();
         flowExceptionBranch(failed, continued, jsonErrorType());
         selectFlow(failed);
+        dropStagedArguments(token);
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
         output("P_exception *");
         variable("p_raised_json", node);
@@ -1133,16 +1147,20 @@ function cCall(node: i32): void {
         output(";");
     }
     let index = 0;
-    const previousConstruction = word(0, 20, 5);
-    if (constructing) store(0, 20, 5, previousConstruction + 1);
-    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+    let firstArg = args;
+    if (constructing) {
+        // The implicit receiver is an allocation, not a source argument.
+        firstArg = nodeNext(args);
+        index = 1;
+    }
+    const stagedBeforeCall = word(0, 20, 9);
+    for (let arg = firstArg; arg != 0; arg = nodeNext(arg)) {
         const borrows = borrowsArgument(node, index, arg);
+        const ownsArgument = guarded && !borrows && managed(nodeType(arg));
         cType(nodeType(arg));
         output(" ");
         variable("p_arg", arg);
-        if (guarded && !borrows && managed(nodeType(arg)) && !(constructing && index == 0)) {
-            cleanupAttribute(nodeType(arg));
-        }
+        if (ownsArgument) cleanupAttribute(nodeType(arg));
         output("=");
         let loan = 0;
         if (borrows) {
@@ -1156,11 +1174,20 @@ function cCall(node: i32): void {
         } else emitExpr(arg);
         store(9, arg, 8, loan);
         output(";");
+        if (ownsArgument) stageArgumentOwner(arg);
         input = callableNext(input);
         index++;
     }
-    store(0, 20, 5, previousConstruction);
-    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+    if (constructing) {
+        cType(nodeType(args));
+        output(" ");
+        variable("p_arg", args);
+        output("=");
+        emitExpr(args);
+        output(";");
+    }
+    store(0, 20, 9, stagedBeforeCall);
+    for (let arg = firstArg; arg != 0; arg = nodeNext(arg)) {
         keepFlow(word(9, arg, 8), nodeToken(node));
         keepClosure(arg, nodeToken(node));
     }
@@ -1358,6 +1385,7 @@ function cCall(node: i32): void {
         const continued = flowBlock();
         flowExceptionBranch(failed, continued, 0);
         selectFlow(failed);
+        dropStagedArguments(nodeToken(node));
         routeException("p_failure", node, fn, 0);
         selectFlow(continued);
         output("}");
@@ -1867,8 +1895,22 @@ export function emitExpr(node: i32): void {
         output(");})");
     } else if (kind == 13 || kind == 20) {
         const previousConstruction = word(0, 20, 5);
-        if (managed(ty)) store(0, 20, 5, previousConstruction + 1);
+        if (kind != 20 && managed(ty)) store(0, 20, 5, previousConstruction + 1);
+        const stagedBeforeObject = word(0, 20, 9);
         output("({");
+        if (kind == 20) {
+            for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+                const ownedField = exceptionBase() != 0 && managed(nodeType(item));
+                cType(nodeType(item));
+                output(" ");
+                variable("p_field_input", item);
+                if (ownedField) cleanupAttribute(nodeType(item));
+                output("=");
+                emitExpr(item);
+                output(";");
+                if (ownedField) stageArgumentOwner(item);
+            }
+        }
         cType(ty);
         output(" ");
         variable("p_agg", node);
@@ -1927,7 +1969,15 @@ export function emitExpr(node: i32): void {
                 output("]");
             }
             output("=");
-            emitExpr(item);
+            if (kind == 20) {
+                const take = exceptionBase() != 0 && managed(nodeType(item));
+                if (take) {
+                    variable("P_take", nodeType(item));
+                    output("(&");
+                }
+                variable("p_field_input", item);
+                if (take) output(")");
+            } else emitExpr(item);
             output(";");
             if (objectType(ty) && managed(nodeType(item))) {
                 output("paper_domain_require(");
@@ -1943,6 +1993,7 @@ export function emitExpr(node: i32): void {
         }
         variable("p_agg", node);
         output(";})");
+        store(0, 20, 9, stagedBeforeObject);
         store(0, 20, 5, previousConstruction);
     } else if (kind == 23) {
         output("({uint64_t p_budget=");

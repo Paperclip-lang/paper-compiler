@@ -155,12 +155,21 @@ test("async cancellation keeps destructor effects in a task with no normal exit"
 });
 
 test("matches reference effects on ownership, memory domains, channels and JSON examples", () => {
-  for (const name of ["ownership", "domains", "pipeline", "json"]) {
-    const path = join(reference, "examples", name + ".paper");
+  const totalJson = source("json-effects", `
+    import { JSON } from "std:json";
+    function main(): void {
+      const parsed = JSON.parse("{\\\"enabled\\\":true}");
+      print(parsed.ok);
+      print(JSON.kind(parsed.value) == JSON.Object);
+      print(JSON.stringify(parsed.value));
+    }
+  `);
+  const examples = ["ownership", "domains", "pipeline"].map(name => join(reference, "examples", name + ".paper"));
+  for (const path of [...examples, totalJson]) {
     const actual = dump(path, "mir");
     const expected = dump(path, "mir", true);
     for (const fn of actual.functions) {
-      assert.deepEqual(fn.effects, expected.functions.find(row => row.name === fn.name).effects, name + "/" + fn.name);
+      assert.deepEqual(fn.effects, expected.functions.find(row => row.name === fn.name).effects, path + "/" + fn.name);
     }
   }
 });

@@ -88,7 +88,11 @@ test("builds JsonValue in bindings and function arguments", () => {
       show({answer: 42, empty: {}});
       const record = {inner: {value: 'native'}, empty: {}};
       print(JSON.stringify(record));
-      print(JSON.asBool(JSON.get(JSON.get(json, 'nested'), 'ok')));
+      try {
+        print(JSON.asBool(JSON.get(JSON.get(json, 'nested'), 'ok')));
+      } catch (error) {
+        print(error.message);
+      }
       show({x: 1, y: 2});
       show({y: 3, x: 4});
     }

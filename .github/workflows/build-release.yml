@@ -12,7 +12,7 @@ permissions:
 
 env:
   LLVM_MINGW_VERSION: '20261215'
-  NATIVE_RUNNER_REF: 26a5ea08689d513edaa34e43465d118e94a029cc
+  NATIVE_RUNNER_REF: 5fe489d2e9a1c2ab7ee1dc2adc70351e9ed82cde
 
 jobs:
   build:

@@ -305,10 +305,12 @@ static void drop_json(JsonValue *value) {
     paper_domain_free(value);
 }
 
-static JsonValue *manifest_field(JsonValue *value, const char *name) {
+static JsonValue *manifest_field(JsonValue *value, const char *name, Import import) {
+    const char *error = NULL;
     PaperSequence *key = manifest_text(name, strlen(name));
-    JsonValue *field = paper_json_get(value, key, NULL, "paperclip.json");
+    JsonValue *field = paper_json_get(value, key, NULL, "paperclip.json", &error);
     drop_text(key);
+    if (error) import_error(import, "invalid package manifest for");
     return field;
 }
 
@@ -328,17 +330,17 @@ static char *package_entry(FILE *file, const char *subpath, Import import) {
     if (!parsed->ok || paper_json_kind(parsed->value, "paperclip.json") != JSON_OBJECT)
         import_error(import, "invalid package manifest for");
 
-    JsonValue *exports = manifest_field(parsed->value, "exports");
+    JsonValue *exports = manifest_field(parsed->value, "exports", import);
     int kind = paper_json_kind(exports, "paperclip.json");
     JsonValue *entry;
     const char *fallback = NULL;
     if (kind == JSON_OBJECT) {
         char *key = subpath ? join_path("./", 2, subpath, "") : NULL;
-        entry = manifest_field(exports, key ? key : ".");
+        entry = manifest_field(exports, key ? key : ".", import);
         free(key);
         if (paper_json_kind(entry, "paperclip.json") == JSON_NULL) import_error(import, "package does not export");
     } else if (kind == JSON_NULL) {
-        entry = manifest_field(parsed->value, "main");
+        entry = manifest_field(parsed->value, "main", import);
         if (subpath || paper_json_kind(entry, "paperclip.json") == JSON_NULL)
             fallback = subpath ? subpath : "index.paper";
     } else import_error(import, "invalid package exports for");
@@ -347,7 +349,9 @@ static char *package_entry(FILE *file, const char *subpath, Import import) {
     if (fallback) result = join_path("./", 2, fallback, "");
     else {
         if (paper_json_kind(entry, "paperclip.json") != JSON_STRING) import_error(import, "invalid package entry for");
-        PaperSequence *decoded = paper_json_as_string(entry, NULL, "paperclip.json");
+        const char *error = NULL;
+        PaperSequence *decoded = paper_json_as_string(entry, NULL, "paperclip.json", &error);
+        if (error) import_error(import, "invalid package entry for");
         result = malloc((size_t)decoded->length + 1);
         if (!result) die("out of memory");
         paper_buffer_read(decoded->buffer, NULL, 0, result, decoded->length, "paperclip.json");

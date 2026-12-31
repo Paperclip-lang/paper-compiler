@@ -3,7 +3,7 @@ import { markEffect, recordEffectCall, recordEffectAccess, recordDropEffects, me
 import { word, store } from "./platform";
 import { size, resize, state, setState, append } from "./table";
 import { tokenError } from "./lexer";
-import { exclusiveAccess, callableTarget, callableAccessTarget, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed } from "./symbols";
+import { exclusiveAccess, callableTarget, callableAccessType, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed } from "./symbols";
 
 // The ownership graph is rebuilt for each function after its signature is known.
 // Table 10 holds basic blocks, table 12 lifetime events and table 13 loans.
@@ -197,7 +197,8 @@ function collectAccess(): void {
             const fn = state(2);
             if (kind == 8) recordEffectCall(fn, word(12, op, 1), word(12, op, 3));
             if (kind == 13) {
-                for (let target = callableTarget(word(12, op, 3)); target != 0; target = nextCallableTarget(target)) {
+                const ty = word(12, op, 3);
+                for (let target = callableTarget(ty); target != 0; target = nextCallableTarget(ty, target)) {
                     recordEffectCall(fn, target, word(12, op, 4));
                 }
             }
@@ -217,7 +218,8 @@ function collectAccess(): void {
             if (mode == -1) markParameterExclusive(caller);
             else if (mode > 0) accessDependency(caller, mode);
             else if (mode < -1) {
-                for (let target = callableAccessTarget(mode); target != 0; target = nextCallableTarget(target)) {
+                const ty = callableAccessType(mode);
+                for (let target = callableTarget(ty); target != 0; target = nextCallableTarget(ty, target)) {
                     accessDependency(caller, callableAccessParameter(target, mode));
                 }
             }

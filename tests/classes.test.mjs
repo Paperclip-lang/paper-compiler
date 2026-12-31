@@ -34,6 +34,121 @@ const hierarchy = `
   }
 `;
 
+test("rejects overrides that would be bypassed inside a base method", () => {
+  const result = paper("bypassed-override", `
+    class Counter {
+      value: i32;
+      add(amount: i32): void { this.value += amount; }
+      add(): void { this.add(1); }
+    }
+    class Bounded extends Counter {
+      limit: i32;
+      override add(amount: i32): void {
+        if (this.value + amount <= this.limit) super.add(amount);
+      }
+    }
+    function main(): void {}
+  `, "check");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /cannot override an instance method called from a base class/);
+
+  const privateMethod = paper("private-base-method", `
+    class Base {
+      private value(): i32 { return 1; }
+      read(): i32 { return this.value(); }
+    }
+    class Derived extends Base { value(): i32 { return 2; } }
+    function main(): void {
+      const owner = new Derived();
+      print(owner.read());
+      print(owner.value());
+    }
+  `, "run");
+  assert.equal(privateMethod.status, 0, privateMethod.stderr);
+  assert.equal(privateMethod.stdout.replaceAll("\r\n", "\n"), "1\n2\n");
+});
+
+test("base parameters borrow the complete derived owner and preserve overload ranking", () => {
+  const hierarchy = `
+    class Base { value: i32; }
+    class Middle extends Base {}
+    class Derived extends Middle { drop(): void { print("derived"); } }
+    function update(value: Base): void { value.value += 1; }
+  `;
+  const result = paper("borrowed-base", hierarchy + `
+    class Selector {
+      get(value: Base): i32 { return 100; }
+      get(value: Middle): i32 { return value.value; }
+    }
+    function tag(parts: string[], value: Base): i32 { return value.value; }
+    function main(): void {
+      const owner = new Derived(3);
+      update(owner);
+      const callback = update;
+      callback(owner);
+      const selector = new Selector();
+      print(selector.get(owner));
+      print(tag\`\${owner}\`);
+      update(new Derived(0));
+    }
+  `, "run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "5\n5\nderived\nderived\n");
+
+  const owned = paper("owned-base", hierarchy + `
+    function consume(move value: Base): void {}
+    function main(): void { consume(new Derived(1)); }
+  `, "check");
+  assert.equal(owned.status, 1, owned.stderr);
+  assert.match(owned.stderr, /incompatible type/);
+
+  const conflict = paper("borrowed-base-conflict", hierarchy + `
+    function updateAndRead(left: Base, right: Base): void {
+      update(left);
+      print(right.value);
+    }
+    function main(): void {
+      const owner = new Derived(1);
+      updateAndRead(owner, owner);
+    }
+  `, "check");
+  assert.equal(conflict.status, 1, conflict.stderr);
+  assert.match(conflict.stderr, /conflicting access/);
+});
+
+test("managed static reads can be copied but cannot be mutated in place", () => {
+  const fixture = `
+    class Items {
+      values: i32[];
+      append(n: i32): void { this.values.push(n); }
+    }
+    class Registry {
+      static items: Items = new Items([0]);
+      static numbers: i32[] = [];
+    }
+  `;
+  for (const [name, statement] of [
+    ["static-push", "Registry.numbers.push(1);"],
+    ["static-nested-push", "Registry.items.values.push(1);"],
+    ["static-assignment", "Registry.items.values[0] = 1;"],
+    ["static-method", "Registry.items.append(1);"],
+  ]) {
+    const result = paper(name, fixture + `function main(): void { ${statement} }`, "check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /replace a managed static field to update its stored value/);
+  }
+  const result = paper("static-replace", fixture + `
+    function main(): void {
+      const items = Registry.items;
+      items.append(1);
+      Registry.items = move items;
+      print(Registry.items.values.length);
+    }
+  `, "run");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "2");
+});
+
 test("methods overload by argument count and type, with base methods and super", () => {
   const cwd = join(dir, "methods");
   mkdirSync(cwd);

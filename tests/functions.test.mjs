@@ -57,6 +57,37 @@ test("function expressions, arrows and imported functions are typed callable val
   }
 });
 
+test("pure callback contracts isolate matching signatures and validate their targets", () => {
+  writeFileSync(join(dir, "effectful.paper"), `
+    export function unused(): void {
+      const log = (n: i32): i32 => { print(n); return n; };
+      log(0);
+    }
+  `);
+  const source = `
+    import { unused } from "./effectful";
+    function increment(n: i32): i32 { return n + 1; }
+    pure function twice(f: pure (i32) => i32, n: i32): i32 { return f(f(n)); }
+    function choose(): pure (i32) => i32 { return increment; }
+    function main(): void {
+      const ordinary = increment;
+      print(ordinary(3));
+      print(twice(choose(), 3));
+      print(twice(n => n * 2, 3));
+    }
+  `;
+  const result = paper("pure-callback", source, "run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "4\n5\n12\n");
+
+  const invalid = paper("impure-callback", `
+    function log(n: i32): i32 { print(n); return n; }
+    function main(): void { const f: pure (i32) => i32 = log; f(1); }
+  `, "check");
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.match(invalid.stderr, /has effects: io/);
+});
+
 test("indirect calls preserve argument ownership, order and the ambient domain", () => {
   const source = `
     function apply(f: (move value: string) => string, move value: string): string {

@@ -17,7 +17,7 @@ import { managerType, managerCode } from "./domains";
 import { hasEffect, orderedEffect, outputEffect } from "./effects";
 import { irStage } from "./ir_records";
 import { objectType } from "./symbols";
-import { firstThrown, nextThrown, thrownType } from "./symbols";
+import { firstThrown, nextThrown, thrownType, pureCallable } from "./symbols";
 
 function jsonBool(value: bool): void {
     if (value) output("true");
@@ -123,6 +123,7 @@ function dumpType(ty: i32): void {
         output("\"");
         if (callable(ty)) {
             if (asyncCallable(ty)) output(",\"async\":true");
+            if (pureCallable(ty)) output(",\"pure\":true");
             output(",\"result\":");
             dumpType(element(ty));
             output(",\"parameters\":[");

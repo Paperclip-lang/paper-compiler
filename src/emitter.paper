@@ -1,7 +1,7 @@
 import { ioEnabled, ioAsyncEnabled, ioRecord, ioSymbol } from "./io";
 import { bytesEnabled, bytesWriting, bytesNumberName, bytesBigEndian } from "./bytes";
 import { httpEnabled, httpAsyncEnabled, httpOperation, httpStreamEnabled, httpRecord, httpFieldName, httpSymbol } from "./http";
-import { staticFieldCount, staticFieldType, staticFieldInitializer } from "./symbols";
+import { staticFieldCount, staticFieldType, staticFieldInitializer, exclusiveAccess } from "./symbols";
 import { netEnabled, socketRecord, packetRecord, packetFieldName, networkSymbol } from "./net";
 import { childRecord, childFieldName, childProcessEnabled, childProcessAsync, childStreamRecord, childStreamType } from "./child_process";
 import { processEnabled } from "./process";
@@ -22,7 +22,7 @@ import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, cont
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
-import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite } from "./expressions";
 import { objectType } from "./symbols";
 import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
@@ -1081,6 +1081,7 @@ function cCall(node: i32): void {
             let mode = 0;
             if (fn > 0 && named) mode = parameter(fn, index);
             if (indirect) mode = -input - 1;
+            if (mode != 0 && exclusiveAccess(mode)) rejectStaticCopyWrite(arg);
             loan = startBorrow(rootOf(arg), nodeToken(arg), mode);
         } else emitExpr(arg);
         store(9, arg, 8, loan);
@@ -1225,15 +1226,16 @@ function cCall(node: i32): void {
         if (args != 0 || fallible) output(",");
     }
     index = 0;
+    if (indirect) input = callableParameters(signature);
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         if (arg != args) output(",");
-        else if (named && fn > 0) {
-            const receiver = methodReceiver(fn);
-            if (receiver != 0 && receiver != nodeType(arg)) {
-                output("(");
-                cType(receiver);
-                output(")");
-            }
+        let wanted = nodeType(arg);
+        if (named && fn > 0) wanted = parameterType(parameter(fn, index));
+        if (indirect) wanted = callableInput(input);
+        if (wanted != nodeType(arg)) {
+            output("(");
+            cType(wanted);
+            output(")");
         }
         const take = guarded && !borrowsArgument(node, index, arg) && managed(nodeType(arg)) && !(constructing && index == 0);
         if (take) {
@@ -1242,6 +1244,7 @@ function cCall(node: i32): void {
         }
         variable("p_arg", arg);
         if (take) output(")");
+        input = callableNext(input);
         index++;
     }
     if (fallible) {

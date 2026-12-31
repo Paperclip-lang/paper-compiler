@@ -10,7 +10,7 @@
 
 ## Reading this document
 
-This document records Paper semantics and design proposals. Sections marked as implemented describe the [v0.8.0 release](https://github.com/Paperclip-lang/paper-compiler/releases/tag/v0.8.0). Elsewhere, requirements and examples can describe proposed behavior. For the full set of shipped features, see the [compiler README](../README.md#implemented-language). The compiler is self-hosted and emits C for Clang. The TypeScript implementation and direct LLVM lowering sketches below record earlier design work.
+This document records Paper semantics and design proposals. The implementation baseline is the [v0.8.0 release](https://github.com/Paperclip-lang/paper-compiler/releases/tag/v0.8.0). Changes marked as development describe compiler behavior added after that release. Elsewhere, requirements and examples can describe proposed behavior. For the full set of shipped features, see the [compiler README](../README.md#implemented-language). The compiler is self-hosted and emits C for Clang. The TypeScript implementation and direct LLVM lowering sketches below record earlier design work.
 
 ## Contents
 
@@ -163,7 +163,19 @@ function main(): void {
 
 A function type has the form `(ParameterTypes) => ResultType`. Parameter names are optional in types. Compatibility requires identical parameter and result types and identical ownership transfer for managed parameters. A literal can infer its parameter types from an expected function type and its result from an expected result type or its body. The single-parameter spelling `value => expression` requires an expected function type. An expression body supplies the result directly. A block body uses explicit `return` for a non-void result.
 
-The callee is evaluated before its arguments, which are evaluated from left to right. Borrowing and `move` follow the same rules as named calls. An indirect call takes the union of effects and parameter access requirements of all functions used as values with that signature in the program, including where the compiler cannot narrow the call to a single target.
+The callee is evaluated before its arguments, which are evaluated from left to right. Borrowing and `move` follow the same rules as named calls. For an unqualified function type, an indirect call conservatively unions the effects and parameter access requirements of all functions used as values with that signature in the compiled module graph. This can include targets in imported functions that are never called.
+
+Development. A synchronous callback without captures can use a type such as `pure (i32) => i32`. In a context expecting that type, a named function or a capture-free literal is checked to have an empty inferred effect set. Pure callback types have their own target sets, so an effectful callback of the same unqualified signature cannot affect calls through the pure type. Keep the qualifier on bindings, parameters and results that pass the callback on.
+
+```typescript
+pure function twice(f: pure (i32) => i32, value: i32): i32 {
+    return f(f(value));
+}
+
+function main(): void {
+    print(twice(value => value + 1, 40));
+}
+```
 
 Async, thread and extern declarations use their dedicated call mechanisms. Function values cannot take concurrency handles as parameters.
 
@@ -212,7 +224,6 @@ class Counter {
     value: i32;
 
     add(amount: i32): void { this.value += amount; }
-    add(): void { this.add(1); }
 }
 
 class BoundedCounter extends Counter implements Resettable {
@@ -221,6 +232,8 @@ class BoundedCounter extends Counter implements Resettable {
     override add(amount: i32): void {
         if (this.value + amount <= this.limit) super.add(amount);
     }
+
+    add(): void { this.add(1); }
 
     reset(): void { this.value = 0; }
 }
@@ -244,6 +257,10 @@ Public classes are declared with `export class`. Named imports such as `import {
 
 Method selection is static, using the receiver's exact class type. An inherited method keeps its declaring class as the static type of `this`. An inherited call borrows the base subobject at the original allocation address, preserving the original memory domain and checking access against the whole owner. Ownership and storage retain the concrete class type. Copying a derived object deep-copies all its owned fields. Destruction runs the derived class's `drop()` and drops its fields, then repeats the process for each base in order.
 
+Development. A subclass cannot override an instance method selected by a call in an ancestor's method body through a receiver of that ancestor's type or one of its base types. This prevents inherited code from silently bypassing the override. Private methods are local to their declaring class. An explicit `super` call remains available to select a base implementation.
+
+Development. A derived object can be passed to a non-consuming parameter of a base class type. The callee borrows the base view of the same allocation. Access is checked against the original owner, and cleanup retains the concrete class. Overloads prefer an exact argument type and, among base conversions, a closer ancestor. Passing an owner to a `move` parameter, assigning to a binding and returning an object still require the exact type.
+
 An `interface` declares method signatures and can extend other interfaces. Its name is used exclusively in inheritance clauses. A concrete class satisfies an inherited interface when its visible methods cover each required overload with the same result and ownership rules. A `pure` requirement also checks the implementation's inferred effects. Interface declarations carry no object layout or runtime dispatch.
 
 Class fields, methods and constructors can declare `public`, `protected` or `private`. Public access is the default. A private member can be used in the declaring class. A protected member can also be used in subclasses. These checks use the lexical class, including closures declared inside its methods. Implicit positional construction checks access to the fields it initializes. An override may widen visibility, and interface requirements must be satisfied by public instance methods.
@@ -251,6 +268,8 @@ Class fields, methods and constructors can declare `public`, `protected` or `pri
 Static methods are called through a class name and have no implicit receiver. They support overloads and static inheritance. From a static method, `super` resolves a static member starting at the direct base class. An inherited static field refers to the same storage declared by the base. A subclass may declare a new static field of the same name to give it separate storage.
 
 Static fields have explicit types. Copyable fields without an initializer start at zero. Managed fields require an owned initializer value. An initializer runs once, on first access, in the default memory domain. A recursive initializer is a runtime error. Managed reads produce owned copies in the active domain. Assignments replace the stored value in the default domain, and managed static storage is released at process exit. Static field access has the `local` effect and includes the initializer's effects.
+
+Development. A direct mutation through a managed static read is rejected, including array `push`, assignments to nested fields or elements, and calls that require exclusive access to the copied value. Bind the copy to a local, modify it, then replace the static field with the updated owner.
 
 ## 3. Type system and inference
 
@@ -1296,7 +1315,7 @@ The following are deliberately not silently fixed by this draft. Resolve them in
 | Domain tracking | Static generative identity versus runtime identity checks; precise cross-domain scoped access |
 | Manager ABI | Handle layout, capability metadata, dynamic dispatch, typed field and bulk lease representation |
 | Failure | Result/error ABI, allocation failure policy, exception handling across suspension |
-| Effects | Explicit syntax for sets, polymorphic summaries, locality and effect interaction with generic managers |
+| Effects | General effect sets beyond pure callbacks, polymorphic summaries, locality and effect interaction with generic managers |
 | Async | Executor integration, cancellation, structured scopes, lease/lock restrictions across suspension |
 | Persistence | Canonical type/schema IDs, snapshot encoding, migration adapters, identity and atomic commit semantics |
 | Transient storage | How managers physically separate bindings; hook order, retry, failure and cleanup |

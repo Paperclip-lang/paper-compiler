@@ -1,7 +1,7 @@
 import { ioRecord, ioMethod, ensureIoType, enableIoAsync } from "./io";
 import { enableBytes, bytesMethod, bytesNumberType, bytesWriting } from "./bytes";
 import { enableHttp, enableHttpAsync, enableHttpStream, httpOperation, httpMethod, httpRecord, ensureHttpType } from "./http";
-import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
+import { findType, firstStaticMethod, findStaticField, staticFieldType, staticFieldClass, staticFieldVisibility, methodClass, methodVisibility, staticMethod, staticInitializer, requireMemberAccess, requireFieldAccess, requireMethodAccess } from "./symbols";
 import { enableNet, networkRecord, networkMethod, socketRecord, networkType, ensureNetworkType } from "./net";
 import { childMethod, childRecord, childStreamRecord, ensureChildResult, ensureChildStream, enableChildProcessAsync } from "./child_process";
 import { processMember, enableProcess } from "./process";
@@ -11,10 +11,10 @@ import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, j
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction, discoverLiteral } from "./statements";
 import { word, store } from "./platform";
-import { append, state } from "./table";
+import { append, size, state } from "./table";
 import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
 import { cursor, seek, currentFile, at, next, accept, need, name, switchKeyword, closingToken } from "./cursor";
-import { baseClass, fieldAt, methodReceiver, firstConstructor, constructorClass, firstMethod, nextMethod, matchingMethod, scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
+import { baseClass, baseDistance, fieldAt, methodReceiver, firstConstructor, constructorClass, firstMethod, nextMethod, matchingMethod, scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
          arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
@@ -55,6 +55,14 @@ export function rootOf(node: i32): i32 {
     if (kind == 5) return nodeA(node);
     if (kind == 10 || kind == 11) return rootOf(nodeA(node));
     return 0;
+}
+
+export function rejectStaticCopyWrite(node: i32): void {
+    const kind = nodeKind(node);
+    if (kind == 50 && managed(nodeType(node))) {
+        tokenError(nodeToken(node), "replace a managed static field to update its stored value");
+    }
+    if (kind == 10 || kind == 11) rejectStaticCopyWrite(nodeA(node));
 }
 
 export function requireOwned(node: i32): void {
@@ -120,6 +128,12 @@ function requireArgument(item: i32, param: i32): void {
     }
 }
 
+function callArgument(ty: i32, consumes: bool): i32 {
+    const item = parse(1, ty);
+    if (consumes || baseDistance(nodeType(item), ty) < 0) requireType(item, ty);
+    return item;
+}
+
 function argumentsFor(fn: i32, receiver: i32): i32 {
     let head = receiver;
     let tail = receiver;
@@ -131,7 +145,7 @@ function argumentsFor(fn: i32, receiver: i32): i32 {
     while (!at(")")) {
         if (count >= arity(fn)) tokenError(cursor(), "too many function arguments");
         const param = parameter(fn, count);
-        const item = expression(parameterType(param));
+        const item = callArgument(parameterType(param), parameterConsumes(param));
         requireArgument(item, param);
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
@@ -1139,6 +1153,7 @@ function construct(token: i32): i32 {
 // label belongs to the switch unless it is followed by a return type and arrow.
 function typeEnd(start: i32): i32 {
     let token = start;
+    if (tokenText(token, "pure") && tokenText(token + 1, "(")) token++;
     if (tokenText(token, "async") && (tokenText(token + 1, "(") ||
         (tokenText(token + 1, "closure") && tokenText(token + 2, "(")))) token++;
     if ((tokenText(token, "closure") || tokenText(token, "scoped")) && tokenText(token + 1, "(")) token++;
@@ -1233,7 +1248,7 @@ function indirectCall(callee: i32, token: i32): i32 {
     let tail = 0;
     while (!at(")")) {
         if (param == 0) tokenError(cursor(), "too many function arguments");
-        const item = expression(callableInput(param));
+        const item = callArgument(callableInput(param), callableConsumes(param));
         if (callableConsumes(param)) {
             requireOwned(item);
             requireDomain(item, ambientDomain());
@@ -1287,7 +1302,7 @@ function templateExpression(token: i32, tag: i32): i32 {
             tail = fsArgument(tail, value, 0);
         } else {
             if (param == 0) tokenError(cursor(), "too many template substitutions for tag");
-            const value = expression(callableInput(param));
+            const value = callArgument(callableInput(param), callableConsumes(param));
             if (callableConsumes(param)) {
                 requireOwned(value);
                 requireDomain(value, ambientDomain());
@@ -1413,7 +1428,7 @@ function primary(hint: i32): i32 {
             const fn = findFunction(currentFile(), token);
             if (fn == 0) tokenError(token, "unknown value");
             if (functionResult(fn) < 0) inferFunction(fn, token);
-            return make(42, functionValueType(fn, token, -1), token, fn, 0);
+            return make(42, functionValueType(fn, token, hint), token, fn, 0);
         }
         if (managerType(localType(row))) tokenError(token, "memory managers can only select a memory block or be read by a memory counter");
         return make(5, localType(row), token, row, 0);
@@ -1555,7 +1570,7 @@ function literalFits(node: i32, ty: i32): bool {
 }
 
 function overloadArgument(hint: i32): i32 {
-    if (hint >= 0) return expression(hint);
+    if (hint >= 0) return parse(1, hint);
     let literal = cursor();
     const negative = tokenText(literal, "-");
     if (negative || tokenText(literal, "+")) literal++;
@@ -1565,6 +1580,20 @@ function overloadArgument(hint: i32): i32 {
         return expression(9);
     }
     return expression(-1);
+}
+
+function checkInheritedDispatch(receiver: i32, fn: i32): void {
+    if (receiver == 0 || methodVisibility(fn) == 2 || tokenText(nodeToken(receiver), "super")) return;
+    const owner = methodClass(state(2));
+    if (owner == 0 || baseDistance(owner, nodeType(receiver)) < 0) return;
+    // Code inherited from owner will keep this statically resolved target.
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (baseDistance(ty, owner) <= 0) continue;
+        const replacement = matchingMethod(ty, fn);
+        if (replacement != 0 && replacement != fn && baseDistance(methodReceiver(replacement), owner) > 0) {
+            tokenError(functionName(replacement), "cannot override an instance method called from a base class");
+        }
+    }
 }
 
 // The candidate table is a stack so parsing a nested argument can resolve
@@ -1596,6 +1625,7 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
     if (last == floor + 1) {
         const fn = word(28, last, 0);
         requireMethodAccess(fn, token);
+        if (!constructing) checkInheritedDispatch(receiver, fn);
         return namedCall(fn, token, receiver);
     }
     store(0, 11, 1, last);
@@ -1623,12 +1653,19 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         for (let row = floor + 1; row <= last; row++) {
             const score = word(28, row, 1);
             if (score < 0) continue;
-            const wanted = parameterType(parameter(word(28, row, 0), i));
+            const param = parameter(word(28, row, 0), i);
+            const wanted = parameterType(param);
             if (nodeType(item) == wanted) matched = true;
-            else if (literalFits(item, wanted)) {
-                store(28, row, 1, score + 1);
-                matched = true;
-            } else store(28, row, 1, -1);
+            else {
+                let conversion = baseDistance(nodeType(item), wanted);
+                if (parameterConsumes(param)) conversion = -1;
+                if (literalFits(item, wanted)) conversion = 1;
+                if (conversion < 0) store(28, row, 1, -1);
+                else {
+                    store(28, row, 1, score + conversion);
+                    matched = true;
+                }
+            }
         }
         if (!matched) {
             if (constructing) tokenError(nodeToken(item), "no matching constructor overload for argument types");
@@ -1638,12 +1675,12 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
     accept(",");
     need(")");
     let winner = 0;
-    let best = count + 1;
+    let best = -1;
     let ambiguous = false;
     for (let row = floor + 1; row <= last; row++) {
         const score = word(28, row, 1);
         if (score < 0) continue;
-        if (score < best) {
+        if (best < 0 || score < best) {
             winner = word(28, row, 0);
             best = score;
             ambiguous = false;
@@ -1655,6 +1692,7 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
     }
     store(0, 11, 1, floor);
     requireMethodAccess(winner, token);
+    if (!constructing) checkInheritedDispatch(receiver, winner);
     tail = receiver;
     for (let i = implicit; i < count + implicit; i++) {
         const param = parameter(winner, i);
@@ -1662,7 +1700,7 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         if (tail != 0) item = nodeNext(tail);
         const wanted = parameterType(param);
         let value = item;
-        if (nodeType(item) != wanted) {
+        if (nodeType(item) != wanted && baseDistance(nodeType(item), wanted) < 0) {
             value = fitLeft(item, wanted);
             store(9, value, 6, nodeNext(item));
             if (tail == 0) head = value;
@@ -1763,6 +1801,7 @@ function prefix(hint: i32): i32 {
                        tokenText(member, "swap") || tokenText(member, "compareExchange"))) {
                 value = atomicMember(value, member);
             } else if (tokenText(member, "push") && aggregateKind(ty) == 4) {
+                rejectStaticCopyWrite(value);
                 need("(");
                 const item = expression(element(ty));
                 need(")");
@@ -1946,9 +1985,7 @@ export function writable(node: i32): void {
     }
     if (nodeKind(node) == 10 || (nodeKind(node) == 11 && nodeType(nodeA(node)) != 14)) {
         const base = nodeA(node);
-        if (nodeKind(base) == 50 && managed(nodeType(base))) {
-            tokenError(nodeToken(node), "replace a managed static field to update its stored value");
-        }
+        rejectStaticCopyWrite(base);
         if (httpRecord(nodeType(nodeA(node))) != 0) tokenError(nodeToken(node), "HTTP record fields are read-only");
         if (networkRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "network record fields are read-only");
         if (childRecord(nodeType(nodeA(node)))) tokenError(nodeToken(node), "child process result fields are read-only");

@@ -174,6 +174,7 @@ export function functionLocal(id: i32): bool { return word(16, id, 1) != 0; }
 export function synchronizationEnabled(): bool { return word(0, 4, 0) != 0; }
 export function enableSynchronization(): void { store(0, 4, 0, 1); }
 export function functionPure(id: i32): bool { return word(4, id, 10) != 0; }
+export function usedAsPureCallback(fn: i32): bool { return word(25, fn, 7) != 0; }
 export function methodReceiver(id: i32): i32 { return word(4, id, 12); }
 export function interfaceType(ty: i32): bool { return aggregateKind(ty) == 14; }
 export function contractMethod(id: i32): bool { return interfaceType(methodReceiver(id)); }
@@ -181,6 +182,15 @@ export function contractMethod(id: i32): bool { return interfaceType(methodRecei
 // Class data and method lists use tables 29 and 31. Table 30 stores
 // interface inheritance edges independently of the single concrete base.
 export function baseClass(ty: i32): i32 { return word(29, ty, 0); }
+export function baseDistance(derived: i32, base: i32): i32 {
+    if (aggregateKind(derived) != 3 || aggregateKind(base) != 3) return -1;
+    let distance = 0;
+    for (let ty = derived; ty != 0; ty = baseClass(ty)) {
+        if (ty == base) return distance;
+        distance++;
+    }
+    return -1;
+}
 export function firstConstructor(ty: i32): i32 { return word(29, ty, 5); }
 export function functionConstructor(fn: i32): bool { return word(31, fn, 3) != 0; }
 
@@ -308,7 +318,11 @@ export function callableNext(param: i32): i32 { return word(26, param, 2); }
 export function callableInput(param: i32): i32 { return word(26, param, 0); }
 export function callableConsumes(param: i32): bool { return word(26, param, 1) != 0; }
 export function callableTarget(ty: i32): i32 { return word(6, ty - 14, 12); }
-export function nextCallableTarget(fn: i32): i32 { return word(25, fn, 3); }
+export function pureCallable(ty: i32): bool { return callable(ty) && word(6, ty - 14, 14) != 0; }
+export function nextCallableTarget(ty: i32, fn: i32): i32 {
+    if (pureCallable(ty)) return word(25, fn, 8);
+    return word(25, fn, 3);
+}
 export function promiseType(ty: i32): bool { return aggregateKind(ty) == 5; }
 export function channelType(ty: i32): bool { return aggregateKind(ty) == 6; }
 export function threadType(ty: i32): bool { return aggregateKind(ty) == 10; }
@@ -932,11 +946,11 @@ function sameCallableInputs(left: i32, right: i32): bool {
     return a == b;
 }
 
-function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchronous: bool): i32 {
+function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchronous: bool, pureCallback: bool): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
         if (aggregateKind(ty) == kind && element(ty) == result && asyncCallable(ty) == asynchronous &&
-            sameCallableInputs(inputs, callableParameters(ty))) return ty;
+            pureCallable(ty) == pureCallback && sameCallableInputs(inputs, callableParameters(ty))) return ty;
     }
     const row = append(6);
     store(6, row, 0, kind);
@@ -947,6 +961,7 @@ function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchron
     }
     store(6, row, 3, result);
     store(6, row, 5, inputs);
+    if (pureCallback) store(6, row, 14, 1);
     let index = 0;
     for (let param = inputs; param != 0; param = callableNext(param)) {
         store(26, param, 3, row + 14);
@@ -956,8 +971,8 @@ function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchron
     return row + 14;
 }
 
-export function callableAccessTarget(mode: i32): i32 {
-    return callableTarget(word(26, -mode - 1, 3));
+export function callableAccessType(mode: i32): i32 {
+    return word(26, -mode - 1, 3);
 }
 
 export function callableAccessParameter(fn: i32, mode: i32): i32 {
@@ -967,7 +982,8 @@ export function callableAccessParameter(fn: i32, mode: i32): i32 {
 export function exclusiveAccess(mode: i32): bool {
     if (mode >= 0) return mode != 0 && parameterExclusive(mode);
     if (mode == -1) return true;
-    for (let fn = callableAccessTarget(mode); fn != 0; fn = nextCallableTarget(fn)) {
+    const ty = callableAccessType(mode);
+    for (let fn = callableTarget(ty); fn != 0; fn = nextCallableTarget(ty, fn)) {
         if (parameterExclusive(callableAccessParameter(fn, mode))) return true;
     }
     return false;
@@ -975,7 +991,14 @@ export function exclusiveAccess(mode: i32): bool {
 
 export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
     if (firstThrown(fn) != 0) tokenError(token, "throwing functions must be called directly");
-    const cached = word(25, fn, 2);
+    const pureCallback = pureCallable(hint);
+    let cacheColumn = 2;
+    let nextColumn = 3;
+    if (pureCallback) {
+        cacheColumn = 7;
+        nextColumn = 8;
+    }
+    const cached = word(25, fn, cacheColumn);
     if (cached != 0) return cached;
     if (functionThread(fn) || libraryName(fn) != 0) {
         tokenError(token, "thread and extern functions cannot be used as function values");
@@ -999,14 +1022,15 @@ export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
         }
         if (scopedClosure(hint) && !transfers) kind = 13;
     }
-    const ty = callableType(token, inputs, functionResult(fn), kind, functionAsync(fn));
-    store(25, fn, 2, ty);
-    store(25, fn, 3, callableTarget(ty));
+    if (pureCallback && (kind != 11 || functionAsync(fn))) tokenError(token, "pure callback requires a synchronous function without captures");
+    const ty = callableType(token, inputs, functionResult(fn), kind, functionAsync(fn), pureCallback);
+    store(25, fn, cacheColumn, ty);
+    store(25, fn, nextColumn, callableTarget(ty));
     store(6, ty - 14, 12, fn);
     return ty;
 }
 
-function readCallableType(token: i32, kind: i32, asynchronous: bool): i32 {
+function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallback: bool): i32 {
     let inputs = 0;
     let tail = 0;
     while (!at(")")) {
@@ -1027,7 +1051,7 @@ function readCallableType(token: i32, kind: i32, asynchronous: bool): i32 {
     need("=>");
     const result = readType(true);
     requireReturnType(result, token);
-    return callableType(token, inputs, result, kind, asynchronous);
+    return callableType(token, inputs, result, kind, asynchronous, pureCallback);
 }
 
 function readNamedType(): i32 {
@@ -1059,24 +1083,29 @@ function readNamedType(): i32 {
 export function readType(allowVoid: bool): i32 {
     const token = cursor();
     let ty = 0;
+    if (at("pure") && tokenText(token + 1, "(")) {
+        next();
+        need("(");
+        return readCallableType(token, 11, false, true);
+    }
     if (at("async") && (tokenText(token + 1, "(") ||
         (tokenText(token + 1, "closure") && tokenText(token + 2, "(")))) {
         next();
         let kind = 11;
         if (accept("closure")) kind = 12;
         need("(");
-        return readCallableType(token, kind, true);
+        return readCallableType(token, kind, true, false);
     }
     if (tokenText(token + 1, "(") && (at("closure") || at("scoped"))) {
         let kind = 12;
         if (at("scoped")) kind = 13;
         next();
         need("(");
-        return readCallableType(token, kind, false);
+        return readCallableType(token, kind, false, false);
     }
     if (accept("(")) {
         const close = closingToken(token, "(", ")");
-        if (close != 0 && tokenText(close + 1, "=>")) return readCallableType(token, 11, false);
+        if (close != 0 && tokenText(close + 1, "=>")) return readCallableType(token, 11, false, false);
         ty = readType(allowVoid);
         need(")");
     } else ty = readNamedType();

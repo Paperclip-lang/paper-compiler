@@ -25,7 +25,7 @@ import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, star
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall } from "./expressions";
 import { objectType } from "./symbols";
-import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow } from "./symbols";
+import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
 
 export function cType(ty: i32): void {
@@ -118,6 +118,12 @@ function checkThrow(ty: i32, token: i32): void {
     outputToken(aggregateName(ty));
     output(" must be caught or declared with throws");
     endDiagnostic();
+}
+
+function checkThrowingContext(token: i32): void {
+    if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
+    if (ambientDomain() != 0) tokenError(token, "throwing calls require the ambient memory domain");
+    if (word(0, 20, 5) != 0) tokenError(token, "bind the throwing call result before constructing an owned value");
 }
 
 function mayCatch(first: i32, handler: i32, ty: i32): bool {
@@ -586,6 +592,19 @@ function numericLiteral(node: i32, integerLiteral: bool): void {
 function jsonCall(node: i32): void {
     const operation = nodeA(node);
     const args = nodeB(node);
+    const token = nodeToken(node);
+    const fallible = operation >= 13;
+    if (fallible) {
+        checkThrowingContext(token);
+        checkThrow(jsonErrorType(), token);
+        output("const char *");
+        variable("p_json_error", node);
+        output("=NULL;");
+        cType(nodeType(node));
+        output(" ");
+        variable("p_json_result", node);
+        output("=");
+    }
     output(jsonSymbol(operation));
     output("(");
     if (args != 0) {
@@ -605,8 +624,42 @@ function jsonCall(node: i32): void {
         emitHome(ambientDomain());
         output(",");
     }
-    runtimeSite(nodeToken(node));
-    output(");})");
+    runtimeSite(token);
+    if (fallible) {
+        output(",&");
+        variable("p_json_error", node);
+    }
+    output(");");
+    if (fallible) {
+        output("if(");
+        variable("p_json_error", node);
+        output("){");
+        const failed = flowBlock();
+        const continued = flowBlock();
+        flowExceptionBranch(failed, continued, jsonErrorType());
+        selectFlow(failed);
+        effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+        output("P_exception *");
+        variable("p_raised_json", node);
+        output("=P_json_exception(");
+        emitHome(ambientDomain());
+        output(",");
+        variable("p_json_error", node);
+        output(",");
+        cSite(token);
+        output(");");
+        if (exceptionTraces()) {
+            output("P_exception_start(");
+            variable("p_raised_json", node);
+            exceptionSite(token);
+        }
+        routeException("p_raised_json", node, 0, jsonErrorType());
+        selectFlow(continued);
+        output("}");
+        variable("p_json_result", node);
+        output(";");
+    }
+    output("})");
 }
 
 function stringHome(): void {
@@ -1059,9 +1112,7 @@ function cCall(node: i32): void {
     const fallible = named && firstThrown(fn) != 0;
     if (fallible) {
         const token = nodeToken(node);
-        if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
-        if (ambientDomain() != 0) tokenError(token, "throwing calls require the ambient memory domain");
-        if (word(0, 20, 5) != 0) tokenError(token, "bind the throwing call result before constructing an owned value");
+        checkThrowingContext(token);
         for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) checkThrow(thrownType(row), token);
     }
     let signature = 0;
@@ -2816,6 +2867,24 @@ function exceptionScaffold(): void {
     output("default:return false;}}return false;}\n");
 }
 
+function jsonExceptionScaffold(): void {
+    const ty = jsonErrorType();
+    if (ty == 0 || !jsonEnabled()) return;
+    output("static P_exception *P_json_exception(PaperDomain *home,const char *message,P_site at){");
+    cType(ty);
+    output(" value=paper_domain_alloc(home,sizeof(*value),P_location(at));");
+    setClassTag("value", 0, ty, ty);
+    output("P_exception *error=(P_exception *)value;error->");
+    exceptionField(0);
+    output("=P_text(message,strlen(message),home,at);error->");
+    exceptionField(1);
+    output("=P_text(\"\",0,home,at);error->");
+    exceptionField(2);
+    output("=");
+    outputNumber(ty);
+    output(";return error;}\n");
+}
+
 export function preamble(entry: i32): void {
     selectSection(0);
     if (domainsEnabled()) output("#define P_MEMORY_DOMAINS 1\n");
@@ -2847,6 +2916,7 @@ export function preamble(entry: i32): void {
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, functionName(entry));
     exceptionScaffold();
+    jsonExceptionScaffold();
     if (jsonEnabled()) emitJsonShapes();
     for (let fn = 1; fn <= size(4); fn++) {
         if (contractMethod(fn)) continue;

@@ -317,20 +317,21 @@ Implemented since v0.3.0. An object literal such as `{ task: "compile", files: 3
 
 When the expected type is `JsonValue`, object and array literals construct JSON directly and can include mixed arrays and JSON `null`. `JSON.stringify` also accepts supported Paper scalars, structs, Objects and arrays and produces compact JSON. Import `JSON` and `JsonValue` from `std:json` or `std`. See the [JSON example](../examples/json.paper) for parsing and serialization.
 
-Development. A context that expects a concrete class can use `JSON.parse(text)` directly. The compiler selects an accessible static overload named `from` with exactly one `JsonValue` parameter and the expected class as its result. The factory receives the successfully parsed value under the normal parameter ownership rules. Its inferred effects and checked exceptions apply at the call site. Invalid JSON produces a source-located runtime error before the factory runs. The ordinary `JsonParseResult` form reports syntax errors as values.
+Development. A context that expects a concrete class can use `JSON.parse(text)` directly. The compiler selects an accessible static overload named `from` with exactly one `JsonValue` parameter and the expected class as its result. The factory receives the successfully parsed value under the normal parameter ownership rules. Its inferred effects and checked exceptions apply at the call site. Invalid JSON throws `JsonError` before the factory runs. The ordinary `JsonParseResult` form reports syntax errors as values.
 
 ```typescript
-import { JSON, JsonValue } from "std:json";
+import { JSON, JsonValue, JsonError } from "std:json";
 
 class ConfigError extends Exception {}
 
 class Config {
     timeoutMs: f64;
 
-    static from(json: JsonValue): Config throws ConfigError {
+    static from(json: JsonValue): Config throws ConfigError, JsonError {
         const timeout = json.q("server?.timeoutMs");
         if (timeout.kind() != JSON.Number) throw new ConfigError("expected a numeric timeout");
-        return new Config(timeout.asNumber());
+        const timeoutMs = timeout.asNumber();
+        return new Config(timeoutMs);
     }
 }
 
@@ -338,13 +339,15 @@ function main(): void {
     try {
         const config: Config = JSON.parse('{"server":{"timeoutMs":250.5}}');
         print(config.timeoutMs);
-    } catch (error: ConfigError) {
+    } catch (error) {
         print(error.message);
     }
 }
 ```
 
-`value.q(path)` and `JSON.q(value, path)` return an owned `JsonValue`. Use dot-separated property names and zero-based bracket indices. The empty path copies the root value. A missing final property or out-of-range index yields JSON null. The optional operator `?.` short-circuits on a null or missing receiver, including before a bracket index as in `items?.[0]`. A required step on the wrong kind and a malformed path produce runtime errors. Use `JSON.get` for literal property names containing path separators. `asNumber()` converts a JSON number to `f64` and rejects a different JSON kind or an infinite result. `numberText()` returns the exact numeric text.
+`value.q(path)` and `JSON.q(value, path)` return an owned `JsonValue`. Use dot-separated property names and zero-based bracket indices. The empty path copies the root value. A missing final property or out-of-range index yields JSON null. The optional operator `?.` short-circuits on a null or missing receiver, including before a bracket index as in `items?.[0]`. A required step on the wrong kind and a malformed path throw `JsonError`. Use `JSON.get` for literal property names containing path separators. `asNumber()` converts a JSON number to `f64` and throws `JsonError` for a different JSON kind or an infinite result. `numberText()` returns the exact numeric text.
+
+`JsonError` is a checked subclass of `Exception` exported by `std:json` and `std`. Catch or declare it according to the [synchronous checked exception rules](#51-checked-exceptions). This applies to contextual parsing, path queries and numeric extraction.
 
 ### 3.4 Collections and strings
 

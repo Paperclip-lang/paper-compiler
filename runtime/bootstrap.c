@@ -466,7 +466,8 @@ int32_t paper_exception_module(void) {
         "    this.exceptionTypeId = 0;\n"
         "  }\n"
         "  formatStackTrace(): string { return copy this.trace; }\n"
-        "}\n";
+        "}\n"
+        "class JsonError extends Exception {}\n";
     if (file_count == LIMIT_FILES) die("too many source modules");
     sources[file_count] = (Source){path, source, sizeof(source) - 1};
     return file_count++;

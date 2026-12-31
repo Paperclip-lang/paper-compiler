@@ -359,14 +359,15 @@ static JsonValue *compact_value(Parser *parser, Output *out, PaperSequence *sour
     return json_value(home, finish_output(out), at);
 }
 
-JsonValue *paper_json_parse_value(PaperSequence *source, PaperDomain *home, const char *at) {
+static JsonValue *json_input_error(const char **error, const char *message) {
+    *error = message;
+    return NULL;
+}
+
+JsonValue *paper_json_parse_value(PaperSequence *source, PaperDomain *home, const char *at, const char **error) {
     Output out = { .at = at };
     Parser parser = { .input = input_for(source, at), .compact = &out };
-    if (!document(&parser)) {
-        fprintf(stderr, "%s: runtime error: invalid JSON at byte %" PRIu64 ": %s\n",
-                at, parser.error_at, parser.error);
-        exit(1);
-    }
+    if (!document(&parser)) return json_input_error(error, parser.error);
     return compact_value(&parser, &out, source, home, at);
 }
 
@@ -494,56 +495,58 @@ uint64_t paper_json_length(JsonValue *json, const char *at) {
     return scan_array(json, 0, 0, NULL, at);
 }
 
-static uint64_t query_index(Input *path, const char *at) {
+static const char *query_index(Input *path, uint64_t *result) {
     path->position++;
     int byte = peek(path);
-    if (!digit(byte)) fail(at, "expected an array index in JSON path");
+    if (!digit(byte)) return "expected an array index in JSON path";
     uint64_t index = 0;
     do {
         unsigned value = (unsigned)(byte - '0');
-        if (index > (UINT64_MAX - value) / 10) fail(at, "JSON path index is out of range");
+        if (index > (UINT64_MAX - value) / 10) return "JSON path index is out of range";
         index = index * 10 + value;
         path->position++;
         byte = peek(path);
     } while (digit(byte));
-    if (byte != ']') fail(at, "expected ']' in JSON path");
+    if (byte != ']') return "expected ']' in JSON path";
     path->position++;
-    return index;
+    *result = index;
+    return NULL;
 }
 
-static Slice query_key(Input *path, const char *at) {
+static Slice query_key(Input *path) {
     uint64_t start = path->position;
     for (int byte = peek(path); byte > ' ' && byte != '.' && byte != '?' && byte != '[' && byte != ']';
          byte = peek(path)) {
         path->position++;
     }
-    if (path->position == start) fail(at, "expected a property name in JSON path");
     return (Slice){start, path->position - start};
 }
 
-JsonValue *paper_json_query(JsonValue *json, PaperSequence *path, PaperDomain *home, const char *at) {
+JsonValue *paper_json_query(JsonValue *json, PaperSequence *path, PaperDomain *home, const char *at, const char **error) {
     Input route = input_for(path, at);
     Input data = input_for(json->text, at);
     Slice found = {0, json->text->length};
     bool optional = false, skipped = false, allow_index = true;
     while (peek(&route) >= 0) {
-        if (!skipped && optional) {
-            data.position = found.start;
-            skipped = !found.size || peek(&data) == 'n';
-        }
+        data.position = found.start;
+        int kind = found.size ? peek(&data) : -1;
+        if (optional && (kind < 0 || kind == 'n')) skipped = true;
         bool index = allow_index && peek(&route) == '[';
         uint64_t offset = found.start;
         if (index) {
-            uint64_t item = query_index(&route, at);
+            uint64_t item;
+            const char *message = query_index(&route, &item);
+            if (message) return json_input_error(error, message);
             if (!skipped) {
-                if (!found.size) fail(at, "expected a JSON array");
+                if (kind != '[') return json_input_error(error, "expected a JSON array");
                 found = (Slice){0};
                 scan_array(json, offset, item, &found, at);
             }
         } else {
-            Slice key = query_key(&route, at);
+            Slice key = query_key(&route);
+            if (!key.size) return json_input_error(error, "expected a property name in JSON path");
             if (!skipped) {
-                if (!found.size) fail(at, "expected a JSON object");
+                if (kind != '{') return json_input_error(error, "expected a JSON object");
                 found = lookup(json, offset, path, key, at);
             }
         }
@@ -553,16 +556,16 @@ JsonValue *paper_json_query(JsonValue *json, PaperSequence *path, PaperDomain *h
         if (optional) {
             route.position++;
             separator = peek(&route);
-            if (separator != '.') fail(at, "expected '?.' in JSON path");
+            if (separator != '.') return json_input_error(error, "expected '?.' in JSON path");
         }
         if (separator == '.') {
             route.position++;
             allow_index = optional;
-            if (peek(&route) < 0) fail(at, "expected a segment after '.' in JSON path");
+            if (peek(&route) < 0) return json_input_error(error, "expected a segment after '.' in JSON path");
         } else if (separator == '[') {
             allow_index = true;
         } else {
-            fail(at, "expected '.', '?.' or '[' in JSON path");
+            return json_input_error(error, "expected '.', '?.' or '[' in JSON path");
         }
     }
     return json_value(home, !skipped && found.size ? copy_slice(json->text, found, home, at) : null_text(home, at), at);
@@ -606,8 +609,11 @@ typedef _locale_t NumericLocale;
 typedef locale_t NumericLocale;
 #endif
 
-double paper_json_as_number(JsonValue *json, const char *at) {
-    if (paper_json_kind(json, at) != JSON_NUMBER) fail(at, "expected a JSON number");
+double paper_json_as_number(JsonValue *json, const char *at, const char **error) {
+    if (paper_json_kind(json, at) != JSON_NUMBER) {
+        *error = "expected a JSON number";
+        return 0;
+    }
     PaperSequence *text = json->text;
     if (text->length >= SIZE_MAX) fail(at, "JSON number is too large");
     char *bytes = malloc((size_t)text->length + 1);
@@ -629,7 +635,10 @@ double paper_json_as_number(JsonValue *json, const char *at) {
     freelocale(locale);
 #endif
     free(bytes);
-    if (!isfinite(result)) fail(at, "JSON number is outside f64 range");
+    if (!isfinite(result)) {
+        *error = "JSON number is outside f64 range";
+        return 0;
+    }
     return result;
 }
 

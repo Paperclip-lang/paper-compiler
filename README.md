@@ -210,7 +210,7 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:math` | `Math` |
 | `std:console` | `console` |
 | `std:time` | `Time`, `Instant`, `Duration` |
-| `std:json` | `JSON`, `JsonValue`, `JsonParseResult` |
+| `std:json` | `JSON`, `JsonValue`, `JsonParseResult`, `JsonError` |
 | `std:path` | `path`, `posix`, `win32` and named path functions |
 | `std:process` | `process`, `argv`, `env`, `cwd`, `chdir`, `platform`, `exit`, `system` |
 | `std:child_process` | `child_process`, `ChildProcessResult`, `ChildProcess`, `spawn`, `exec`, `spawnSync`, `execSync`, `spawnStream`, `wait` |
@@ -237,9 +237,9 @@ Import `JSON`, `JsonValue` and `JsonParseResult` from `std:json` or `std`. `JSON
 
 Use `JSON.kind`, `get`, `has`, `at` and `length` to navigate a JSON value. Missing entries return JSON null, and `get` uses the last occurrence of a repeated key. `asString`, `asBool` and `numberText` extract scalar values. `JSON.stringify` produces compact JSON from parsed values, strings, booleans, numbers, supported value structs, Objects and arrays. Parsed values preserve number spelling and object key order. Paper integer values serialize exactly, and nonfinite floats serialize as JSON null.
 
-Use `value.q("data.hello?.someNumber")` or `JSON.q(value, path)` to read a nested value. Paths support dot-separated keys and zero-based array indices such as `items[0].name`. A `?.` after a null or missing value returns JSON null. The result is a `JsonValue` and supports `kind()`, `asNumber()`, `asString()`, `asBool()` and `numberText()`. `asNumber()` returns an `f64`. Use `numberText()` to preserve the original numeric spelling.
+Use `value.q("data.hello?.someNumber")` or `JSON.q(value, path)` to read a nested value. Paths support dot-separated keys and zero-based array indices such as `items[0].name`. A `?.` after a null or missing value returns JSON null. The result is a `JsonValue` and supports `kind()`, `asNumber()`, `asString()`, `asBool()` and `numberText()`. A malformed path or a required step on the wrong kind throws `JsonError`. `asNumber()` returns an `f64` and throws `JsonError` for a nonnumeric value or an infinite result. Use `numberText()` to preserve the original numeric spelling.
 
-When a class is the expected type of `JSON.parse(text)`, the compiler can call that class's accessible static `from(JsonValue)` overload. The factory must return the expected class, and its `throws` clause applies at the original call site. Malformed input in this form produces a source-located runtime error. Use the ordinary `JsonParseResult` form when the program needs to recover from malformed input.
+When a class is the expected type of `JSON.parse(text)`, the compiler can call that class's accessible static `from(JsonValue)` overload. The factory must return the expected class, and its `throws` clause applies at the original call site. Malformed input throws `JsonError` before the factory runs. The ordinary `JsonParseResult` form reports malformed input through its `ok`, `message` and location fields. Import `JsonError` from `std:json` or `std` to catch it or declare it with `throws`. These checked operations follow the synchronous [exception rules](specs/SPECIFICATION.md#51-checked-exceptions).
 
 In a `JsonValue` context, object and array literals construct a JSON value directly. For example, `let json: JsonValue = {a: 123, b: 'hello', items: [true, null, {n: 1}]}` accepts nested objects, mixed arrays, and `null`. Object literal keys use Paper identifiers. Use the JSON API to read the resulting value.
 

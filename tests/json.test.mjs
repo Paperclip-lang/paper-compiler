@@ -37,17 +37,18 @@ function lines(out) {
 
 test("contextual JSON.parse calls the matching static factory with checked effects", () => {
   const library = `
-    import { JSON as Json, JsonValue } from "std:json";
+    import { JSON as Json, JsonValue, JsonError } from "std:json";
     class ConfigError extends Exception {}
     class Config {
       port: f64;
       static from(text: string): Config { return new Config(-1); }
-      static from(json: JsonValue): Config throws ConfigError {
-        if (json.kind() != Json.Object) throw new ConfigError("expected config object");
-        return new Config(json.q("server.port").asNumber());
+      static from(json: JsonValue): Config throws ConfigError, JsonError {
+        if (json.kind() == Json.Null) throw new ConfigError("expected config object");
+        const port = json.q("server.port").asNumber();
+        return new Config(port);
       }
     }
-    function load(text: string): Config throws ConfigError { return Json.parse(text); }
+    function load(text: string): Config throws ConfigError, JsonError { return Json.parse(text); }
     function show(config: Config): void { print(config.port); }
   `;
   const result = paper("run", source("factory", library + `
@@ -58,7 +59,7 @@ test("contextual JSON.parse calls the matching static factory with checked effec
         show(Json.parse('{"server":{"port":9000}}'));
         const invalid = load('null');
         print(invalid.port);
-      } catch (error: ConfigError) {
+      } catch (error) {
         print(error.message);
       }
       const syntax = Json.parse('{');
@@ -68,31 +69,54 @@ test("contextual JSON.parse calls the matching static factory with checked effec
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(lines(result.stdout), ["8080", "9000", "expected config object", "false"]);
 
-  const unchecked = paper("check", source("factory-unhandled", library + `
-    function main(): void { const config: Config = Json.parse('{}'); }
+  const unchecked = paper("check", source("factory-unhandled", `
+    import { JSON, JsonValue } from "std:json";
+    class Config {
+      static from(json: JsonValue): Config { return new Config(); }
+    }
+    function main(): void { const config: Config = JSON.parse('{}'); }
   `));
   assert.equal(unchecked.status, 1, unchecked.stderr);
-  assert.match(unchecked.stderr, /must be caught or declared/);
+  assert.match(unchecked.stderr, /JsonError must be caught or declared/);
 
   const invalid = paper("run", source("factory-syntax", `
-    import { JSON, JsonValue } from "std:json";
+    import { JSON, JsonValue, JsonError } from "std:json";
     class Config {
       static from(move json: JsonValue): Config {
         print("factory ran");
         return new Config();
       }
     }
-    function main(): void { const config: Config = JSON.parse('{'); }
+    function main(): void {
+      try { const config: Config = JSON.parse('{'); }
+      catch (error: JsonError) {
+        print(error.message);
+        print(error.formatStackTrace().length > 0);
+      }
+      print("alive");
+    }
   `));
-  assert.equal(invalid.status, 1, invalid.stderr);
-  assert.equal(invalid.stdout, "");
-  assert.match(invalid.stderr, /invalid JSON at byte/);
+  assert.equal(invalid.status, 0, invalid.stderr);
+  assert.match(invalid.stdout, /expected.*\r?\ntrue\r?\nalive/);
+  assert.doesNotMatch(invalid.stdout, /factory ran/);
+
+  const wrongKind = paper("run", source("factory-wrong-kind", library + `
+    function main(): void {
+      try {
+        try { show(load("[1]")); }
+        catch (error: ConfigError) { print(error.message); }
+      } catch (error: JsonError) { print(error.message); }
+      print("alive");
+    }
+  `));
+  assert.equal(wrongKind.status, 0, wrongKind.stderr);
+  assert.deepEqual(lines(wrongKind.stdout), ["expected a JSON object", "alive"]);
 });
 
 test("JSON paths support optional traversal, array indexes, and typed reads", () => {
   const result = paper("run", source("paths", `
-    import { JSON, JsonValue } from "std:json";
-    function main(): void {
+    import { JSON, JsonValue, JsonError } from "std:json";
+    function paths(): void throws JsonError {
       const json: JsonValue = {
         data: { hello: { number: 42.5, label: "ready", enabled: true }, nil: null },
         items: [{ value: 7 }, { value: 9 }]
@@ -109,6 +133,9 @@ test("JSON paths support optional traversal, array indexes, and typed reads", ()
       const keys = JSON.parse('{"é":{"x":1},"é":{"x":2}}');
       print(keys.value.q("é.x").asNumber());
     }
+    function main(): void {
+      try { paths(); } catch (error: JsonError) { print(error.message); }
+    }
   `), "-O2");
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(lines(result.stdout), ["42.5", "ready", "true", "9", "7", "true", "true", "true", "true", "2"]);
@@ -120,15 +147,26 @@ test("JSON paths support optional traversal, array indexes, and typed reads", ()
     ["range", 'JSON.parse("1e999").value.asNumber();', /outside f64 range/],
   ]) {
     const failure = paper("run", source("path-" + name, `
-      import { JSON, JsonValue } from "std:json";
+      import { JSON, JsonValue, JsonError } from "std:json";
       function main(): void {
         const json: JsonValue = { label: "text" };
-        ${statement}
+        try { ${statement} } catch (error: JsonError) { print(error.message); }
+        print("alive");
       }
     `));
-    assert.equal(failure.status, 1, failure.stderr);
-    assert.match(failure.stderr, diagnostic);
+    assert.equal(failure.status, 0, failure.stderr);
+    assert.match(failure.stdout, diagnostic);
+    assert.equal(lines(failure.stdout).at(-1), "alive");
   }
+  const unchecked = paper("check", source("path-unhandled", `
+    import { JsonValue } from "std:json";
+    function main(): void {
+      const json: JsonValue = { label: "text" };
+      json.q("label").asNumber();
+    }
+  `));
+  assert.equal(unchecked.status, 1, unchecked.stderr);
+  assert.match(unchecked.stderr, /JsonError must be caught or declared/);
 });
 
 test("std:json parses nested values and preserves exact number text and Unicode", () => {

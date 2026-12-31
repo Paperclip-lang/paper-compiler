@@ -497,6 +497,7 @@ export function standardNamespace(file: i32, token: i32): i32 {
 }
 
 export function exceptionBase(): i32 { return word(0, 20, 0); }
+export function jsonErrorType(): i32 { return word(0, 20, 7); }
 
 export function exceptionSubtype(ty: i32, parent: i32): bool {
     if (parent == 0 || aggregateKind(ty) != 3) return false;
@@ -532,6 +533,7 @@ export function findType(file: i32, token: i32): i32 {
         if (space == 5) return durationType();
         if (space == 7) return jsonValueType();
         if (space == 8) return jsonResultType();
+        if (space == 37) return jsonErrorType();
         if (space == 11) return fsStats();
         if (space == 19) return childResultType();
         if (space >= 23 && space <= 26) return networkType(space - 22);
@@ -623,13 +625,20 @@ function readImport(selected: bool): void {
             else if ((both || time) && tokenText(imported, "Time")) store(3, row, 4, 3);
             else if ((both || time) && tokenText(imported, "Instant")) store(3, row, 4, 4);
             else if ((both || time) && tokenText(imported, "Duration")) store(3, row, 4, 5);
-            else if ((both || json) && tokenText(imported, "JSON")) store(3, row, 4, 6);
-            else if ((both || json) && tokenText(imported, "JsonValue")) {
+            else if ((both || json) && tokenText(imported, "JSON")) {
+                store(0, 20, 6, 1);
+                store(3, row, 4, 6);
+            } else if ((both || json) && tokenText(imported, "JsonValue")) {
+                store(0, 20, 6, 1);
                 ensureJsonTypes(imported);
                 store(3, row, 4, 7);
             } else if ((both || json) && tokenText(imported, "JsonParseResult")) {
+                store(0, 20, 6, 1);
                 ensureJsonTypes(imported);
                 store(3, row, 4, 8);
+            } else if ((both || json) && tokenText(imported, "JsonError")) {
+                store(0, 20, 8, 1);
+                store(3, row, 4, 37);
             } else if ((both || fs) && tokenText(imported, "fs")) store(3, row, 4, 9);
             else if ((both || pathModule) && tokenText(imported, "path")) store(3, row, 4, 13);
             else if (pathModule && tokenText(imported, "posix")) store(3, row, 4, 14);
@@ -835,6 +844,9 @@ function collect(insideWhen: bool, selected: bool, target: i32): void {
             if (!selected) continue;
             checkName(currentFile(), token, false);
             const row = append(6);
+            if (exceptionBase() != 0 && currentFile() == word(0, 20, 1) && tokenText(token, "JsonError")) {
+                store(0, 20, 7, row + 14);
+            }
             if (tokenText(kind, "class")) store(6, row, 0, 3);
             else if (tokenText(kind, "interface")) store(6, row, 0, 14);
             else store(6, row, 0, 1);
@@ -904,19 +916,28 @@ export function collectModules(): void {
         collect(false, true, target);
         file++;
     }
-    for (let token = 1; token <= size(1); token++) {
+    // Load the checked-error types before resolving signatures, while leaving
+    // ordinary result-based JSON programs on the existing pipeline.
+    const usesJson = word(0, 20, 6) != 0;
+    let needsExceptions = word(0, 20, 8) != 0;
+    for (let token = 1; !needsExceptions && token <= size(1); token++) {
         if (tokenKind(token) != 1) continue;
         if (tokenText(token, "Exception") || tokenText(token, "try") || tokenText(token, "throw") || tokenText(token, "throws")) {
-            const builtinFile = exceptionModule();
-            enableDomains();
-            store(0, 20, 0, size(6) + 15);
-            store(0, 20, 1, builtinFile);
-            lex(builtinFile);
-            seek(firstToken(builtinFile));
-            setFile(builtinFile);
-            collect(false, true, target);
-            break;
+            needsExceptions = true;
+        } else if (usesJson && tokenText(token + 1, "(") &&
+                   (tokenText(token, "from") || tokenText(token, "q") || tokenText(token, "asNumber"))) {
+            needsExceptions = true;
         }
+    }
+    if (needsExceptions) {
+        const builtinFile = exceptionModule();
+        enableDomains();
+        store(0, 20, 0, size(6) + 15);
+        store(0, 20, 1, builtinFile);
+        lex(builtinFile);
+        seek(firstToken(builtinFile));
+        setFile(builtinFile);
+        collect(false, true, target);
     }
     for (let row = 1; row <= size(3); row++) {
         const imported = word(3, row, 2);

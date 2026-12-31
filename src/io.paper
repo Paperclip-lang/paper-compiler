@@ -31,6 +31,9 @@ export function ioMethod(token: i32): i32 {
     if (tokenText(token, "write")) return 8;
     if (tokenText(token, "end")) return 9;
     if (tokenText(token, "close")) return 10;
+    if (tokenText(token, "readAsync")) return 11;
+    if (tokenText(token, "openReadAsync")) return 12;
+    if (tokenText(token, "isOpen")) return 13;
     return 0;
 }
 
@@ -43,5 +46,8 @@ export function ioSymbol(op: i32): string {
     if (op == 7) return "P_io_read";
     if (op == 8) return "P_io_write";
     if (op == 9) return "P_io_end";
+    if (op == 11) return "P_io_read_start";
+    if (op == 12) return "P_io_open_start";
+    if (op == 13) return "P_io_is_open";
     return "P_io_close";
 }

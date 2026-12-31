@@ -876,7 +876,7 @@ function emitIoCall(node: i32): void {
     const op = nodeA(node);
     const args = nodeB(node);
     const token = nodeToken(node);
-    if (op >= 5) writeSlot(rootOf(args), token);
+    if (op >= 5 && op != 12 && op != 13) writeSlot(rootOf(args), token);
     if (op == 5 || op == 6) writeSlot(rootOf(nodeNext(args)), token);
     output(ioSymbol(op));
     output("(");
@@ -889,8 +889,11 @@ function emitIoCall(node: i32): void {
     if (op == 1 && count == 0) output("NULL,");
     if (op == 2) output("false,");
     if (op == 3) output("true,");
-    if (((op == 5 || op == 6) && count == 2) || (op == 7 && count == 1)) output("PAPER_IO_DEFAULT_CHUNK,");
-    if (managed(nodeType(node))) {
+    if (((op == 5 || op == 6) && count == 2) || ((op == 7 || op == 11) && count == 1)) output("PAPER_IO_DEFAULT_CHUNK,");
+    if (op == 11 || op == 12) {
+        variable("p_async_drop", element(nodeType(node)));
+        output(",");
+    } else if (managed(nodeType(node))) {
         emitHome(ambientDomain());
         output(",");
     }
@@ -1405,9 +1408,9 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
     if (kind == 53) {
         const op = nodeA(node);
         effectFlow(2, token);
-        if (op == 5) effectFlow(0, token);
+        if (op == 5 || op == 11 || op == 12) effectFlow(0, token);
         if (managed(ty)) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
-        if (op == 1 || op == 2 || op == 3 || op == 8) effectFlow(memoryEffect(1, 2), token);
+        if (op == 1 || op == 2 || op == 3 || op == 8 || op == 12) effectFlow(memoryEffect(1, 2), token);
         if (op == 4) dropFlow(nodeType(nodeB(node)), 0, token);
     }
     if (kind == 52) {

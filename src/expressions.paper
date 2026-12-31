@@ -918,13 +918,13 @@ function ioCall(op: i32, token: i32, receiver: i32): i32 {
     let result = stream;
     if (op == 1) {
         if (!at(")")) first = expression(buffer);
-    } else if (op == 2 || op == 3) first = expression(14);
+    } else if (op == 2 || op == 3 || op == 12) first = expression(14);
     else if (op == 4) {
         first = expression(ensureNetworkType(1, token));
         requireOwned(first);
     } else {
         if (first == 0) first = expression(stream);
-        writableStream(first);
+        if (op != 13) writableStream(first);
         result = 0;
         if (op == 5 || op == 6) {
             if (receiver == 0) need(",");
@@ -938,7 +938,7 @@ function ioCall(op: i32, token: i32, receiver: i32): i32 {
                 enableIoAsync();
                 result = containerType(5, 9, 0, token);
             }
-        } else if (op == 7) {
+        } else if (op == 7 || op == 11) {
             if (receiver != 0) {
                 if (!at(")")) fsArgument(first, expression(11), 0);
             } else if (accept(",") && !at(")")) fsArgument(first, expression(11), 0);
@@ -946,10 +946,16 @@ function ioCall(op: i32, token: i32, receiver: i32): i32 {
         } else if (op == 8) {
             if (receiver == 0) need(",");
             fsArgument(first, expression(buffer), 0);
-        }
+        } else if (op == 13) result = 1;
     }
     accept(",");
     need(")");
+    if (op == 11 || op == 12) {
+        requireAsync(token, "async Stream operations require an async function");
+        enableSynchronization();
+        enableIoAsync();
+        result = containerType(5, result, 0, token);
+    }
     return make(53, result, token, op, first);
 }
 
@@ -1773,7 +1779,7 @@ function prefix(hint: i32): i32 {
                 value = childWait(member, value);
             } else if (ioRecord(ty)) {
                 const op = ioMethod(member);
-                if (op < 5) tokenError(member, "unknown Stream method");
+                if (op < 5 || op == 12) tokenError(member, "unknown Stream method");
                 value = ioCall(op, member, value);
             } else {
                 const kind = aggregateKind(ty);

@@ -69,6 +69,33 @@ async function listen(handler) {
   };
 }
 
+test("awaits file open and incremental Stream reads", () => {
+  writeFileSync(join(dir, "async input.bin"), Buffer.from([0, 1, 2, 255, 4]));
+  const result = paper("stream-async-read", `
+    import { io } from "std:io";
+    async function main(): void {
+      const file = await io.openReadAsync("async input.bin");
+      print(file.isOpen());
+      const prefix = await file.readAsync(2);
+      print(prefix.length);
+      print(prefix[1]);
+      const tail = await file.readAsync();
+      print(tail.length);
+      print(tail[1]);
+      const eof = await io.readAsync(file);
+      print(eof.length);
+      file.close();
+      print(file.isOpen());
+      const absent = await io.openReadAsync("missing file.bin");
+      print(absent.isOpen());
+      const directory = await io.openReadAsync(".");
+      print(directory.isOpen());
+    }
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "true\n2\n1\n3\n255\n0\nfalse\nfalse\nfalse\n");
+});
+
 test("buffered Stream operations preserve bytes, read short chunks and pipe to EOF", () => {
   const source = String.raw`
     import { bytes, ByteBuffer } from "std:bytes";

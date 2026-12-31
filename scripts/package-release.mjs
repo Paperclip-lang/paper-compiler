@@ -1,14 +1,14 @@
 import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertTarget, buildDirectory, executableSuffix, run, windowsTarget } from "../bin/host.mjs";
+import { archivePlatform, assertTarget, buildDirectory, executableSuffix, run, windowsTarget } from "../bin/host.mjs";
 import { bundledWindowsOpenSsl } from "../bin/openssl.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 function packageRelease(target, runnerSource) {
   const windows = target === windowsTarget;
-  const name = windows ? "paper-windows-x64" : "paper-linux-x64";
+  const name = "paper-" + archivePlatform(target);
   const archive = name + (windows ? ".zip" : ".tar.gz");
   const release = join(root, "build", "release");
   mkdirSync(release, { recursive: true });

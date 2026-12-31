@@ -1,4 +1,6 @@
-#ifndef _WIN32
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#elif !defined(_WIN32)
 #define _XOPEN_SOURCE 700
 #endif
 #include "fs.h"
@@ -299,9 +301,15 @@ static int path_stats(const Path *path, bool follow, PaperFsStats *stats) {
     struct stat info;
     if ((follow ? stat(path, &info) : lstat(path, &info)) != 0) return -1;
     stats->size = info.st_size;
+#ifdef __APPLE__
+    stats->atimeMs = (double)info.st_atimespec.tv_sec * 1000 + (double)info.st_atimespec.tv_nsec / 1000000;
+    stats->mtimeMs = (double)info.st_mtimespec.tv_sec * 1000 + (double)info.st_mtimespec.tv_nsec / 1000000;
+    stats->ctimeMs = (double)info.st_ctimespec.tv_sec * 1000 + (double)info.st_ctimespec.tv_nsec / 1000000;
+#else
     stats->atimeMs = (double)info.st_atim.tv_sec * 1000 + (double)info.st_atim.tv_nsec / 1000000;
     stats->mtimeMs = (double)info.st_mtim.tv_sec * 1000 + (double)info.st_mtim.tv_nsec / 1000000;
     stats->ctimeMs = (double)info.st_ctim.tv_sec * 1000 + (double)info.st_ctim.tv_nsec / 1000000;
+#endif
     stats->mode = info.st_mode;
     stats->isFile = S_ISREG(info.st_mode);
     stats->isDirectory = S_ISDIR(info.st_mode);

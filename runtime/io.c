@@ -1,4 +1,6 @@
-#ifndef _WIN32
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#elif !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "paper_io.h"
@@ -196,6 +198,9 @@ PaperIoStream *paper_io_socket(PaperSocket *socket, const char *at) {
 }
 
 PaperIoStream *paper_io_child_pipe(intptr_t end, bool writing, const char *at) {
+#ifdef __APPLE__
+    if (writing && fcntl((int)end, F_SETNOSIGPIPE, 1) < 0) file_fail(at, "suppress SIGPIPE", errno);
+#endif
     PaperIoStream *stream = stream_new(writing ? IO_PIPE_WRITE : IO_PIPE_READ, at);
     stream->backend.pipe = end;
     return stream;
@@ -267,6 +272,7 @@ static size_t read_child(intptr_t end, char *data, size_t limit, const char *at)
 }
 
 static size_t write_child(intptr_t end, const char *data, unsigned chunk, const char *at) {
+#ifndef __APPLE__
     // Limit SIGPIPE suppression to this write and preserve any preexisting pending signal.
     sigset_t blocked, previous, pending;
     sigemptyset(&blocked);
@@ -274,15 +280,18 @@ static size_t write_child(intptr_t end, const char *data, unsigned chunk, const 
     int error = pthread_sigmask(SIG_BLOCK, &blocked, &previous);
     if (error) file_fail(at, "mask SIGPIPE", error);
     if (sigpending(&pending)) file_fail(at, "inspect SIGPIPE", errno);
+#endif
     ssize_t count;
     do count = write((int)end, data, chunk);
     while (count < 0 && errno == EINTR);
     int code = errno;
+#ifndef __APPLE__
     if (count < 0 && code == EPIPE && !sigismember(&pending, SIGPIPE)) {
         while (sigtimedwait(&blocked, NULL, &(struct timespec){0}) < 0 && errno == EINTR) {}
     }
     error = pthread_sigmask(SIG_SETMASK, &previous, NULL);
     if (error) file_fail(at, "restore SIGPIPE mask", error);
+#endif
     if (count < 0) file_fail(at, "write child pipe", code);
     return (size_t)count;
 }

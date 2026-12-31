@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Paperclip-lang/paperclip-paper
-          ref: 1257dbc4addc5ca4a485d67a4c812636f2285e4f
+          ref: a742146ae79879ff1ea96d1b557f224066aa2546
           path: paperclip-paper
           sparse-checkout: runner
           persist-credentials: false
@@ -101,6 +101,14 @@ jobs:
         env:
           PAPER_AR: /usr/bin/ar
         run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs
+
+      - name: Upload the portable compiler seed
+        if: matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-c
+          path: paper-compiler/build/stage2.c
+          if-no-files-found: error
 
       - name: Verify the Linux archive without Node.js
         if: matrix.platform == 'linux-x64'
@@ -176,6 +184,51 @@ jobs:
           }
           & $paper build (Join-Path $install 'examples/network/http-client.paper') -o (Join-Path $env:RUNNER_TEMP 'http-client.exe')
           exit $LASTEXITCODE
+
+  verify-arm64:
+    name: Verify ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15
+            target: arm64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-c
+          path: ${{ runner.temp }}/paper-seed
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 libssl-dev pkg-config
+          echo "PAPER_CLANG=/usr/bin/clang-18" >> "$GITHUB_ENV"
+      - name: Locate macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          prefix="$(brew --prefix openssl@3)"
+          test -f "$prefix/lib/libssl.a"
+          echo "PAPER_CLANG=$(xcrun --find clang)" >> "$GITHUB_ENV"
+          echo "PAPER_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
+      - name: Bootstrap and test the native compiler
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          node bootstrap.mjs --target "$TARGET" --seed-c "$RUNNER_TEMP/paper-seed/stage2.c"
+          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs
+          node bin/paper.mjs build examples/network/http-client.paper -o "$RUNNER_TEMP/http-client"
 
   release:
     name: Publish release archives

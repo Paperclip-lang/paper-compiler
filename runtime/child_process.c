@@ -251,11 +251,21 @@ static void capture(PaperChildJob *job, PipeEnd ends[3]) {
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <crt_externs.h>
+#define environ (*_NSGetEnviron())
+#else
 extern char **environ;
+#endif
 
 static void posix_error(PaperChildJob *job, const char *operation, int code) {
     char buffer[256];
+#ifdef __GLIBC__
     child_error(job, operation, strerror_r(code, buffer, sizeof(buffer)));
+#else
+    if (strerror_r(code, buffer, sizeof(buffer))) snprintf(buffer, sizeof(buffer), "error %d", code);
+    child_error(job, operation, buffer);
+#endif
 }
 
 static void close_fd(int *fd) {
@@ -264,8 +274,15 @@ static void close_fd(int *fd) {
 }
 
 static int child_pipe(int ends[2]) {
+#ifdef __APPLE__
+    if (pipe(ends)) return errno;
+#else
     if (pipe2(ends, O_CLOEXEC)) return errno;
+#endif
     for (size_t i = 0; i < 2; i++) {
+#ifdef __APPLE__
+        if (fcntl(ends[i], F_SETFD, FD_CLOEXEC) < 0) return errno;
+#endif
         if (ends[i] >= 3) continue;
         int fd = fcntl(ends[i], F_DUPFD_CLOEXEC, 3);
         if (fd < 0) return errno;
@@ -284,11 +301,26 @@ static int start_child(PaperChildJob *job, pid_t *pid, int in_fd, int out_fd, in
     if (!error) error = posix_spawn_file_actions_adddup2(&actions, out_fd, STDOUT_FILENO);
     if (!error) error = posix_spawn_file_actions_adddup2(&actions, err_fd, STDERR_FILENO);
     if (!error) {
+        posix_spawnattr_t *settings = NULL;
+#ifdef __APPLE__
+        // Close unrelated descriptors even if another thread is setting FD_CLOEXEC.
+        posix_spawnattr_t attributes;
+        error = posix_spawnattr_init(&attributes);
+        if (!error) {
+            settings = &attributes;
+            error = posix_spawnattr_setflags(settings, POSIX_SPAWN_CLOEXEC_DEFAULT);
+        }
+#endif
         char *shell_args[] = {"/bin/sh", "-c", job->argv[0], NULL};
         paper_process_environment_lock();
-        if (job->shell) error = posix_spawn(pid, shell_args[0], &actions, NULL, shell_args, environ);
-        else error = posix_spawnp(pid, job->argv[0], &actions, NULL, job->argv, environ);
+        if (!error) {
+            if (job->shell) error = posix_spawn(pid, shell_args[0], &actions, settings, shell_args, environ);
+            else error = posix_spawnp(pid, job->argv[0], &actions, settings, job->argv, environ);
+        }
         paper_process_environment_unlock();
+#ifdef __APPLE__
+        if (settings) posix_spawnattr_destroy(settings);
+#endif
     }
     posix_spawn_file_actions_destroy(&actions);
     return error;

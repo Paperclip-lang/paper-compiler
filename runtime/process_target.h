@@ -58,6 +58,8 @@ static inline PaperSequence *P_process_argv(P_text_home home, P_site site) {
 static inline P_string P_process_platform(P_text_home home, P_site site) {
 #ifdef _WIN32
     return P_process_string("win32", home, site);
+#elif defined(__APPLE__)
+    return P_process_string("darwin", home, site);
 #else
     return P_process_string("linux", home, site);
 #endif

@@ -3,14 +3,36 @@ import { openSync, closeSync } from "node:fs";
 import { join } from "node:path";
 
 export const linuxTarget = "x86_64-unknown-linux-gnu";
+export const linuxArmTarget = "aarch64-unknown-linux-gnu";
 export const windowsTarget = "x86_64-w64-windows-gnu";
-export const nativeTarget = process.platform === "win32" ? windowsTarget : linuxTarget;
+export const macTarget = "arm64-apple-darwin";
+const targets = new Map([
+  [linuxTarget, { host: "linux-x64", archive: "linux-x64" }],
+  [linuxArmTarget, { host: "linux-arm64", archive: "linux-arm64", directory: "linux-arm64" }],
+  [windowsTarget, { host: "win32-x64", archive: "windows-x64", directory: "windows" }],
+  [macTarget, { host: "darwin-arm64", archive: "macos-arm64", directory: "macos-arm64" }],
+]);
+export const nativeTarget = [...targets].find(([, info]) => info.host === process.platform + "-" + process.arch)?.[0];
 
 export function assertTarget(target) {
-  if (target !== linuxTarget && target !== windowsTarget) {
-    throw new Error("supported targets are " + linuxTarget + " and " + windowsTarget);
+  if (!targets.has(target)) {
+    throw new Error("supported targets are " + [...targets.keys()].join(", "));
   }
   return target;
+}
+
+export function archivePlatform(target) {
+  return targets.get(assertTarget(target)).archive;
+}
+
+export function isLinux(target) {
+  return target === linuxTarget || target === linuxArmTarget;
+}
+
+export function clangTargetArguments(target) {
+  const args = ["--target=" + target];
+  if (target === macTarget) args.push("-mmacosx-version-min=11.0");
+  return args;
 }
 
 export function executableSuffix(target) {
@@ -18,7 +40,7 @@ export function executableSuffix(target) {
 }
 
 export function buildDirectory(root, target) {
-  return target === windowsTarget ? join(root, "build", "windows") : join(root, "build");
+  return join(root, "build", targets.get(assertTarget(target)).directory ?? "");
 }
 
 export function winRunner(target) {

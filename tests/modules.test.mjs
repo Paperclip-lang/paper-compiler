@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { linuxTarget, windowsTarget } from "../bin/host.mjs";
+import { linuxArmTarget, linuxTarget, macTarget, nativeTarget, windowsTarget } from "../bin/host.mjs";
 
 const cli = fileURLToPath(new URL("../bin/paper.mjs", import.meta.url));
 
@@ -87,8 +87,15 @@ test("module-level when selects imports and declarations for the output target a
       extern function sleepWindows(ms: u32): void from "kernel32.dll" as "Sleep";
       export function show(): void { announce(); }
     } else when (target.os == "linux") {
-      import { announce } from "./linux";
+      when (target.arch == "arm64") {
+        import { announce } from "./linux-arm64";
+      } else {
+        import { announce } from "./linux";
+      }
       extern function sleepLinux(us: u32): i32 from "libc.so.6" as "usleep";
+      export function show(): void { announce(); }
+    } else when (target.os == 'darwin') {
+      import { announce } from "./macos";
       export function show(): void { announce(); }
     } else {
       import { announce } from "./missing";
@@ -97,34 +104,42 @@ test("module-level when selects imports and declarations for the output target a
   `);
   demo.write("windows.paper", 'export function announce(): void { print("WINDOWS_BRANCH"); }');
   demo.write("linux.paper", 'export function announce(): void { print("LINUX_BRANCH"); }');
+  demo.write("linux-arm64.paper", 'export function announce(): void { print("LINUX_ARM64_BRANCH"); }');
+  demo.write("macos.paper", 'export function announce(): void { print("MACOS_BRANCH"); }');
 
   const cString = text => Buffer.from(text).toString("hex").replace(/../g, "\\x$&");
-  for (const [target, included, excluded] of [
-    [windowsTarget, "WINDOWS_BRANCH", "LINUX_BRANCH"],
-    [linuxTarget, "LINUX_BRANCH", "WINDOWS_BRANCH"],
-  ]) {
+  const cases = [
+    [windowsTarget, "WINDOWS_BRANCH", ["sleepWindows"]],
+    [linuxTarget, "LINUX_BRANCH", ["sleepLinux"]],
+    [linuxArmTarget, "LINUX_ARM64_BRANCH", ["sleepLinux"]],
+    [macTarget, "MACOS_BRANCH", []],
+  ];
+  for (const [target, included, foreigns] of cases) {
     const c = demo.compile("main.paper", "emit-ir", "--stage", "c", "--target", target, "-O0");
     assert.equal(c.status, 0, c.stderr);
     assert.ok(c.stdout.includes(cString(included)));
-    assert.ok(!c.stdout.includes(cString(excluded)));
+    for (const [other, excluded] of cases) {
+      if (target !== other) assert.ok(!c.stdout.includes(cString(excluded)));
+    }
     assert.ok(!c.stdout.includes("target.os"));
     const hir = demo.compile("main.paper", "emit-ir", "--stage", "hir", "--target", target);
     assert.equal(hir.status, 0, hir.stderr);
     const ir = JSON.parse(hir.stdout);
     assert.equal(ir.functions.filter(fn => fn.name === "show").length, 1);
-    assert.deepEqual(ir.foreigns.map(fn => fn.name), [target === windowsTarget ? "sleepWindows" : "sleepLinux"]);
+    assert.deepEqual(ir.foreigns.map(fn => fn.name), foreigns);
   }
 
   const result = demo.compile("main.paper");
   assert.equal(result.status, 0, result.stderr);
-  const windows = process.platform === "win32" || !!process.env.PAPER_WINDOWS_RUNNER;
-  assert.equal(result.stdout.trim(), windows ? "WINDOWS_BRANCH" : "LINUX_BRANCH");
+  const hostTarget = process.env.PAPER_WINDOWS_RUNNER ? windowsTarget : nativeTarget;
+  assert.equal(result.stdout.trim(), cases.find(([target]) => target === hostTarget)[1]);
 });
 
 test("when validates branch structure and resolves imports only in the selected branch", t => {
   const demo = project(t);
   for (const [code, diagnostic] of [
     ['when (target.os == "windows") {}', /expected target OS/],
+    ['when (target.arch != "x86") {}', /expected target architecture/],
     ['when (target.os == "win32") { import { item } "./unused"; }', /error: from/],
     ['when (target.os == "win32") { function invalid(): void { print(1; } }', /error: \)/],
     ['when (target.os == "win32") { function invalid(): i32[2 {} }', /error: \]/],

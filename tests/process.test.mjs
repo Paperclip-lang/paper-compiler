@@ -61,7 +61,7 @@ test("std:process exposes native arguments, the process environment and working 
     }`;
   const expected = [
     "5", windows ? "program.exe" : "program", "hello world", "--literal", "кошка", "", "кошка",
-    windows ? "win32" : "linux", "inherited", "обновлено", "set", "true", "0", "false", "false", "0",
+    windows ? "win32" : process.platform, "inherited", "обновлено", "set", "true", "0", "false", "false", "0",
     "true", "подпапка", "true", "0", "",
   ].join("\n");
   for (const opt of ["-O0", "-O2"]) {

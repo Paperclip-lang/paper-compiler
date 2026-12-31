@@ -6,6 +6,9 @@
 
 #include <inttypes.h>
 #include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

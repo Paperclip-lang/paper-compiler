@@ -8,7 +8,7 @@ import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
 import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerKind, counterKind } from "./domains";
-import { word, store, fileCount, openImport, targetWindows } from "./platform";
+import { word, store, fileCount, openImport, compilationTarget } from "./platform";
 import { append, size, state } from "./table";
 import { lex, tokenKind, tokenByte, tokenText, stringToken, tokenError, tokenStart, tokenEnd, firstToken, sameToken, digit } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced, closingToken } from "./cursor";
@@ -665,34 +665,44 @@ function readImport(selected: bool): void {
     need(";");
 }
 
-function targetPredicate(windows: bool): bool {
+function targetPredicate(target: i32): bool {
     need("target");
     need(".");
-    need("os");
+    const architecture = accept("arch");
+    if (!architecture) need("os");
     const unequal = accept("!=");
     if (!unequal) need("==");
-    const system = cursor();
-    const win32 = stringToken(system, "win32");
-    if (!win32 && !stringToken(system, "linux")) tokenError(system, "expected target OS 'win32' or 'linux'");
+    const value = cursor();
+    let matches = false;
+    if (architecture) {
+        if (stringToken(value, "x64")) matches = target == 1 || target == 2;
+        else if (stringToken(value, "arm64")) matches = target == 3 || target == 4;
+        else tokenError(value, "expected target architecture 'x64' or 'arm64'");
+    } else {
+        if (stringToken(value, "linux")) matches = target == 1 || target == 3;
+        else if (stringToken(value, "win32")) matches = target == 2;
+        else if (stringToken(value, "darwin")) matches = target == 4;
+        else tokenError(value, "expected target OS 'win32', 'linux' or 'darwin'");
+    }
     next();
-    if (unequal) return windows != win32;
-    return windows == win32;
+    if (unequal) return !matches;
+    return matches;
 }
 
-function collectWhen(selected: bool, windows: bool): void {
+function collectWhen(selected: bool, target: i32): void {
     let remaining = selected;
     while (true) {
         need("(");
-        const matches = targetPredicate(windows);
+        const matches = targetPredicate(target);
         need(")");
         need("{");
-        collect(true, remaining && matches, windows);
+        collect(true, remaining && matches, target);
         need("}");
         if (matches) remaining = false;
         if (!accept("else")) return;
         if (!accept("when")) {
             need("{");
-            collect(true, remaining, windows);
+            collect(true, remaining, target);
             need("}");
             return;
         }
@@ -728,10 +738,10 @@ function skipDeclarationTail(end: string, selected: bool): void {
     }
 }
 
-function collect(insideWhen: bool, selected: bool, windows: bool): void {
+function collect(insideWhen: bool, selected: bool, target: i32): void {
     while (tokenKind(cursor()) != 5 && (!insideWhen || !at("}"))) {
         if (accept("when")) {
-            collectWhen(selected, windows);
+            collectWhen(selected, target);
             continue;
         }
         if (accept("import")) {
@@ -818,13 +828,13 @@ function collect(insideWhen: bool, selected: bool, windows: bool): void {
 }
 
 export function collectModules(): void {
-    const windows = targetWindows();
+    const target = compilationTarget();
     let file = 0;
     while (file < fileCount()) {
         lex(file);
         seek(firstToken(file));
         setFile(file);
-        collect(false, true, windows);
+        collect(false, true, target);
         file++;
     }
     for (let row = 1; row <= size(3); row++) {

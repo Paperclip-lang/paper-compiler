@@ -3,8 +3,8 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
   realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertTarget, buildDirectory, compilerRun, execute, executableSuffix,
-  linuxTarget, nativeTarget, run, windowsTarget } from "./host.mjs";
+import { assertTarget, buildDirectory, clangTargetArguments, compilerRun, execute, executableSuffix,
+  isLinux, macTarget, nativeTarget, run, windowsTarget } from "./host.mjs";
 import { bundledWindowsOpenSsl, staticOpenSsl } from "./openssl.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -71,15 +71,20 @@ function options(args) {
 function openSslArguments(target) {
   const configured = process.env.PAPER_OPENSSL_ROOT;
   const windows = target === windowsTarget;
-  if (configured || windows) {
-    const installation = configured
-      ? staticOpenSsl(resolve(configured))
-      : staticOpenSsl(join(root, "build", "openssl", "windows")) ?? bundledWindowsOpenSsl(root, clang);
+  if (configured || windows || target === macTarget) {
+    let installation;
+    if (configured) installation = staticOpenSsl(resolve(configured));
+    else if (windows) installation = staticOpenSsl(join(root, "build", "openssl", "windows")) ?? bundledWindowsOpenSsl(root, clang);
+    else {
+      const metadata = spawnSync("pkg-config", ["--variable=prefix", "openssl"], { encoding: "utf8" });
+      if (metadata.status === 0 && metadata.stdout.trim()) installation = staticOpenSsl(metadata.stdout.trim());
+    }
     if (!installation) {
       throw new Error("PAPER_OPENSSL_ROOT must point to a target OpenSSL installation with static archives");
     }
     const { headers, libraries } = installation;
-    const system = windows ? ["-lcrypt32", "-lbcrypt", "-ladvapi32", "-luser32", "-lws2_32"] : ["-pthread", "-ldl"];
+    const system = windows ? ["-lcrypt32", "-lbcrypt", "-ladvapi32", "-luser32", "-lws2_32"]
+      : isLinux(target) ? ["-pthread", "-ldl"] : [];
     return ["-I", headers, ...libraries, ...system];
   }
   const metadata = spawnSync("pkg-config", ["--static", "--cflags", "--libs", "openssl"], { encoding: "utf8" });
@@ -116,15 +121,15 @@ function runtimeArguments(source, target) {
   }
   const uses = feature => features.has("#define " + feature + " 1");
   if (target === windowsTarget && uses("P_PROCESS")) args.push("-municode");
-  if (target === linuxTarget && uses("P_CHILD_PROCESS") && !uses("P_PROCESS")) {
+  if (target !== windowsTarget && uses("P_CHILD_PROCESS") && !uses("P_PROCESS")) {
     args.push(join(root, "runtime", "process.c"));
   }
-  if (target === linuxTarget && ["P_SYNCHRONIZATION", "P_PROCESS", "P_CHILD_PROCESS", "P_IO"].some(uses)) {
+  if (isLinux(target) && ["P_SYNCHRONIZATION", "P_PROCESS", "P_CHILD_PROCESS", "P_IO"].some(uses)) {
     args.push("-pthread");
   }
   if (uses("P_NET")) args.push(...(target === windowsTarget ? ["-lws2_32", "-ldnsapi"] : ["-lresolv"]));
   if (uses("P_HTTP")) args.push(join(root, "runtime", "tls.c"), ...openSslArguments(target));
-  if (target === linuxTarget) args.push("-ldl");
+  if (isLinux(target)) args.push("-ldl");
   return args;
 }
 
@@ -175,7 +180,7 @@ function paper(args) {
         }
       }
     }
-    const cc = ["--target=" + opts.target, "-std=gnu11", "-Werror=literal-range", opts.opt, "-I", join(root, "runtime"),
+    const cc = [...clangTargetArguments(opts.target), "-std=gnu11", "-Werror=literal-range", opts.opt, "-I", join(root, "runtime"),
       ...opts.staticFfi.values(), source];
     const nativeSuffix = executableSuffix(opts.target);
     if (opts.command === "check") return run(clang, [...cc, "-fsyntax-only"]);

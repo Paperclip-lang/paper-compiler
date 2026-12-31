@@ -42,6 +42,21 @@ The bootstrap builds stage 1 with the reference compiler, runs each successive c
 
 To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine executable or wrapper with the default `Z:` mapping, then run `node test-windows.mjs ../paper-lang` with LLVM-MinGW in `PAPER_CLANG`. The test runs the Windows compiler, checks Unicode imports and diagnostics, compares HIR/MIR dumps, and executes Windows programs built directly and from bitcode.
 
+### Linux ARM64 and macOS on Apple Silicon
+
+The target triples are `aarch64-unknown-linux-gnu` and `arm64-apple-darwin`. A compiler running on either host selects its native target by default. From another host, pass `--target` to select the output platform. Building native output or LLVM IR requires a Clang driver with the target sysroot or SDK. Set `PAPER_CLANG` to a driver configured for that target.
+
+Copy the `stage2.c` produced by an x64 bootstrap of the same compiler revision to the ARM64 host. On Windows the seed is in `build/windows/stage2.c`. On Linux x64 it is in `build/stage2.c`.
+
+```sh
+node bootstrap.mjs --seed-c /path/to/stage2.c
+./bin/paper run examples/stdlib.paper
+```
+
+On macOS, use Apple Clang and the macOS SDK. The minimum deployment target is macOS 11. For `std:http`, install the target OpenSSL development files. On macOS, set `PAPER_OPENSSL_ROOT` to the static OpenSSL installation, such as `$(brew --prefix openssl@3)`, or make it discoverable via `pkg-config`. When cross-compiling `std:http`, set `PAPER_OPENSSL_ROOT` explicitly to the target installation.
+
+To package a standalone ARM64 build, run `node scripts/package-release.mjs <target> ../paperclip-paper/runner/main.paper` with the matching runner sources. The resulting archive contains the native runner and compiler and uses Clang at runtime.
+
 ## Implemented language
 
 - Relative modules with named exports and import aliases. Functions and calls, recursion with explicit recursive signatures, and return type inference for nonrecursive functions.
@@ -150,7 +165,7 @@ when (target.os == "win32") {
 }
 ```
 
-Conditions compare `target.os` to `"win32"` or `"linux"` with `==` or `!=`. Blocks can contain nested `when` declarations, and a chain can end with an optional `else` block. The selected declarations belong to the enclosing module. The compiler checks the conditions, declaration structure and balanced delimiters across the branches. It resolves imports, checks bodies and emits code only for the selected branch. The build target comes from `--target` where supplied, including when cross-compiling.
+Conditions compare `target.os` to `"win32"`, `"linux"` or `"darwin"`, or `target.arch` to `"x64"` or `"arm64"`, using `==` or `!=`. Blocks can contain nested `when` declarations, and a chain can end with an optional `else` block. The selected declarations belong to the enclosing module. The compiler checks the conditions, declaration structure and balanced delimiters across the branches. It resolves imports, checks bodies and emits code only for the selected branch. The build target comes from `--target` where supplied, including when cross-compiling.
 
 ### Standard library
 

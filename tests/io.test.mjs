@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
+import { clangTargetArguments, nativeTarget, windowsTarget } from "../bin/host.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dir = mkdtempSync(join(root, "build", "paper-io-"));
@@ -318,7 +319,7 @@ int main(void) {
 }
   `);
   const compile = invoke(process.env.PAPER_CLANG || "clang", [
-    "--target=" + (windows ? "x86_64-w64-windows-gnu" : "x86_64-unknown-linux-gnu"),
+    ...clangTargetArguments(windows ? windowsTarget : nativeTarget),
     "-std=gnu11", "-I", join(root, "runtime"), path, join(root, "runtime", "io.c"), "-o", binary,
   ]);
   assert.equal(compile.status, 0, compile.stderr);

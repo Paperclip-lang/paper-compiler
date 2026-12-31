@@ -19,6 +19,9 @@
 #include <locale.h>
 #include <unistd.h>
 #include <wctype.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 #endif
 
 typedef struct {
@@ -354,7 +357,12 @@ static bool equal_component(Context context, PaperPath a, PaperPath b) {
 #else
     // Win32 syntax remains useful on POSIX. Use a UTF-8 locale just for
     // this comparison, without changing the embedding process's locale.
-    locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+#ifdef __APPLE__
+    const char *locale = "en_US.UTF-8";
+#else
+    const char *locale = "C.UTF-8";
+#endif
+    locale_t utf8 = newlocale(LC_CTYPE_MASK, locale, (locale_t)0);
     if (!utf8) return false;
     locale_t prior = uselocale(utf8);
     bool match = prior != (locale_t)0;

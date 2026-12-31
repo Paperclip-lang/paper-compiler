@@ -1,4 +1,6 @@
-#ifndef _WIN32
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#elif !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -161,6 +163,10 @@ static void unlock_workers(void) { ReleaseSRWLockExclusive(&worker_lock); }
 static void signal_workers(void) { WakeAllConditionVariable(&worker_changed); }
 #else
 static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef __APPLE__
+static pthread_cond_t worker_changed = PTHREAD_COND_INITIALIZER;
+static void lock_workers(void) { pthread_mutex_lock(&worker_lock); }
+#else
 static pthread_once_t worker_init = PTHREAD_ONCE_INIT;
 static pthread_cond_t worker_changed;
 
@@ -178,6 +184,7 @@ static void lock_workers(void) {
     pthread_once(&worker_init, init_workers);
     pthread_mutex_lock(&worker_lock);
 }
+#endif
 static void unlock_workers(void) { pthread_mutex_unlock(&worker_lock); }
 static void signal_workers(void) { pthread_cond_broadcast(&worker_changed); }
 #endif
@@ -213,6 +220,10 @@ void paper_thread_wait_progress(uint64_t progress, uint64_t timeout, const char 
         int status;
         if (timeout == UINT64_MAX) status = pthread_cond_wait(&worker_changed, &worker_lock);
         else {
+#ifdef __APPLE__
+            struct timespec duration = { timeout / UINT64_C(1000000000), timeout % UINT64_C(1000000000) };
+            status = pthread_cond_timedwait_relative_np(&worker_changed, &worker_lock, &duration);
+#else
             struct timespec deadline;
             if (clock_gettime(CLOCK_MONOTONIC, &deadline)) fail(at, "cannot read the monotonic clock");
             deadline.tv_sec += timeout / UINT64_C(1000000000);
@@ -222,6 +233,7 @@ void paper_thread_wait_progress(uint64_t progress, uint64_t timeout, const char 
                 deadline.tv_nsec -= 1000000000L;
             }
             status = pthread_cond_timedwait(&worker_changed, &worker_lock, &deadline);
+#endif
         }
         if (status && status != ETIMEDOUT) fail(at, "cannot wait for worker progress");
 #endif

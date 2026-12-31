@@ -8,6 +8,7 @@ import { after, test } from "node:test";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const reference = resolve(process.env.PAPER_REFERENCE ?? join(root, "../paper-lang"));
+const referenceSupported = process.arch === "x64" && (process.platform === "linux" || process.platform === "win32");
 const dir = mkdtempSync(join(tmpdir(), "paper-sync-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -62,9 +63,11 @@ test("OS threads share locks and drop joins an unconsumed thread", () => {
     const run = paper("run", path, opt);
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout.replaceAll("\r\n", "\n"), "123\n10000\n10000\n");
-    const expected = original("run", path, opt);
-    assert.equal(expected.status, 0, expected.stderr);
-    assert.equal(run.stdout, expected.stdout);
+    if (referenceSupported) {
+      const expected = original("run", path, opt);
+      assert.equal(expected.status, 0, expected.stderr);
+      assert.equal(run.stdout, expected.stdout);
+    }
   }
 });
 
@@ -169,9 +172,11 @@ test("return releases an async lock guard before joining an outer thread", () =>
     const actual = paper("run", path, opt);
     assert.equal(actual.status, 0, actual.stderr);
     assert.equal(actual.stdout, "20\n");
-    const expected = original("run", path, opt);
-    assert.equal(expected.status, 0, expected.stderr);
-    assert.equal(actual.stdout, expected.stdout);
+    if (referenceSupported) {
+      const expected = original("run", path, opt);
+      assert.equal(expected.status, 0, expected.stderr);
+      assert.equal(actual.stdout, expected.stdout);
+    }
   }
 });
 

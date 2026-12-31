@@ -26,6 +26,7 @@ typedef int AddressLength;
 #else
 #include <arpa/inet.h>
 #include <arpa/nameser.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
 #include <resolv.h>
@@ -38,7 +39,11 @@ typedef socklen_t AddressLength;
 #define NET_ERROR() errno
 #define INTERRUPTED EINTR
 #define SHUT_WRITE SHUT_WR
+#ifdef __APPLE__
+#define SEND_FLAGS 0
+#else
 #define SEND_FLAGS MSG_NOSIGNAL
+#endif
 #endif
 
 struct PaperSocket {
@@ -60,8 +65,11 @@ static _Noreturn void native_fail(const char *at, const char *operation, int cod
     while (length > 0 && (message[length - 1] == '\r' || message[length - 1] == '\n')) message[--length] = 0;
     if (!length) snprintf(message, sizeof(message), "Windows error %d", code);
     net_fail(at, operation, message);
-#else
+#elif defined(__GLIBC__)
     net_fail(at, operation, strerror_r(code, message, sizeof(message)));
+#else
+    if (strerror_r(code, message, sizeof(message))) snprintf(message, sizeof(message), "error %d", code);
+    net_fail(at, operation, message);
 #endif
 }
 
@@ -133,10 +141,27 @@ static void port_string(int port, char service[6], const char *at) {
     snprintf(service, 6, "%d", port);
 }
 
+#ifdef __APPLE__
+static NativeSocket configure_socket(NativeSocket fd) {
+    if (fd == INVALID_NATIVE) return fd;
+    int enabled = 1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled))) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return INVALID_NATIVE;
+    }
+    return fd;
+}
+#endif
+
 static NativeSocket open_socket(const struct addrinfo *address) {
 #ifdef _WIN32
     return WSASocketW(address->ai_family, address->ai_socktype, address->ai_protocol, NULL, 0,
                       WSA_FLAG_NO_HANDLE_INHERIT);
+#elif defined(__APPLE__)
+    return configure_socket(socket(address->ai_family, address->ai_socktype, address->ai_protocol));
 #else
     return socket(address->ai_family, address->ai_socktype | SOCK_CLOEXEC, address->ai_protocol);
 #endif
@@ -199,12 +224,15 @@ PaperSocket *paper_net_open(const char *host, int port, int operation, const cha
 PaperSocket *paper_net_accept(PaperSocket *listener, const char *at) {
     NativeSocket fd;
     do {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         fd = accept(listener->fd, NULL, NULL);
 #else
         fd = accept4(listener->fd, NULL, NULL, SOCK_CLOEXEC);
 #endif
     } while (fd == INVALID_NATIVE && NET_ERROR() == INTERRUPTED);
+#ifdef __APPLE__
+    fd = configure_socket(fd);
+#endif
     if (fd == INVALID_NATIVE) native_fail(at, "net.accept", NET_ERROR());
 #ifdef _WIN32
     if (!SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0)) {
@@ -375,7 +403,11 @@ PaperDnsList paper_dns_resolve_ns(const char *host, const char *at) {
     unsigned char answer[65536];
     int length = res_nquery(&state, host, ns_c_in, ns_t_ns, answer, sizeof(answer));
     int code = state.res_h_errno;
+#ifdef __APPLE__
+    res_ndestroy(&state);
+#else
     res_nclose(&state);
+#endif
     if (length < 0) {
         if (code != NO_DATA) net_fail(at, "dns.resolveNs", hstrerror(code));
         return result;

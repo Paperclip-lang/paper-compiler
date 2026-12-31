@@ -1197,8 +1197,8 @@ function cCall(node: i32): void {
     const spawns = nodeKind(node) == 34;
     if (virtual) virtualCallFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
     else if ((named || spawns) && fn > 0) callFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
-    const constructor = named && fn > 0 && functionConstructor(fn);
-    if (constructor) setClassTag("p_arg", args, nodeType(args), methodReceiver(fn));
+    const callsConstructor = named && fn > 0 && functionConstructor(fn);
+    if (callsConstructor) setClassTag("p_arg", args, nodeType(args), methodReceiver(fn));
     if (fallible) {
         output("P_exception *");
         variable("p_failure", node);
@@ -1293,7 +1293,7 @@ function cCall(node: i32): void {
         runtimeSite(nodeToken(node));
     }
     output(");");
-    if (constructor) setClassTag("p_arg", args, nodeType(args), nodeType(args));
+    if (callsConstructor) setClassTag("p_arg", args, nodeType(args), nodeType(args));
     if (fallible) {
         output("if(");
         variable("p_failure", node);

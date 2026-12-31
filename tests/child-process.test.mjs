@@ -4,12 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
-import { linuxTarget, programPath, windowsTarget } from "../bin/host.mjs";
+import { clangTargetArguments, nativeTarget, programPath, windowsTarget } from "../bin/host.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dir = mkdtempSync(join(root, "build", "paper-child-"));
 const windows = process.platform === "win32" || !!process.env.PAPER_WINDOWS_RUNNER;
-const target = windows ? windowsTarget : linuxTarget;
+const target = windows ? windowsTarget : nativeTarget;
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 function invoke(command, args) {
@@ -30,7 +30,7 @@ let fixture;
 function child() {
   if (fixture) return fixture;
   const spaced = join(dir, "тест с пробелами");
-  mkdirSync(spaced);
+  mkdirSync(spaced, { recursive: true });
   const cFile = join(dir, "fixture.c");
   const executable = join(spaced, windows ? "child.exe" : "child");
   writeFileSync(cFile, String.raw`
@@ -119,7 +119,7 @@ ENTRY {
 }
 `);
   const result = invoke(process.env.PAPER_CLANG || "clang", [
-    "--target=" + target, ...(windows ? ["-municode"] : []), cFile, "-o", executable,
+    ...clangTargetArguments(target), ...(windows ? ["-municode"] : []), cFile, "-o", executable,
   ]);
   assert.equal(result.status, 0, result.stderr);
   fixture = literal(programPath(executable, target));

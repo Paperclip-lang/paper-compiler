@@ -71,6 +71,11 @@ static bool trust_roots(SSL_CTX *context) {
 #ifdef _WIN32
     return system_roots(context);
 #else
+#ifdef __APPLE__
+    // Static OpenSSL can have a default CA path rooted in the build machine.
+    if (SSL_CTX_load_verify_file(context, "/etc/ssl/cert.pem") == 1) return true;
+    ERR_clear_error();
+#endif
     return SSL_CTX_set_default_verify_paths(context) == 1;
 #endif
 }

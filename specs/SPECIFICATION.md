@@ -1,18 +1,16 @@
 # Paper Language and Runtime Specification
 
-**Version:** 0.1 — design draft\
-**Status:** Language and runtime design draft\
+**Implementation baseline:** Paper v0.8.0\
+**Status:** Language and runtime specification with design proposals\
 **Original draft date:** 2026-12-27\
-**Primary implementation:** [nedobylskiy/paper-compiler](https://github.com/nedobylskiy/paper-compiler)\
-**Source revision:** [paper-lang at `28c398f`](https://github.com/nedobylskiy/paper-lang/blob/28c398f/docs/SPECIFICATION.md)
+**Primary implementation:** [Paperclip-lang/paper-compiler](https://github.com/Paperclip-lang/paper-compiler)\
+**Original draft:** [paper-lang at `28c398f`](https://github.com/nedobylskiy/paper-lang/blob/28c398f/docs/SPECIFICATION.md)
 
 > Memory safety. Programmable memory. Scalability by design.
 
 ## Reading this document
 
-This specification records the design agreed for Paper and proposes concrete semantics for the initial implementation. The words MUST, MUST NOT, SHOULD and MAY express intended requirements within this draft; they do not imply that a compiler already implements those requirements. Code samples are prospective Paper code unless marked as LLVM, TypeScript implementation code, pseudocode or future library API. Names, exact grammar, binary formats and the initial ABI remain subject to revision. The design deliberately distinguishes language guarantees from optional runtime capabilities and library policies. A conforming implementation cannot claim support for a feature it has not implemented.
-
-The TypeScript toolchain and repository layout below describe the original bootstrap design. The primary compiler is now self-hosted. See its [README](../README.md#implemented-language) for the implemented language and current toolchain.
+This document records Paper semantics and design proposals. Sections marked as implemented describe the [v0.8.0 release](https://github.com/Paperclip-lang/paper-compiler/releases/tag/v0.8.0). Elsewhere, requirements and examples can describe proposed behavior. For the full set of shipped features, see the [compiler README](../README.md#implemented-language). The compiler is self-hosted and emits C for Clang. The TypeScript implementation and direct LLVM lowering sketches below record earlier design work.
 
 ## Contents
 
@@ -50,7 +48,7 @@ The intended result is a language suitable for embedded systems, services, compu
 |---|---|
 | Surface syntax | TypeScript-inspired, without mandatory ECMAScript compatibility |
 | Execution | Statically typed, compiled to LLVM IR/bitcode and native code |
-| Compiler implementation | Node.js and TypeScript initially; reuse maintained libraries where appropriate |
+| Compiler implementation | Self-hosted compiler in Paper with native release runners |
 | Memory safety | Enforced by compilation plus narrowly scoped dynamic checks |
 | Memory management | Deterministic lifetime and destruction; no mandatory tracing GC |
 | Access | Inferred borrowing and lifetime; no public reference/pointer syntax in safe code |
@@ -293,6 +291,12 @@ A proposed extension permits `Promise<auto>` and other solvable nested placehold
 
 Structural interfaces are supported for ordinary method/field compatibility, but semantic contracts (ownership effects, domain relationships, resource locality and ABI identity) cannot be erased by casting to a structurally compatible record. Mutable generic fields must obey sound variance rules. Generic substitutions and dynamic interface dispatch preserve all checked contracts. Discriminated unions are narrowed by checked tags and exhaustive pattern/discriminant analysis, not by unsound assertions. A type assertion `as` may express a proven relation or a checked conversion, never bypass lifetime or memory safety.
 
+### Object literals and JSON
+
+Implemented since v0.3.0. An object literal such as `{ task: "compile", files: 3, ok: true }` creates an owned Object with fixed field names and inferred types. Field names are identifiers. Initializers evaluate in written order, and Objects with the same field names and types have the same inferred type regardless of field order. An existing managed value used to initialize a field must be transferred with `move` or duplicated with `copy`.
+
+When the expected type is `JsonValue`, object and array literals construct JSON directly and can include mixed arrays and JSON `null`. `JSON.stringify` also accepts supported Paper scalars, structs, Objects and arrays and produces compact JSON. Import `JSON` and `JsonValue` from `std:json` or `std`. See the [JSON example](../examples/json.paper) for parsing and serialization.
+
 ### 3.4 Collections and strings
 
 Dynamic `T[]`, strings, maps and slices are library-backed or compiler-known managed abstractions. A dynamic array owns its allocated buffer and any owned elements. Array indexing checks bounds unless the compiler proves the check redundant. Slicing produces a safe, scoped view or an independently owned copy; no view may survive reallocation, destruction or conflicting access. Iteration over mutable collections must not invalidate active views. Strings do not expose mutable bytes unless there is a distinct, checked buffer API. For `string`, `.length` is the number of UTF-8 bytes and `text[i]` reads a bounds-checked byte of type `u8`.
@@ -302,6 +306,26 @@ Dynamic `T[]`, strings, maps and slices are library-backed or compiler-known man
 - `text.trim()` returns an owned string with leading and trailing Unicode White_Space removed.
 - `text.split(separator)` returns an owned `string[]`. A nonempty separator matches literal UTF-8 bytes from left to right with nonoverlapping matches. Empty fields are preserved, including at the ends. An empty separator splits by Unicode scalar value and gives an empty array for empty input.
 - Operands and receivers are borrowed. New strings and split arrays are allocated in the active domain. Producing text in another domain requires permission to export the source text. Comparisons and reading a split separator only borrow their inputs.
+
+### 3.5 Quoted strings and templates
+
+Implemented since v0.5.0. Single and double quotes both produce a `string` and use the same escape rules. The other quote can appear unescaped. Escapes include `\n`, `\x41`, `\u0041` and `\u{1F642}`. A backslash followed by a line break continues a quoted literal without adding a newline. Legacy octal and decimal escapes are rejected.
+
+A backtick template can span lines. In an untagged template, each `${expression}` must produce a string, Boolean or numeric scalar. Substitutions evaluate from left to right and are converted to text in the resulting string. Escape a backtick or the interpolation opener with a backslash.
+
+A tagged template calls a callable expression. The tag is evaluated first, followed by the substitutions from left to right. The first argument is a `string[]` of decoded text chunks, with one more chunk than there are substitutions. Empty chunks are preserved. Each substitution is passed as a separate argument of its original type. Ordinary call typing and ownership rules apply, and the tagged expression has the tag's result type.
+
+```typescript
+function doubled(parts: string[], count: i32): string {
+    return `${parts[0]}${count * 2}${parts[1]}`;
+}
+
+function main(): void {
+    const name = 'Paper';
+    print(`Hello ${name}!`);
+    print(doubled`Total ${21}.`);
+}
+```
 
 ## 4. Ownership, access and lifetime
 
@@ -363,7 +387,7 @@ Exclusive ownership must not create self-owning or mutually owning cycles. The f
 
 ## 5. Resource destruction and errors
 
-Objects are destroyed at deterministic points dictated by ownership and control flow. Destruction calls an optional `drop()` method and recursively releases owned fields according to documented order, including unwinding or early completion paths supported by the runtime. Compiler-generated drop flags prevent destruction of moved or partially initialized fields. Proposed initial order is reverse initialization for locals and owned fields, with the object's `drop()` invoked before field destruction; exact rules must be frozen with the exception model. `drop()` must not resurrect the object, leak a borrowed view, move out fields unsafely or throw new exceptions while unwinding. Destructors are synchronous by default; resource APIs requiring asynchronous shutdown use explicit `close()`/scope protocols.
+Objects are destroyed at deterministic points dictated by ownership and control flow. Live local owners are dropped in reverse declaration order when control leaves their scope. A class can define `drop(): void`, which runs before its owned fields are released. Cleanup respects initialization and ownership transfers, including on early returns and checked exception paths. Resource APIs requiring asynchronous shutdown use an explicit close operation.
 
 ```typescript
 class Connection {
@@ -376,7 +400,50 @@ class Connection {
 }
 ```
 
-The primary recovery mechanism is a typed union or `Result<T,E>` library abstraction. `try`/`catch`/exceptions may be introduced only with a defined unwinding and cancellation policy; initial builds can support typed results plus abort-on-unrecoverable-panic. A bounds failure, integer overflow or allocation failure must not continue with invalid data. Recoverable errors should be documented in signatures/contracts; failure of a migration or external operation must not masquerade as success. Normal returns and supported unwind paths run required drops. Process kill, power loss and abort do not guarantee destructor completion; durable resources need explicit transactions or recovery logs.
+Recoverable failures can be represented as return values or checked exceptions. Runtime panics, including bounds failures, checked integer overflow and allocation failure, terminate execution outside the checked exception mechanism. Process kill, power loss and abort do not guarantee destructor completion. Durable resources need explicit transactions or recovery logs.
+
+### 5.1 Checked exceptions
+
+Implemented since v0.8.0. `Exception` is a built-in managed class with a `string` message and a `formatStackTrace(): string` method. A subclass can add fields and methods. Its constructor initializes the base with `super(message)`.
+
+```typescript
+class InvalidPort extends Exception {
+    port: i32;
+
+    constructor(port: i32) {
+        super("Port must be between 1 and 65535");
+        this.port = port;
+    }
+}
+
+function validatePort(port: i32): void throws InvalidPort {
+    if (port < 1 || port > 65535) throw new InvalidPort(port);
+}
+
+function main(): void {
+    try {
+        validatePort(70000);
+    } catch (error: InvalidPort) {
+        print(`${error.message}: ${error.port}`);
+        const trace = error.formatStackTrace();
+        if (trace.length > 0) print(trace);
+    }
+}
+```
+
+- A synchronous function or method declares exceptions it can propagate after its result type, using `throws Type1, Type2`. Each listed type must be `Exception` or a subclass. A declared type covers its subclasses. At a direct call, the compiler checks every declared exception. A `throw` is checked using the operand's static type.
+- Every checked exception must be covered by an enclosing catch or the current function's `throws` clause. A typed catch covers its type and all subclasses. A narrower catch can handle matching objects at runtime, but it does not discharge a broader declaration. The entry function `main` cannot declare `throws`, so all exceptions reaching it must be handled.
+- Each `try { ... }` has one `catch (name: Type) { ... }` or `catch (name) { ... }`. Omitting the type catches all `Exception` values. At runtime the innermost matching catch receives the exception according to its concrete class. The catch applies to the try body. Use nested try blocks to handle multiple cases or to catch errors thrown by a handler.
+- `throw` consumes an owned exception. Throw a fresh object with `throw new Type(...);` or transfer a named owner with `throw move error;`. The catch binding owns the original object, so a typed handler can read subclass fields. Rethrowing preserves the concrete class, payload and existing trace. Crossing a scope on an exceptional path destroys live local owners and releases guards as on other scope exits.
+- Checked exception constructs and calls that declare `throws` require synchronous execution and the ambient memory domain. A throwing function must be called directly. Constructors, `pure` functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause in v0.8.0.
+
+For a call with a `throws` clause inside an owned-value initializer such as a constructor argument, bind the call result first, then construct the value.
+
+### 5.2 Exception stack traces
+
+The compiler emits source-located frames along checked exception paths. The trace starts at the original throw and records call sites crossed during propagation, including the call whose exception is caught. Frames show the Paper function and source file, line and column. The trace is collected by the generated code, so it remains available in optimized native builds without a native debugger.
+
+`formatStackTrace()` returns an owned string. Pass `--no-stack-trace` to `paper build` or `paper run` to disable frame collection. The method then returns an empty string while exception matching, ownership and cleanup retain their ordinary behavior. See the [complete exception example](../examples/exceptions.paper).
 
 ## 6. Effects and asynchronous execution
 
@@ -409,6 +476,8 @@ Effects are not authorization tokens. An effect-free function with capture data 
 An async function lowers to a state machine with owned frame fields for values that survive suspension. The type checker rejects captures and live accesses that cannot safely cross suspension or change of thread; scoped local tasks may permit additional accesses when exclusivity is proven. Awaiting a value does not imply moving to a different operating-system thread. Futures/tasks own unfinished work and their cancellation policy must be defined, including dropping active frames exactly once. Structured concurrency is preferred: task scopes join or cancel children before captured state can disappear. An explicitly detached task must own its transferable inputs and cannot borrow enclosing locals.
 
 Scheduling, timers, event loops and I/O executors are replaceable runtime/library services. The language only requires the async semantic contract used by that program; a target without an executor cannot link code requiring it rather than quietly reinterpret semantics.
+
+Implemented since v0.6.0. Inside an async function, the unsafe intrinsic `externalTask(operation: usize): Promise<usize>` adopts a fresh native operation described by the [external operation ABI](../runtime/external.h). The returned promise is linear. The native package defines the result's meaning and cleanup. The executor drives one shared event source for pending external operations, limits its wait to the nearest Paper timer, and wakes it on worker completion. The native driver and its state must outlive the operations that use them.
 
 ### 6.3 Filesystem I/O
 
@@ -486,7 +555,15 @@ Numeric functions are named `read<T>` and `write<T>` for the one-byte types `U8`
 
 `read(maxBytes?)` returns up to the requested number of bytes, or an empty buffer at EOF. For a memory stream, EOF represents exhaustion of its current queue. `write(buffer)` finishes the whole write before returning. Writes and memory initialization copy from the buffer into native storage and check export into the default domain. Read results use the caller's active memory domain. `end()` finishes writes, preserving the read half of TCP and memory streams. Chunk sizes must be between 1 and 16,777,216 bytes.
 
+Implemented since v0.7.0. In async code, `await stream.readAsync(maxBytes?)` reads one chunk on a native I/O worker. An empty chunk from a readable stream marks EOF. `await io.openReadAsync(path)` opens a regular file for reading. A failed open returns a closed stream, which can be detected with `stream.isOpen()`. Cancellation waits for a submitted worker operation to finish and discards its result.
+
 `pipe(source, sink, chunkSize?)` returns `Promise<u64>` and requires an async function. `pipeSync` returns `u64` after blocking on the transfer. Each pipe repeatedly reads at most the chunk size, completes the entire write and then reads again. It ends the sink at EOF and returns the number of bytes transferred. A single reusable buffer is used for the transfer. The asynchronous form holds both endpoints until completion, and cancellation waits for any in-progress chunk before releasing them. When cancellation stops the transfer before EOF, it can leave a partially transferred stream and the sink stays writable. Streams expose the same operations through instances, including `source.pipe(sink)`. Native stream operations infer `io`, and asynchronous pipes also infer `async`.
+
+### 6.11 Time and delays
+
+`std:time` and `std` export `Time`, `Instant` and `Duration`. `Time.now()` samples a monotonic clock. `Time.elapsed(start)` measures from an earlier instant to now, and `Time.between(start, end)` subtracts two instants without sampling the clock. Duration constructors take a `u64` count in nanoseconds, milliseconds or seconds.
+
+Implemented since v0.4.0. `Time.sleepSync(duration: Duration): void` blocks the calling thread. Use `Duration.fromMilliseconds(ms)` or `Duration.fromNanoseconds(ns)` for the requested unit. In an async function, `await Time.sleep(ms)` takes milliseconds as a `u64` and consumes a cancellable `Promise<void>`. Other runnable tasks can progress during the wait. Zero is valid for both waits. Timer resolution and scheduling can delay resumption.
 
 ## 7. Programmable memory domains
 
@@ -812,13 +889,17 @@ unsafe {
 
 On an MMIO/embedded target, physical address access is available only through target-specific primitives and appropriate hardware rules; host virtual addresses are not interchangeable with physical locations. Foreign C ABI calls require explicit ownership conventions for borrowed/owned inputs, callbacks and return values, allocator pairing, nullability and thread guarantees. Untrusted plugins are not automatically sandboxed. Compiler/runtime verification and external process isolation are separate mechanisms.
 
+Implemented since v0.6.0. The native driver dynamically loads foreign libraries by default. For `paper build` and `paper run`, `--static-ffi <library> <archive>` links bindings with the matching `extern ... from "library"` directly to symbols from the archive. Other bindings keep their default loading behavior. Use `--link-archive` and `--link-lib` for additional linker inputs. Static linking preserves the same unsafe-call requirements.
+
 An encrypted memory manager can encrypt at rest and restrict plaintext windows; an active calculation normally needs plaintext or specialized hardware/cryptographic computation. Claims about secrecy must consider CPU registers, stack spills, cached pages, debugger/crash dumps, swapping, copies, side channels, keys, authenticated encryption and nonce correctness. Zero-on-release requires a suitable non-elidable clearing primitive and a threat model; it does not erase every historical copy or prove protection against hardware attacks. Manager policy should allow denying export, snapshots, transfer and logging. Secret-bearing objects must not be inadvertently placed in unprotected domains by copy or nested allocations. A validated safe wrapper for a trusted manager is not a proof of cryptographic security.
 
 ## 13. Compiler architecture
 
 ### 13.1 Toolchain decision
 
-The first compiler is a Node.js/TypeScript application. It may use libraries for lexical/parsing infrastructure, diagnostics, graph traversal, CLI, testing and tooling. The initial prototype can parse a strict common subset with the TypeScript Compiler API, then introduce the required grammar extensions using a maintained fork or a dedicated parser. Do not rely on regex substitutions that change tokenization or diagnostics. The TypeScript type checker may assist the supported syntax, but cannot be the authoritative checker for Paper ownership, effects, domain identity, layout and resource locality. Unsupported constructs must be errors. There is no generated Rust or C++ intermediate source; use explicit Paper IR and LLVM IR directly. Node.js is a compiler host, not a dependency of generated native programs.
+The released compiler uses a self-hosted scanner, resolver and checker. It exposes Paper HIR and MIR for inspection and emits C for Clang, which produces LLVM IR, bitcode or native executables. Node.js is used by the bootstrap and test tooling. The distributed compiler runners and generated native programs run without Node.js.
+
+The following pipeline is the original design sketch for a backend that lowers Paper IR directly to LLVM.
 
 ```mermaid
 flowchart TD
@@ -1014,6 +1095,8 @@ Generic functions can be monomorphized over ordinary types and manager contracts
 
 ### 15.1 Initial backend
 
+The shipped backend emits C. The driver invokes Clang to produce LLVM IR or bitcode, or to link a native program with the selected runtime. The direct-LLVM workflow below is a design sketch.
+
 Generate textual LLVM IR (`.ll`) for easy inspection and assemble to LLVM bitcode (`.bc`) with the LLVM tools. This avoids native Node.js bindings in the first compiler. Later the backend can use maintained bindings or other suitable LLVM frontend APIs, provided the same verified Paper IR is the input. No intermediate Rust/C++ source is necessary. A tiny example (unchecked modular integer addition at LLVM level; a safe checked Paper addition may require overflow checks):
 
 ```llvm
@@ -1064,7 +1147,7 @@ The runtime/manager reports allocation failure, invalid manager/version, capacit
 
 ## 17. Modules, packages and tooling
 
-Use an explicit static module graph and package metadata. Proposed compiler CLI (not implemented):
+Use an explicit static module graph and package metadata. The released compiler supports:
 
 ```bash
 paper check src/main.paper
@@ -1072,10 +1155,9 @@ paper emit-ir src/main.paper --stage mir
 paper build src/main.paper --emit llvm-bc
 paper build src/main.paper --target x86_64-unknown-linux-gnu -O2
 paper run src/main.paper
-paper test
 ```
 
-The `.paper` extension, command names and manifest format are provisional. A package manifest should eventually identify compiler compatibility, dependencies, native runtime requirements, target capabilities, manager contracts and external linkage. An interface artifact (provisional `.pmi`) can expose exported types, effects, ownership, domain/access contracts and ABI/schema versions without shipping implementation source. Build caches include compiler/LLVM versions, target, flags and dependency interface hashes. A separate compilation cache cannot ignore manager specialization inputs. Reproducible builds, source maps/debug info, human-readable HIR/MIR/LIR dumps, diagnostics with suggested fixes, formatter and language server are valuable after the grammar stabilizes. Package management should initially reuse the host build ecosystem for compiler dependencies, while compiled Paper libraries use native/static artifacts rather than require npm at runtime.
+Paper source uses the `.paper` extension and Paperclip packages use `paperclip.json`. A proposed interface artifact (`.pmi`) could expose exported types, effects, ownership, domain/access contracts and ABI/schema versions without shipping implementation source. A future separate compilation cache would need to account for compiler versions, target, flags, dependency interfaces and manager specialization inputs.
 
 ### 17.1 Extension methods
 
@@ -1089,6 +1171,24 @@ Built-in members and declared fields take precedence. Imported extensions can sh
 Bare specifiers such as `helper`, `@network/fetch` and `@network/fetch/async` resolve statically. First try a source file relative to the importer, then relative to the nearest enclosing `paperclip.json` or the entry file's directory if no manifest exists. Then search ancestor directories for `paper_modules/`. Scoped names consume their first two path components as the package name. Explicit relative imports search from the importer only. Standard imports retain their own namespace.
 
 In a package manifest, `exports["."]` names the root entry and `exports["./subpath"]` names a public subpath. When `exports` exists, missing entries are errors. Without it, the root uses `main` or `index.paper`, and subpaths resolve as source files within the package. Entry paths must start with `./` and stay inside the package after canonicalization. A manifestless module may be a source file in `paper_modules/` or an `index.paper` inside a package directory. The compiler canonicalizes resolved paths before assigning module identities.
+
+### 17.3 Target-conditional compilation
+
+Implemented since v0.4.0. At module scope, `when (condition) { ... }` selects declarations and imports for the compilation target. A chain can contain `else when` branches and a final `else`. The first matching branch is selected. If none matches, the final `else` is selected when present. Blocks can contain nested `when` declarations.
+
+```typescript
+when (target.os == "win32") {
+    import { platformName } from "./platform_windows";
+} else when (target.arch == "arm64") {
+    import { platformName } from "./platform_arm64";
+} else {
+    import { platformName } from "./platform_other";
+}
+```
+
+A condition compares `target.os` to `"win32"`, `"linux"` or `"darwin"`, or `target.arch` to `"x64"` or `"arm64"`, using `==` or `!=`. It uses the build target, including an explicit `--target` for cross-compilation. Declarations in the chosen branch belong to the enclosing module. All branches must have valid conditions, declaration structure and balanced delimiters. Only the chosen branches participate in import resolution, semantic checks and code generation. No runtime condition is emitted.
+
+Paper v0.8.0 ships native compiler archives for Windows x64, Linux x64 and ARM64, and macOS x64 and ARM64. See the [toolchain and target requirements](../README.md) for native builds and cross-compilation.
 
 ## 18. Implementation roadmap
 
@@ -1153,6 +1253,7 @@ Stages are dependency milestones rather than date promises. Early prototypes of 
 | Manager | Static and dynamic compatible dispatch | Incompatible capabilities, missing ABI, stale generation |
 | Relocation | Unpinned data moves, pinned access remains valid | Evict during active lease, pointer escape, concurrent reclaim |
 | Async | Owned frame/cancellation cleanup | Borrow across prohibited suspension, invalid task capture |
+| Checked exceptions | Catch a subclass and read its fields, propagate with cleanup, build with and without traces | Uncovered exception, `throws` on `main`, invalid throw or catch type |
 | Threading | Bounded channel move, synchronized shared object | Unapproved local resource send, conflicting shared mutation |
 | Snapshot | Valid round-trip and resource resume | Malformed data, transient handle present, unsupported schema |
 | Persistence | Durable acknowledged commit and recovery | Interrupted write, full disk, corrupted journal |
@@ -1194,7 +1295,7 @@ The following are deliberately not silently fixed by this draft. Resolve them in
 | Arithmetic | Checked integer failures, explicit wrapping/saturation, float environment |
 | Domain tracking | Static generative identity versus runtime identity checks; precise cross-domain scoped access |
 | Manager ABI | Handle layout, capability metadata, dynamic dispatch, typed field and bulk lease representation |
-| Failure | Result/error ABI, allocation failure, panic and optional exception/unwind semantics |
+| Failure | Result/error ABI, allocation failure policy, exception handling across suspension |
 | Effects | Explicit syntax for sets, polymorphic summaries, locality and effect interaction with generic managers |
 | Async | Executor integration, cancellation, structured scopes, lease/lock restrictions across suspension |
 | Persistence | Canonical type/schema IDs, snapshot encoding, migration adapters, identity and atomic commit semantics |

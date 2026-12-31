@@ -97,11 +97,11 @@ jobs:
           node bootstrap.mjs --target "$TARGET" ../paper-lang
           node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
 
-      - name: Verify async callbacks and native linking
+      - name: Verify async callbacks, native linking and JSON
         if: matrix.platform == 'linux-x64'
         env:
           PAPER_AR: /usr/bin/ar
-        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/exceptions.test.mjs
+        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/exceptions.test.mjs tests/json.test.mjs
 
       - name: Upload the portable compiler seed
         if: matrix.platform == 'linux-x64'
@@ -288,7 +288,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Paperclip-lang/paperclip
-          ref: 266c37e85ea977936e75b389fb7abe281bfd8115
+          ref: c1d8ffed9909da357aac92044e343bef7f7605af
           path: paperclip
           persist-credentials: false
       - name: Check out the Paperclip CLI dependency

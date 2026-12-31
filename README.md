@@ -57,6 +57,40 @@ On macOS, use Apple Clang and the macOS SDK. The minimum deployment target is ma
 
 To package a standalone ARM64 build, run `node scripts/package-release.mjs <target> ../paperclip-paper/runner/main.paper` with the matching runner sources. The resulting archive contains the native runner and compiler and uses Clang at runtime.
 
+## Checked exceptions
+
+Run [`examples/exceptions.paper`](examples/exceptions.paper) to see a custom exception with additional fields, propagation through `throws` and a typed catch. Pass `--no-stack-trace` to print only the error message.
+
+Synchronous Paper functions can use `try`, `catch` and `throw`. A function lists exceptions it can propagate after its result type, such as `throws ConfigException, NetworkException`. Every checked exception must match an enclosing catch or the function's `throws` declaration. The entry function must catch all exceptions. A catch with no type annotation catches `Exception` and its subclasses.
+
+```typescript
+class ConfigException extends Exception {
+    path: string;
+
+    constructor(path: string) {
+        super("Missing configuration");
+        this.path = copy path;
+    }
+}
+
+function load(path: string): void throws ConfigException {
+    throw new ConfigException(path);
+}
+
+function main(): void {
+    try {
+        load("app.json");
+    } catch (error: ConfigException) {
+        print(error.path);
+        print(error.formatStackTrace());
+    }
+}
+```
+
+`throw` consumes an owned exception. Use `throw move error` to rethrow a caught value, preserving its concrete type, fields and original trace. Scope cleanup runs while an exception propagates, including object destruction and lock release. `formatStackTrace()` returns an owned string with source locations from the throw through the propagation path. Build or run with `--no-stack-trace` to keep exception handling and return an empty trace.
+
+The synchronous implementation supports direct throwing calls in the ambient memory domain. Evaluate throwing constructor arguments and managed aggregate elements into local variables before constructing the value. Native failures and existing runtime traps retain their current behavior. Async and thread entry points, throwing constructors, throwing callable values and `finally` are outside the first version.
+
 ## Implemented language
 
 - Relative modules with named exports and import aliases. Functions and calls, recursion with explicit recursive signatures, and return type inference for nonrecursive functions.

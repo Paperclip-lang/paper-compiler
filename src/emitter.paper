@@ -13,16 +13,19 @@ import { emitJsonShapes } from "./json_emit";
 import { threadScaffold, emitJoin, emitShared, emitAtomic } from "./sync_emit";
 import { inAsyncBody, emitChannel, awaitResult, asyncDropCallback, asyncScaffold, asyncMain } from "./async_emit";
 import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } from "./domains";
-import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount } from "./platform";
+import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount,
+         exceptionTraces, startDiagnostic, endDiagnostic } from "./platform";
 import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken, digit } from "./lexer";
 import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, contractMethod, interfaceType, functionValueType, closureType, scopedClosure, functionClosure, firstCapture, lastCapture, nextCapture, previousCapture, captureType, captureMode, callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
-import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
+import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited } from "./expressions";
 import { objectType } from "./symbols";
+import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow } from "./symbols";
+import { owner, localName, dropSlots } from "./scope";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -72,6 +75,133 @@ function cClassField(ty: i32, field: i32): void {
         for (let owner = ty; owner != declared; owner = baseClass(owner)) output("p_base.");
     }
     cField(field);
+}
+
+function exceptionField(index: i32): void { cField(fieldAt(exceptionBase(), index)); }
+
+function exceptionCleanup(floor: i32): void {
+    dropSlots(floor);
+    for (let row = size(8); row > floor; row--) {
+        if (owner(row)) dropFlow(localType(row), localId(row), localName(row));
+        if (guardMode(row) != 0) effectFlow(4, localName(row));
+    }
+}
+
+function catches(handler: i32, ty: i32): bool {
+    for (let item = handler; item != 0; item = word(35, item, 0)) {
+        if (exceptionSubtype(ty, word(35, item, 1))) return true;
+    }
+    return false;
+}
+
+function checkThrow(ty: i32, token: i32): void {
+    if (catches(word(0, 20, 3), ty) || allowsThrow(state(2), ty)) return;
+    startDiagnostic(tokenFile(token), tokenStart(token));
+    output("checked exception ");
+    outputToken(aggregateName(ty));
+    output(" must be caught or declared with throws");
+    endDiagnostic();
+}
+
+function mayCatch(first: i32, handler: i32, ty: i32): bool {
+    const target = word(35, handler, 1);
+    let matched = ty;
+    if (!exceptionSubtype(ty, target)) {
+        if (!exceptionSubtype(target, ty)) return false;
+        matched = target;
+    }
+    for (let item = first; item != handler; item = word(35, item, 0)) {
+        if (exceptionSubtype(matched, word(35, item, 1))) return false;
+    }
+    return true;
+}
+
+function exceptionSite(token: i32): void {
+    output(",\"");
+    outputToken(functionName(state(2)));
+    output("\",");
+    cSite(token);
+    output(");");
+}
+
+function routeException(prefix: string, id: i32, fn: i32, thrown: i32): void {
+    let remaining = false;
+    const first = word(0, 20, 3);
+    if (thrown != 0) remaining = !catches(first, thrown);
+    for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
+        if (!catches(first, thrownType(row))) remaining = true;
+    }
+    for (let handler = first; handler != 0; handler = word(35, handler, 0)) {
+        const ty = word(35, handler, 1);
+        let matches = thrown != 0 && mayCatch(first, handler, thrown);
+        for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
+            if (mayCatch(first, handler, thrownType(row))) matches = true;
+        }
+        if (!matches) continue;
+        store(35, handler, 4, 1);
+        output("if(P_exception_is(");
+        variable(prefix, id);
+        output("->");
+        exceptionField(2);
+        output(",");
+        outputNumber(ty);
+        output(")){");
+        variable("p_caught", handler);
+        output("=");
+        variable(prefix, id);
+        output(";goto ");
+        variable("p_catch", handler);
+        output(";}");
+        const handled = flowBlock();
+        const rest = flowBlock();
+        flowExceptionBranch(handled, rest, ty);
+        selectFlow(handled);
+        exceptionCleanup(word(35, handler, 3));
+        flowJump(word(35, handler, 2));
+        selectFlow(rest);
+    }
+    if (remaining) {
+        output("*p_error=");
+        variable(prefix, id);
+        output(";return");
+        if (state(8) > 0) {
+            output(" (");
+            cType(state(8));
+            output("){0}");
+        }
+        output(";");
+        exceptionCleanup(state(7));
+        flowRaise();
+    } else output("__builtin_unreachable();");
+    selectFlow(0);
+}
+
+export function emitThrow(node: i32, token: i32): void {
+    const ty = nodeType(node);
+    checkThrow(ty, token);
+    output("{P_exception *");
+    variable("p_raised", token);
+    output("=(P_exception *)");
+    fullExpr(node, false);
+    output(";");
+    output("if(!");
+    variable("p_raised", token);
+    output("->");
+    exceptionField(2);
+    output(")");
+    variable("p_raised", token);
+    output("->");
+    exceptionField(2);
+    output("=");
+    outputNumber(ty);
+    output(";");
+    if (exceptionTraces()) {
+        output("P_exception_start(");
+        variable("p_raised", token);
+        exceptionSite(token);
+    }
+    routeException("p_raised", token, 0, ty);
+    output("}\n");
 }
 
 export function slotName(row: i32): void {
@@ -907,6 +1037,15 @@ function cCall(node: i32): void {
     const named = nodeKind(node) == 9 || constructing;
     let fn = nodeA(node);
     const args = nodeB(node);
+    const guarded = exceptionBase() != 0 && (named || indirect);
+    const fallible = named && firstThrown(fn) != 0;
+    if (fallible) {
+        const token = nodeToken(node);
+        if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
+        if (ambientDomain() != 0) tokenError(token, "throwing calls require the ambient memory domain");
+        if (word(0, 20, 5) != 0) tokenError(token, "bind the throwing call result before constructing an owned value");
+        for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) checkThrow(thrownType(row), token);
+    }
     let signature = 0;
     let input = 0;
     let calleeLoan = 0;
@@ -925,11 +1064,16 @@ function cCall(node: i32): void {
         output(";");
     }
     let index = 0;
+    const previousConstruction = word(0, 20, 5);
+    if (constructing) store(0, 20, 5, previousConstruction + 1);
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         const borrows = borrowsArgument(node, index, arg);
         cType(nodeType(arg));
         output(" ");
         variable("p_arg", arg);
+        if (guarded && !borrows && managed(nodeType(arg)) && !(constructing && index == 0)) {
+            cleanupAttribute(nodeType(arg));
+        }
         output("=");
         let loan = 0;
         if (borrows) {
@@ -944,6 +1088,7 @@ function cCall(node: i32): void {
         input = callableNext(input);
         index++;
     }
+    store(0, 20, 5, previousConstruction);
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         keepFlow(word(9, arg, 8), nodeToken(node));
         keepClosure(arg, nodeToken(node));
@@ -1031,6 +1176,17 @@ function cCall(node: i32): void {
     const isClock = nodeKind(node) == 18;
     const spawns = nodeKind(node) == 34;
     if ((named || spawns) && fn > 0) callFlow(fn, effectDomain(ambientDomain()), nodeToken(node));
+    if (fallible) {
+        output("P_exception *");
+        variable("p_failure", node);
+        output("=NULL;");
+        if (nodeType(node) != 0) {
+            cType(nodeType(node));
+            output(" ");
+            variable("p_call", node);
+            output("=");
+        }
+    }
     if (indirect) {
         indirectCallFlow(node, signature, effectDomain(ambientDomain()), nodeToken(node));
         variable("p_callee", node);
@@ -1066,8 +1222,9 @@ function cCall(node: i32): void {
         if (args != 0) output(",");
     } else if (domainsEnabled() && (indirect || (named && fn > 0))) {
         emitHome(ambientDomain());
-        if (args != 0) output(",");
+        if (args != 0 || fallible) output(",");
     }
+    index = 0;
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
         if (arg != args) output(",");
         else if (named && fn > 0) {
@@ -1078,7 +1235,19 @@ function cCall(node: i32): void {
                 output(")");
             }
         }
+        const take = guarded && !borrowsArgument(node, index, arg) && managed(nodeType(arg)) && !(constructing && index == 0);
+        if (take) {
+            variable("P_take", nodeType(arg));
+            output("(&");
+        }
         variable("p_arg", arg);
+        if (take) output(")");
+        index++;
+    }
+    if (fallible) {
+        if (args != 0) output(",");
+        output("&");
+        variable("p_failure", node);
     }
     if (isClock) {
         if (args != 0) output(",");
@@ -1098,7 +1267,38 @@ function cCall(node: i32): void {
         runtimeSite(nodeToken(node));
     }
     output(");");
+    if (fallible) {
+        output("if(");
+        variable("p_failure", node);
+        output("){");
+        if (exceptionTraces()) {
+            output("P_exception_frame(");
+            variable("p_failure", node);
+            exceptionSite(nodeToken(node));
+        }
+        const failed = flowBlock();
+        const continued = flowBlock();
+        flowExceptionBranch(failed, continued, 0);
+        selectFlow(failed);
+        routeException("p_failure", node, fn, 0);
+        selectFlow(continued);
+        output("}");
+        if (nodeType(node) == 0) output("(void)0;");
+        else {
+            variable("p_call", node);
+            output(";");
+        }
+    }
     if (constructing) {
+        if (exceptionSubtype(nodeType(node), exceptionBase())) {
+            output("((P_exception *)");
+            variable("p_arg", args);
+            output(")->");
+            exceptionField(2);
+            output("=");
+            outputNumber(nodeType(node));
+            output(";");
+        }
         variable("p_arg", args);
         output(";");
     }
@@ -1588,6 +1788,8 @@ export function emitExpr(node: i32): void {
         cSite(token);
         output(");})");
     } else if (kind == 13 || kind == 20) {
+        const previousConstruction = word(0, 20, 5);
+        if (managed(ty)) store(0, 20, 5, previousConstruction + 1);
         output("({");
         cType(ty);
         output(" ");
@@ -1662,6 +1864,7 @@ export function emitExpr(node: i32): void {
         }
         variable("p_agg", node);
         output(";})");
+        store(0, 20, 5, previousConstruction);
     } else if (kind == 23) {
         output("({uint64_t p_budget=");
         if (nodeA(node) == 0) output("0");
@@ -2164,6 +2367,31 @@ function closureOwnership(ty: i32): void {
     takeAndCleanup(ty);
 }
 
+function exceptionOwnership(ty: i32, copying: bool): void {
+    if (!exceptionSubtype(ty, exceptionBase())) return;
+    output("switch(((P_exception *)value)->");
+    exceptionField(2);
+    output("){");
+    for (let child = 15; child <= size(6) + 14; child++) {
+        if (child == ty || !exceptionSubtype(child, ty)) continue;
+        output("case ");
+        outputNumber(child);
+        output(":");
+        if (copying) {
+            output("return (");
+            cType(ty);
+            output(")");
+            variable("P_copy", child);
+        } else variable("P_drop", child);
+        output("((");
+        cType(child);
+        output(")value");
+        if (copying) output(",home,at);");
+        else output(");return;");
+    }
+    output("default:break;}");
+}
+
 function ownershipBodies(ty: i32): void {
     if (socketRecord(ty) || ioRecord(ty) || childStreamRecord(ty)) {
         ownershipSignature(ty, 0);
@@ -2180,6 +2408,7 @@ function ownershipBodies(ty: i32): void {
     const dynamic = aggregateKind(ty) == 4;
     ownershipSignature(ty, 0);
     output("{if(!value)return;");
+    exceptionOwnership(ty, false);
     if (dynamic) {
         const inner = element(ty);
         if (managed(inner)) {
@@ -2227,6 +2456,7 @@ function ownershipBodies(ty: i32): void {
 
     ownershipSignature(ty, 1);
     output("{if(!value)return NULL;");
+    exceptionOwnership(ty, true);
     if (domainsEnabled()) output("const char *site=P_location(at);paper_domain_export(value,home,site);");
     cType(ty);
     if (domainsEnabled() && dynamic) {
@@ -2362,6 +2592,7 @@ export function declaration(fn: i32): void {
         if (parameterConsumes(param) && !functionAsync(fn)) variable("p_in", i + 1);
         else variable("p_l", i + 1);
     }
+    if (firstThrown(fn) != 0) output(",P_exception **p_error");
     output(")");
 }
 
@@ -2489,6 +2720,25 @@ function emitStaticFields(): void {
     }
 }
 
+function exceptionScaffold(): void {
+    const base = exceptionBase();
+    if (base == 0) return;
+    output("typedef struct ");
+    variable("P_object", base);
+    output(" P_exception;\n#define P_EXCEPTION_TRACE_FIELD ");
+    exceptionField(1);
+    output("\n#include \"exception_target.h\"\nstatic bool P_exception_is(int actual,int target){while(actual){if(actual==target)return true;switch(actual){");
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (!exceptionSubtype(ty, base) || ty == base) continue;
+        output("case ");
+        outputNumber(ty);
+        output(":actual=");
+        outputNumber(baseClass(ty));
+        output(";break;");
+    }
+    output("default:return false;}}return false;}\n");
+}
+
 export function preamble(entry: i32): void {
     selectSection(0);
     if (domainsEnabled()) output("#define P_MEMORY_DOMAINS 1\n");
@@ -2509,6 +2759,7 @@ export function preamble(entry: i32): void {
     if (bytesEnabled()) output("#define P_BYTES 1\n");
     if (ioEnabled()) output("#define P_IO 1\n");
     if (ioAsyncEnabled()) output("#define P_IO_ASYNC 1\n");
+    if (exceptionBase() != 0 && !exceptionTraces()) output("#define P_NO_STACK_TRACE 1\n");
     output("#include \"target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");
@@ -2518,6 +2769,7 @@ export function preamble(entry: i32): void {
         output(";\n");
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, functionName(entry));
+    exceptionScaffold();
     if (jsonEnabled()) emitJsonShapes();
     for (let fn = 1; fn <= size(4); fn++) {
         if (contractMethod(fn)) continue;

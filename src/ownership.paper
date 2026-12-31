@@ -11,7 +11,7 @@ import { exclusiveAccess, callableTarget, callableAccessTarget, callableAccessPa
 export function flowBlock(): i32 {
     if (state(14) == 0) return 0;
     const block = append(10);
-    for (let column = 0; column < 12; column++) store(10, block, column, 0);
+    for (let column = 0; column < 13; column++) store(10, block, column, 0);
     return block;
 }
 
@@ -26,6 +26,16 @@ export function flowBranch(yes: i32, no: i32): void {
 }
 
 export function flowJump(target: i32): void { flowBranch(target, 0); }
+
+export function flowExceptionBranch(yes: i32, no: i32, caught: i32): void {
+    if (state(9) != 0) store(10, state(9), 12, caught + 1);
+    flowBranch(yes, no);
+}
+
+export function flowRaise(): void {
+    if (state(9) != 0) store(10, state(9), 8, 3);
+    selectFlow(0);
+}
 
 export function startFlow(): void {
     resize(10, 0);

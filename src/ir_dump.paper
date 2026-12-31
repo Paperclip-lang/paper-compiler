@@ -17,6 +17,7 @@ import { managerType, managerCode } from "./domains";
 import { hasEffect, orderedEffect, outputEffect } from "./effects";
 import { irStage } from "./ir_records";
 import { objectType } from "./symbols";
+import { firstThrown, nextThrown, thrownType } from "./symbols";
 
 function jsonBool(value: bool): void {
     if (value) output("true");
@@ -265,6 +266,9 @@ function statementKind(kind: i32): string {
     if (kind == 17) return "step";
     if (kind == 18) return "switch";
     if (kind == 19) return "case";
+    if (kind == 21) return "try";
+    if (kind == 22) return "catch";
+    if (kind == 23) return "throw";
     return "default";
 }
 
@@ -425,7 +429,7 @@ function statement(row: i32): void {
     location(word(21, row, 1));
     const a = word(21, row, 5);
     const b = word(21, row, 6);
-    if (kind == 2 || kind == 4 || kind == 10 || kind == 18 || kind == 19) {
+    if (kind == 2 || kind == 4 || kind == 10 || kind == 18 || kind == 19 || kind == 22 || kind == 23) {
         optionalId("value", a);
         optionalId("local", b);
     } else if (kind == 3) {
@@ -558,6 +562,7 @@ function blocks(): void {
         const no = word(10, block, 3);
         if (word(10, block, 8) != 0) {
             if (word(10, block, 8) == 2) output("exit\"");
+            else if (word(10, block, 8) == 3) output("throw\"");
             else output("return\"");
             optionalId("value", word(10, block, 9));
         } else if (word(10, block, 10) != 0) {
@@ -568,6 +573,15 @@ function blocks(): void {
             output("case\"");
             optionalId("selector", word(10, block, 11));
             optionalId("value", word(10, block, 7));
+            optionalId("yes", yes);
+            optionalId("no", no);
+        } else if (word(10, block, 12) != 0) {
+            output("exception.branch\"");
+            const caught = word(10, block, 12) - 1;
+            if (caught != 0) {
+                output(",\"caught\":");
+                dumpType(caught);
+            }
             optionalId("yes", yes);
             optionalId("no", no);
         } else if (no != 0) {
@@ -605,6 +619,14 @@ function signature(fn: i32): void {
     location(functionName(fn));
     output(",\"result\":");
     dumpType(functionResult(fn));
+    if (firstThrown(fn) != 0) {
+        output(",\"throws\":[");
+        for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
+            if (row != firstThrown(fn)) output(",");
+            dumpType(thrownType(row));
+        }
+        output("]");
+    }
     output(",\"exported\":");
     jsonBool(word(4, fn, 2) != 0);
     output(",\"pure\":");

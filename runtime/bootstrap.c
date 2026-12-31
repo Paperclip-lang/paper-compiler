@@ -15,7 +15,7 @@
 #include <windows.h>
 #endif
 
-enum { LIMIT_FILES = 256, LIMIT_TABLES = 33, TABLE_WIDTH = 16, LIMIT_ROWS = 1000000 };
+enum { LIMIT_FILES = 256, LIMIT_TABLES = 36, TABLE_WIDTH = 16, LIMIT_ROWS = 1000000 };
 typedef struct { char *path; unsigned char *data; size_t length; } Source;
 typedef struct { int32_t *data; size_t rows; } Table;
 static Source sources[LIMIT_FILES];
@@ -452,6 +452,30 @@ int32_t paper_open_import(int32_t file, int32_t start, int32_t end) {
 }
 
 int32_t paper_file_count(void) { return file_count; }
+
+int32_t paper_exception_module(void) {
+    static char path[] = "<Exception>";
+    static unsigned char source[] =
+        "class Exception {\n"
+        "  message: string;\n"
+        "  private trace: string;\n"
+        "  private exceptionTypeId: i32;\n"
+        "  constructor(message: string) {\n"
+        "    this.message = copy message;\n"
+        "    this.trace = \"\";\n"
+        "    this.exceptionTypeId = 0;\n"
+        "  }\n"
+        "  formatStackTrace(): string { return copy this.trace; }\n"
+        "}\n";
+    if (file_count == LIMIT_FILES) die("too many source modules");
+    sources[file_count] = (Source){path, source, sizeof(source) - 1};
+    return file_count++;
+}
+
+int32_t paper_exception_traces(void) {
+    const char *setting = getenv("PAPER_BOOT_STACK_TRACE");
+    return !setting || strcmp(setting, "0") != 0;
+}
 
 int32_t paper_source_byte(int32_t file, int32_t position) {
     Source *source = find_source(file);

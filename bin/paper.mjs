@@ -17,6 +17,7 @@ const usage = [
   "  paper build <source.paper> [-O0|-O2] [--emit native|c|llvm-ir|llvm-bc] [-o output] [--target triple]",
   "  paper emit-ir <source.paper> [--stage hir|mir|c|llvm] [-O0|-O2] [--target triple]",
   "  Native link options: --static-ffi library archive, --link-archive archive, --link-lib name",
+  "  --no-stack-trace  Return empty exception stack traces",
 ].join("\n");
 
 function archivePath(value) {
@@ -36,7 +37,7 @@ function options(args) {
     throw new Error("expected a .paper file");
   }
   const opts = { command, source, target: compilerTarget, opt: "-O0", format: "native", stage: "llvm", args: [],
-    staticFfi: new Map(), link: [] };
+    staticFfi: new Map(), link: [], stackTrace: true };
   const canLink = command === "build" || command === "run";
   while (flags.length) {
     const flag = flags.shift();
@@ -45,6 +46,7 @@ function options(args) {
       break;
     }
     if (flag === "-O0" || flag === "-O2") opts.opt = flag;
+    else if (flag === "--no-stack-trace") opts.stackTrace = false;
     else if (flag === "-o" && command === "build" && flags.length) opts.output = resolve(flags.shift());
     else if (flag === "--emit" && command === "build" && flags.length) opts.format = flags.shift();
     else if (flag === "--stage" && command === "emit-ir" && flags.length) opts.stage = flags.shift();
@@ -164,7 +166,7 @@ function paper(args) {
   const compiler = join(build, "stage2" + executableSuffix(compilerTarget));
   if (!existsSync(compiler)) throw new Error("run node bootstrap.mjs before using the Paper compiler");
   const compile = extras => compilerRun(compiler, compilerTarget, opts.source,
-    { cwd: build, outputTarget: opts.target, ...extras });
+    { cwd: build, outputTarget: opts.target, stackTrace: opts.stackTrace, ...extras });
   if (opts.stage === "hir" || opts.stage === "mir") return compile({ stage: opts.stage });
 
   const work = mkdtempSync(join(build, ".paper."));

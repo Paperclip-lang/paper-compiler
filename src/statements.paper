@@ -7,13 +7,15 @@ import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain }
 import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText, tokenKind } from "./lexer";
-import { cursor, seek, currentFile, setFile, at, next, accept, need, name } from "./cursor";
+import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced } from "./cursor";
 import { contractMethod, scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
 import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowExit, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
 import { callBaseConstructor, constructorField, assignEnvironment, expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
 import { fullExpr, returnExpr, initializeField, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
+import { exceptionBase, exceptionSubtype } from "./symbols";
+import { emitThrow } from "./emitter";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -94,6 +96,10 @@ function binding(mutable: bool, canAwait: bool): void {
     }
     if (init != 0) {
         if (inAsyncBody()) slotName(row);
+        else if (exceptionBase() != 0 && owned && managed(ty)) {
+            output("={0};");
+            slotName(row);
+        }
         output("=");
         fullExpr(init, false);
         if (borrowedFrom != 0) bindAlias(row, borrowedFrom, token);
@@ -668,8 +674,95 @@ function switchStatement(token: i32): bool {
     return defaultToken == 0 || falls || hasBreak;
 }
 
+function requireExceptionContext(token: i32): void {
+    if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
+    if (ambientDomain() != 0) tokenError(token, "exception handling requires the ambient memory domain");
+}
+
+function tryStatement(token: i32): bool {
+    requireExceptionContext(token);
+    const bodyToken = cursor();
+    balanced("{", "}");
+    const handler = need("catch");
+    need("(");
+    const binding = name();
+    let ty = exceptionBase();
+    if (accept(":")) ty = readType(false);
+    if (!exceptionSubtype(ty, exceptionBase())) tokenError(binding, "catch requires an Exception type");
+    need(")");
+    const catchBody = cursor();
+    const parent = beginStatement(21, token);
+    const outer = word(0, 20, 3);
+    const floor = size(8);
+    const caught = flowBlock();
+    const end = flowBlock();
+    store(35, handler, 0, outer);
+    store(35, handler, 1, ty);
+    store(35, handler, 2, caught);
+    store(35, handler, 3, floor);
+    store(35, handler, 4, 0);
+    store(0, 20, 3, handler);
+    output("{P_exception *");
+    variable("p_caught", handler);
+    output("=NULL;\n");
+    seek(bodyToken);
+    const bodyFalls = block(false);
+    store(0, 20, 3, outer);
+    if (bodyFalls) flowJump(end);
+    output("goto ");
+    variable("p_try_end", handler);
+    output(";\n");
+    variable("p_catch", handler);
+    output(":;{");
+    selectFlow(caught);
+    const handlerRecord = beginStatement(22, handler);
+    const row = declareLocal(binding, ty, false, floor);
+    markInitialized(row, binding);
+    markOwner(row);
+    setLocalDomain(row, ambientDomain());
+    recordIrLocal(row);
+    statementData(0, localId(row), 0);
+    cType(ty);
+    output(" ");
+    slotName(row);
+    cleanupAttribute(ty);
+    output("=(");
+    cType(ty);
+    output(")");
+    variable("p_caught", handler);
+    output(";\n");
+    seek(catchBody);
+    const catchFalls = blockFrom(false, floor);
+    dropScope(floor);
+    resize(8, floor);
+    if (catchFalls) flowJump(end);
+    endStatement(handlerRecord);
+    output("}\n");
+    variable("p_try_end", handler);
+    output(":;}\n");
+    selectFlow(end);
+    endStatement(parent);
+    return bodyFalls || (word(35, handler, 4) != 0 && catchFalls);
+}
+
 function statement(): bool {
     if (at("{")) return block(false);
+    if (at("try")) return tryStatement(next());
+    if (at("throw")) {
+        const token = next();
+        requireExceptionContext(token);
+        const parent = beginStatement(23, token);
+        const value = expression(-1);
+        if (!exceptionSubtype(nodeType(value), exceptionBase())) tokenError(nodeToken(value), "throw requires an Exception value");
+        requireOwned(value);
+        requireDomain(value, 0);
+        need(";");
+        statementData(value, 0, 0);
+        statementFlow(23, value, 0, token);
+        emitThrow(value, token);
+        endStatement(parent);
+        return false;
+    }
     if (at("lock")) return lockStatement(next());
     if (at("unsafe")) {
         const parent = beginStatement(11, next());
@@ -812,6 +905,10 @@ function arrowBody(fn: i32): void {
 
 function compileFunction(fn: i32, inferResult: bool): void {
     const priorDomain = ambientDomain();
+    const priorHandler = word(0, 20, 3);
+    const priorConstruction = word(0, 20, 5);
+    store(0, 20, 3, 0);
+    store(0, 20, 5, 0);
     const priorAwait = word(0, 3, 1);
     const priorLabel = word(0, 3, 2);
     const priorSwitch = word(0, 8, 1);
@@ -908,6 +1005,8 @@ function compileFunction(fn: i32, inferResult: bool): void {
     setState(8, priorResult);
     selectFlow(priorFlow);
     selectDomain(priorDomain);
+    store(0, 20, 3, priorHandler);
+    store(0, 20, 5, priorConstruction);
     store(0, 3, 1, priorAwait);
     store(0, 3, 2, priorLabel);
     store(0, 4, 2, priorGuards);

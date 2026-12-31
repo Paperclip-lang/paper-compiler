@@ -7,8 +7,8 @@ import { processMember } from "./process";
 import { pathMethod } from "./path";
 import { fsMethod, fsFieldName, fsRecord, ensureFsStats, fsStats } from "./fs";
 import { ensureJsonTypes, jsonValueType, jsonResultType, jsonRecord, jsonFieldName } from "./json";
-import { managerType, managerKind, counterKind } from "./domains";
-import { word, store, fileCount, openImport, compilationTarget } from "./platform";
+import { managerType, managerKind, counterKind, enableDomains } from "./domains";
+import { word, store, fileCount, openImport, compilationTarget, exceptionModule } from "./platform";
 import { append, size, state } from "./table";
 import { lex, tokenKind, tokenByte, tokenText, stringToken, tokenError, tokenStart, tokenEnd, firstToken, sameToken, digit } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced, closingToken } from "./cursor";
@@ -457,9 +457,34 @@ export function standardNamespace(file: i32, token: i32): i32 {
     return word(3, alias, 4);
 }
 
+export function exceptionBase(): i32 { return word(0, 20, 0); }
+
+export function exceptionSubtype(ty: i32, parent: i32): bool {
+    if (parent == 0 || aggregateKind(ty) != 3) return false;
+    for (let item = ty; item >= 15; item = baseClass(item)) {
+        if (item == parent) return true;
+    }
+    return false;
+}
+
+export function firstThrown(fn: i32): i32 {
+    if (fn <= 0) return 0;
+    return word(33, fn, 0);
+}
+export function nextThrown(row: i32): i32 { return word(34, row, 1); }
+export function thrownType(row: i32): i32 { return word(34, row, 0); }
+
+export function allowsThrow(fn: i32, ty: i32): bool {
+    for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
+        if (exceptionSubtype(ty, thrownType(row))) return true;
+    }
+    return false;
+}
+
 export function findType(file: i32, token: i32): i32 {
     const item = directType(file, token, false);
     if (item != 0) return item;
+    if (tokenText(token, "Exception")) return exceptionBase();
     const alias = importAlias(file, token);
     if (alias == 0) return 0;
     if (word(3, alias, 1) < 0) {
@@ -487,6 +512,9 @@ function reserved(token: i32): bool {
 }
 
 function checkName(file: i32, token: i32, allowImport: bool): void {
+    if (tokenText(token, "Exception") && (exceptionBase() == 0 || file != word(0, 20, 1))) {
+        tokenError(token, "Exception is a built-in type");
+    }
     if (reserved(token) || directFunction(file, token, false) != 0 || directType(file, token, false) != 0 ||
         (!allowImport && importAlias(file, token) != 0)) tokenError(token, "duplicate or reserved declaration");
 }
@@ -837,6 +865,20 @@ export function collectModules(): void {
         collect(false, true, target);
         file++;
     }
+    for (let token = 1; token <= size(1); token++) {
+        if (tokenKind(token) != 1) continue;
+        if (tokenText(token, "Exception") || tokenText(token, "try") || tokenText(token, "throw") || tokenText(token, "throws")) {
+            const builtinFile = exceptionModule();
+            enableDomains();
+            store(0, 20, 0, size(6) + 15);
+            store(0, 20, 1, builtinFile);
+            lex(builtinFile);
+            seek(firstToken(builtinFile));
+            setFile(builtinFile);
+            collect(false, true, target);
+            break;
+        }
+    }
     for (let row = 1; row <= size(3); row++) {
         const imported = word(3, row, 2);
         const mod = word(3, row, 1);
@@ -932,6 +974,7 @@ export function exclusiveAccess(mode: i32): bool {
 }
 
 export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
+    if (firstThrown(fn) != 0) tokenError(token, "throwing functions must be called directly");
     const cached = word(25, fn, 2);
     if (cached != 0) return cached;
     if (functionThread(fn) || libraryName(fn) != 0) {
@@ -1334,6 +1377,24 @@ function readSignature(id: i32): void {
     if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     store(4, id, 4, result);
+    if (accept("throws")) {
+        const token = cursor();
+        if (functionAsync(id) || functionThread(id) || functionPure(id) || libraryName(id) != 0 || contractMethod(id)) {
+            tokenError(token, "throws requires a synchronous Paper function or method");
+        }
+        while (true) {
+            const typeToken = cursor();
+            const ty = readType(false);
+            if (!exceptionSubtype(ty, exceptionBase())) tokenError(typeToken, "throws requires an Exception type");
+            if (allowsThrow(id, ty)) tokenError(typeToken, "redundant exception in throws");
+            const row = word(0, 20, 2) + 1;
+            store(0, 20, 2, row);
+            store(34, row, 0, ty);
+            store(34, row, 1, firstThrown(id));
+            store(33, id, 0, row);
+            if (!accept(",")) break;
+        }
+    }
     if (contractMethod(id)) {
         if (result < 0) tokenError(functionName(id), "interface methods require an explicit return type");
         need(";");
@@ -1446,6 +1507,9 @@ export function resolveSignatures(): void {
 }
 
 function checkMethodContract(actual: i32, required: i32, token: i32): void {
+    for (let row = firstThrown(actual); row != 0; row = nextThrown(row)) {
+        if (!allowsThrow(required, thrownType(row))) tokenError(token, "method throws an exception outside the inherited contract");
+    }
     if (functionResult(actual) != functionResult(required)) tokenError(token, "method return type differs from inherited signature");
     let start = 1;
     if (staticMethod(actual)) start = 0;
@@ -1495,6 +1559,7 @@ export function validateMethodContracts(): void {
 export function entryFunction(): i32 {
     for (let id = 1; id <= size(4); id++) {
         if (!anonymousFunction(id) && methodClass(id) == 0 && functionFile(id) == 0 && tokenText(functionName(id), "main")) {
+            if (firstThrown(id) != 0) tokenError(functionName(id), "main must catch every exception");
             const result = functionResult(id);
             if (arity(id) != 0 || (result != 0 && result != 4) || libraryName(id) != 0) {
                 tokenError(functionName(id), "main must take no parameters and return void or i32");

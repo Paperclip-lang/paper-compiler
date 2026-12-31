@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const cli = fileURLToPath(new URL("../bin/paper.mjs", import.meta.url));
+
+function project(t, body) {
+  const dir = mkdtempSync(join(tmpdir(), "paper-exceptions-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "main.paper");
+  writeFileSync(file, body);
+  return (command, ...args) => {
+    const result = spawnSync(process.execPath, [cli, command, file, ...args], {
+      cwd: dir, encoding: "utf8", timeout: 30_000,
+    });
+    if (result.error) throw result.error;
+    result.stdout = result.stdout.replaceAll("\r\n", "\n");
+    return result;
+  };
+}
+
+test("propagates a custom exception through synchronous calls and can omit its stack trace", t => {
+  const paper = project(t, `
+    class ConfigException extends Exception {
+      path: string;
+      constructor(path: string) {
+        super("missing config");
+        this.path = copy path;
+      }
+    }
+    function load(): i32 throws ConfigException { throw new ConfigException("app.json"); }
+    function start(): void throws Exception { print(load()); }
+    function main(): void {
+      try {
+        start();
+        print("unreachable");
+      } catch (error: Exception) {
+        print(error.message);
+        const trace = error.formatStackTrace();
+        print(trace.length == 0);
+        if (trace.length > 0) print(trace);
+      }
+      try { load(); } catch (error: ConfigException) { print(error.path); }
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^missing config\nfalse\n  at load \(.+main\.paper:\d+:\d+\)\n  at start \(.+main\.paper:\d+:\d+\)\n  at main \(.+main\.paper:\d+:\d+\)\napp\.json\n$/);
+  const withoutTrace = paper("run", "--no-stack-trace");
+  assert.equal(withoutTrace.status, 0, withoutTrace.stderr);
+  assert.equal(withoutTrace.stdout, "missing config\ntrue\napp.json\n");
+  const c = paper("emit-ir", "--stage", "c", "--no-stack-trace");
+  assert.equal(c.status, 0, c.stderr);
+  assert.match(c.stdout, /^#define P_NO_STACK_TRACE 1$/m);
+  assert.doesNotMatch(c.stdout, /P_exception_(start|frame)\(/);
+  const mir = paper("emit-ir", "--stage", "mir");
+  assert.equal(mir.status, 0, mir.stderr);
+  const ir = JSON.parse(mir.stdout);
+  const load = ir.functions.find(fn => fn.name === "load");
+  assert.equal(load.throws.length, 1);
+  assert.ok(load.blocks.some(block => block.term.kind === "throw"));
+});
+
+test("preserves the dynamic payload when rethrowing and drops owners on exception edges", t => {
+  const paper = project(t, `
+    class Resource { drop(): void { print("released"); } }
+    class Detailed extends Exception {
+      code: i32;
+      constructor(code: i32) {
+        super("failure");
+        this.code = code;
+      }
+      drop(): void { print("dropped exception"); }
+    }
+    function boom(move value: Resource): void throws Detailed { throw new Detailed(42); }
+    function use(move value: Resource, number: i32): void {}
+    function fail(): i32 throws Detailed { throw new Detailed(5); }
+    function main(): void {
+      const state = new Mutex<i32>(0);
+      try {
+        try { boom(new Resource()); }
+        catch (error: Exception) { throw move error; }
+      } catch (error: Exception) {
+        print(error.message);
+      }
+      try {
+        lock (state) as value {
+          value = 7;
+          use(new Resource(), fail());
+        }
+      }
+      catch (error: Detailed) { print(error.code); }
+      lock (state) as value { print(value); }
+    }
+  `);
+  const result = paper("run");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "released\nfailure\ndropped exception\nreleased\n5\ndropped exception\n7\n");
+});
+
+test("rejects escaping, uncovered, and wrongly typed exceptions", t => {
+  const prefix = 'function fail(): void throws Exception { throw new Exception("failure"); }\n';
+  for (const [source, error] of [
+    [prefix + "function main(): void { fail(); }", /must be caught or declared/],
+    [prefix + "function main(): void throws Exception { fail(); }", /main must catch every exception/],
+    ["function main(): void { throw 1; }", /throw requires an Exception/],
+    [prefix + "function main(): void { try { fail(); } catch (e: i32) {} }", /catch requires an Exception/],
+    [prefix + "function ignored(): void { fail(); } function main(): void {}", /must be caught or declared/],
+    [prefix + "function a(): void throws i32 { fail(); } function main(): void {}", /throws requires an Exception/],
+    [prefix + "function main(): void { const call = fail; }", /must be called directly/],
+  ]) {
+    const result = project(t, source)("check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+  }
+});
+
+test("checks and routes distinct declared types across nested catches", t => {
+  const paper = project(t, `
+    class Missing extends Exception { constructor() { super("missing"); } }
+    class Invalid extends Exception { constructor() { super("invalid"); } }
+    class Loader {
+      load(mode: i32): i32 throws Missing, Invalid {
+        if (mode == 0) throw new Missing();
+        if (mode == 1) throw new Invalid();
+        return 2;
+      }
+    }
+    function main(): void {
+      const loader = new Loader();
+      try {
+        try {
+          print(loader.load(2));
+          print(loader.load(1));
+        } catch (error: Missing) { print(error.message); }
+      } catch (error) { print(error.message); }
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "2\ninvalid\n");
+});

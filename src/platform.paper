@@ -11,6 +11,16 @@ export extern function nativeSpan(file: i32, start: i32, end: i32): void from ".
 export extern function nativeDiagnostic(file: i32, position: i32): void from "./libpaper-bootstrap.so" as "paper_diagnostic_start";
 export extern function nativeAbort(): void from "./libpaper-bootstrap.so" as "paper_abort";
 export extern function nativeCommit(): void from "./libpaper-bootstrap.so" as "paper_commit_output";
+extern function nativeExceptionModule(): i32 from "./libpaper-bootstrap.so" as "paper_exception_module";
+extern function nativeExceptionTraces(): i32 from "./libpaper-bootstrap.so" as "paper_exception_traces";
+
+export function exceptionModule(): i32 {
+    unsafe { return nativeExceptionModule(); }
+}
+
+export function exceptionTraces(): bool {
+    unsafe { return nativeExceptionTraces() != 0; }
+}
 
 export function openRoot(): i32 {
     unsafe { return nativeOpenRoot(); }

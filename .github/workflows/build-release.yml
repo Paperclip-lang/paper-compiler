@@ -12,7 +12,7 @@ permissions:
 
 env:
   LLVM_MINGW_VERSION: '20261215'
-  NATIVE_RUNNER_REF: 510295679bc5202fdc7491c3a7fc3cfea1ebc428
+  NATIVE_RUNNER_REF: 26a5ea08689d513edaa34e43465d118e94a029cc
 
 jobs:
   build:
@@ -101,7 +101,7 @@ jobs:
         if: matrix.platform == 'linux-x64'
         env:
           PAPER_AR: /usr/bin/ar
-        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs
+        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/exceptions.test.mjs
 
       - name: Upload the portable compiler seed
         if: matrix.platform == 'linux-x64'
@@ -129,6 +129,8 @@ jobs:
           test "$("$install/bin/paper" --version)" = "Paper $(cat "$install/VERSION")"
           "$install/bin/paper" check "$RUNNER_TEMP/hello.paper"
           test "$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")" = 'answer 42'
+          "$install/bin/paper" run "$install/examples/exceptions.paper" | grep -F '  at validatePort ('
+          test "$("$install/bin/paper" run "$install/examples/exceptions.paper" --no-stack-trace)" = 'server.json (port 70000): Port must be between 1 and 65535'
           "$install/bin/paper" build "$install/examples/network/http-client.paper" -o "$RUNNER_TEMP/http-client"
 
       - uses: actions/upload-artifact@v4
@@ -182,6 +184,13 @@ jobs:
           if ((& $paper run $hello) -ne 'answer 42' -or $LASTEXITCODE) { throw 'Paper run smoke test failed' }
           if ((& (Join-Path $install 'bin/paper.cmd') run $hello) -ne 'answer 42' -or $LASTEXITCODE) {
             throw 'Paper launcher smoke test failed'
+          }
+          $exceptions = Join-Path $install 'examples/exceptions.paper'
+          $trace = & $paper run $exceptions
+          if ($LASTEXITCODE -or -not ($trace -match '^  at validatePort \(')) { throw 'Paper exception trace smoke test failed' }
+          $withoutTrace = & $paper run $exceptions --no-stack-trace
+          if ($LASTEXITCODE -or $withoutTrace -ne 'server.json (port 70000): Port must be between 1 and 65535') {
+            throw 'Paper disabled exception trace smoke test failed'
           }
           & $paper build (Join-Path $install 'examples/network/http-client.paper') -o (Join-Path $env:RUNNER_TEMP 'http-client.exe')
           exit $LASTEXITCODE
@@ -249,7 +258,7 @@ jobs:
         run: |
           node bootstrap.mjs --target "$TARGET" --seed-c "$RUNNER_TEMP/paper-seed/stage2.c"
           node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
-          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs
+          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs tests/exceptions.test.mjs
       - name: Verify the native archive without Node.js
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -266,6 +275,8 @@ jobs:
           test "$("$install/bin/paper" --version)" = "Paper $(cat "$install/VERSION")"
           "$install/bin/paper" check "$RUNNER_TEMP/hello.paper"
           test "$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")" = 'native Paper'
+          "$install/bin/paper" run "$install/examples/exceptions.paper" | grep -F '  at validatePort ('
+          test "$("$install/bin/paper" run "$install/examples/exceptions.paper" --no-stack-trace)" = 'server.json (port 70000): Port must be between 1 and 65535'
           "$install/bin/paper" build "$install/examples/network/http-client.paper" -o "$RUNNER_TEMP/http-client"
       - uses: actions/upload-artifact@v4
         with:

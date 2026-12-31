@@ -5,7 +5,8 @@ import { size } from "./table";
 import { tokenFile, tokenStart, outputToken } from "./lexer";
 import { functionName, functionResult, functionThread, functionAsync, functionLocal, functionPure, libraryName,
          closureType, callableTarget, nextCallableTarget, firstCapture, nextCapture, captureType, captureMode, exclusiveAccess, managed, promiseType, channelType, threadType, sharedType, aggregateKind,
-         baseClass, ownFieldCount, requiresPureMethod, classDrop, element, length, firstField, fieldType } from "./symbols";
+         baseClass, ownFieldCount, requiresPureMethod, classDrop, element, length, firstField, fieldType,
+         exceptionBase, exceptionSubtype } from "./symbols";
 import { managerType } from "./domains";
 
 // Scalar effects 0..7 are followed by allocation, read and write effects,
@@ -51,6 +52,11 @@ export function recordDropEffects(fn: i32, ty: i32): void {
     if (word(23, ty, 0) == fn) return;
     store(23, ty, 0, fn);
     if (kind == 3) {
+        if (exceptionSubtype(ty, exceptionBase())) {
+            for (let child = 15; child <= size(6) + 14; child++) {
+                if (baseClass(child) == ty) recordDropEffects(fn, child);
+            }
+        }
         const destructor = classDrop(ty);
         if (destructor != 0) recordEffectCall(fn, destructor, 2);
         for (let i = 0; i < ownFieldCount(ty); i++) recordDropEffects(fn, fieldType(firstField(ty) + i));

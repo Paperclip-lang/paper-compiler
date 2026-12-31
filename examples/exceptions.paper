@@ -1,0 +1,30 @@
+class InvalidPort extends Exception {
+    file: string;
+    port: i32;
+
+    constructor(file: string, port: i32) {
+        super("Port must be between 1 and 65535");
+        this.file = copy file;
+        this.port = port;
+    }
+}
+
+function validatePort(file: string, port: i32): i32 throws InvalidPort {
+    if (port < 1 || port > 65535) throw new InvalidPort(file, port);
+    return port;
+}
+
+function startServer(): void throws InvalidPort {
+    const port = validatePort("server.json", 70000);
+    print(`Listening on port ${port}`);
+}
+
+function main(): void {
+    try {
+        startServer();
+    } catch (error: InvalidPort) {
+        print(`${error.file} (port ${error.port}): ${error.message}`);
+        const trace = error.formatStackTrace();
+        if (trace.length > 0) print(trace);
+    }
+}

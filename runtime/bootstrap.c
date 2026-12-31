@@ -576,10 +576,13 @@ int32_t paper_compilation_target(void) {
         if (!strcmp(target, "x86_64-w64-windows-gnu")) return 2;
         if (!strcmp(target, "aarch64-unknown-linux-gnu")) return 3;
         if (!strcmp(target, "arm64-apple-darwin")) return 4;
+        if (!strcmp(target, "x86_64-apple-darwin")) return 5;
         die("unsupported compilation target");
     }
 #ifdef _WIN32
     return 2;
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return 5;
 #elif defined(__APPLE__)
     return 4;
 #elif defined(__aarch64__)

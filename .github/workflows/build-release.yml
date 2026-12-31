@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Paperclip-lang/paperclip-paper
-          ref: a742146ae79879ff1ea96d1b557f224066aa2546
+          ref: 510295679bc5202fdc7491c3a7fc3cfea1ebc428
           path: paperclip-paper
           sparse-checkout: runner
           persist-credentials: false
@@ -185,8 +185,8 @@ jobs:
           & $paper build (Join-Path $install 'examples/network/http-client.paper') -o (Join-Path $env:RUNNER_TEMP 'http-client.exe')
           exit $LASTEXITCODE
 
-  verify-arm64:
-    name: Verify ${{ matrix.target }}
+  build-native:
+    name: Build ${{ matrix.platform }}
     needs: build
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -196,11 +196,29 @@ jobs:
         include:
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            platform: linux-arm64
           - runner: macos-15
             target: arm64-apple-darwin
+            platform: macos-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: macos-x64
+    defaults:
+      run:
+        shell: bash
+        working-directory: paper-compiler
     steps:
       - uses: actions/checkout@v4
         with:
+          path: paper-compiler
+          persist-credentials: false
+      - name: Check out the native runner
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/paperclip-paper
+          ref: 510295679bc5202fdc7491c3a7fc3cfea1ebc428
+          path: paperclip-paper
+          sparse-checkout: runner
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -221,19 +239,78 @@ jobs:
           prefix="$(brew --prefix openssl@3)"
           test -f "$prefix/lib/libssl.a"
           echo "PAPER_CLANG=$(xcrun --find clang)" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
           echo "PAPER_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
-      - name: Bootstrap and test the native compiler
+      - name: Bootstrap and package the native compiler
         env:
           TARGET: ${{ matrix.target }}
+          PAPER_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
         run: |
           node bootstrap.mjs --target "$TARGET" --seed-c "$RUNNER_TEMP/paper-seed/stage2.c"
+          node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
           node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs
-          node bin/paper.mjs build examples/network/http-client.paper -o "$RUNNER_TEMP/http-client"
+      - name: Verify the native archive without Node.js
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir "$RUNNER_TEMP/paper-install" "$RUNNER_TEMP/no-node"
+          printf '%s\n' '#!/bin/sh' 'exit 99' > "$RUNNER_TEMP/no-node/node"
+          chmod +x "$RUNNER_TEMP/no-node/node"
+          ln -s node "$RUNNER_TEMP/no-node/nodejs"
+          export PATH="$RUNNER_TEMP/no-node:$PATH"
+          tar -xzf "build/release/paper-$PLATFORM.tar.gz" -C "$RUNNER_TEMP/paper-install"
+          install="$RUNNER_TEMP/paper-install/paper-$PLATFORM"
+          test -z "$(find "$install" -type f -name '*.mjs' -print -quit)"
+          printf '%s\n' 'function main(): void { print("native Paper"); }' > "$RUNNER_TEMP/hello.paper"
+          test "$("$install/bin/paper" --version)" = "Paper $(cat "$install/VERSION")"
+          "$install/bin/paper" check "$RUNNER_TEMP/hello.paper"
+          test "$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")" = 'native Paper'
+          "$install/bin/paper" build "$install/examples/network/http-client.paper" -o "$RUNNER_TEMP/http-client"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper-${{ matrix.platform }}
+          path: paper-compiler/build/release/paper-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  package:
+    name: Bundle Paper registry package
+    needs: [build, verify-windows, build-native]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the native runner
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/paperclip-paper
+          ref: 510295679bc5202fdc7491c3a7fc3cfea1ebc428
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: paper-*
+          path: archives
+          merge-multiple: true
+      - name: Stage the package for the registry publisher
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+        run: |
+          mkdir unpacked
+          for archive in archives/*.tar.gz; do tar -xzf "$archive" -C unpacked; done
+          unzip -q archives/paper-windows-x64.zip -d unpacked
+          node scripts/stage-package.mjs unpacked package "${VERSION#v}"
+          tar -czf paper-registry-package.tar.gz -C package .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper-registry-package
+          path: paper-registry-package.tar.gz
+          if-no-files-found: error
 
   release:
     name: Publish release archives
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build, verify-windows]
+    needs: [build, verify-windows, build-native]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -250,7 +327,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          assets=(release/paper-linux-x64.tar.gz release/paper-windows-x64.zip)
+          assets=(release/paper-linux-x64.tar.gz release/paper-windows-x64.zip
+            release/paper-linux-arm64.tar.gz release/paper-macos-arm64.tar.gz release/paper-macos-x64.tar.gz)
           for asset in "${assets[@]}"; do test -s "$asset"; done
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber

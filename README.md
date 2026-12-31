@@ -42,9 +42,9 @@ The bootstrap builds stage 1 with the reference compiler, runs each successive c
 
 To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine executable or wrapper with the default `Z:` mapping, then run `node test-windows.mjs ../paper-lang` with LLVM-MinGW in `PAPER_CLANG`. The test runs the Windows compiler, checks Unicode imports and diagnostics, compares HIR/MIR dumps, and executes Windows programs built directly and from bitcode.
 
-### Linux ARM64 and macOS on Apple Silicon
+### Linux ARM64 and macOS
 
-The target triples are `aarch64-unknown-linux-gnu` and `arm64-apple-darwin`. A compiler running on either host selects its native target by default. From another host, pass `--target` to select the output platform. Building native output or LLVM IR requires a Clang driver with the target sysroot or SDK. Set `PAPER_CLANG` to a driver configured for that target.
+The target triples are `aarch64-unknown-linux-gnu`, `arm64-apple-darwin` for Apple Silicon and `x86_64-apple-darwin` for Intel Macs. The compiler selects the host's native target by default. From another host, pass `--target` to select the output platform and set `PAPER_CLANG` to a Clang driver configured with the target sysroot or SDK.
 
 Copy the `stage2.c` produced by an x64 bootstrap of the same compiler revision to the ARM64 host. On Windows the seed is in `build/windows/stage2.c`. On Linux x64 it is in `build/stage2.c`.
 

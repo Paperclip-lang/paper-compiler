@@ -6,11 +6,13 @@ export const linuxTarget = "x86_64-unknown-linux-gnu";
 export const linuxArmTarget = "aarch64-unknown-linux-gnu";
 export const windowsTarget = "x86_64-w64-windows-gnu";
 export const macTarget = "arm64-apple-darwin";
+export const macIntelTarget = "x86_64-apple-darwin";
 const targets = new Map([
   [linuxTarget, { host: "linux-x64", archive: "linux-x64" }],
   [linuxArmTarget, { host: "linux-arm64", archive: "linux-arm64", directory: "linux-arm64" }],
   [windowsTarget, { host: "win32-x64", archive: "windows-x64", directory: "windows" }],
   [macTarget, { host: "darwin-arm64", archive: "macos-arm64", directory: "macos-arm64" }],
+  [macIntelTarget, { host: "darwin-x64", archive: "macos-x64", directory: "macos-x64" }],
 ]);
 export const nativeTarget = [...targets].find(([, info]) => info.host === process.platform + "-" + process.arch)?.[0];
 
@@ -29,9 +31,13 @@ export function isLinux(target) {
   return target === linuxTarget || target === linuxArmTarget;
 }
 
+export function isDarwin(target) {
+  return target === macTarget || target === macIntelTarget;
+}
+
 export function clangTargetArguments(target) {
   const args = ["--target=" + target];
-  if (target === macTarget) args.push("-mmacosx-version-min=11.0");
+  if (isDarwin(target)) args.push("-mmacosx-version-min=11.0");
   return args;
 }
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { linuxArmTarget, linuxTarget, macTarget, nativeTarget, windowsTarget } from "../bin/host.mjs";
+import { linuxArmTarget, linuxTarget, macIntelTarget, macTarget, nativeTarget, windowsTarget } from "../bin/host.mjs";
 
 const cli = fileURLToPath(new URL("../bin/paper.mjs", import.meta.url));
 
@@ -95,7 +95,11 @@ test("module-level when selects imports and declarations for the output target a
       extern function sleepLinux(us: u32): i32 from "libc.so.6" as "usleep";
       export function show(): void { announce(); }
     } else when (target.os == 'darwin') {
-      import { announce } from "./macos";
+      when (target.arch == "x64") {
+        import { announce } from "./macos-intel";
+      } else {
+        import { announce } from "./macos";
+      }
       export function show(): void { announce(); }
     } else {
       import { announce } from "./missing";
@@ -106,6 +110,7 @@ test("module-level when selects imports and declarations for the output target a
   demo.write("linux.paper", 'export function announce(): void { print("LINUX_BRANCH"); }');
   demo.write("linux-arm64.paper", 'export function announce(): void { print("LINUX_ARM64_BRANCH"); }');
   demo.write("macos.paper", 'export function announce(): void { print("MACOS_BRANCH"); }');
+  demo.write("macos-intel.paper", 'export function announce(): void { print("MACOS_INTEL_BRANCH"); }');
 
   const cString = text => Buffer.from(text).toString("hex").replace(/../g, "\\x$&");
   const cases = [
@@ -113,6 +118,7 @@ test("module-level when selects imports and declarations for the output target a
     [linuxTarget, "LINUX_BRANCH", ["sleepLinux"]],
     [linuxArmTarget, "LINUX_ARM64_BRANCH", ["sleepLinux"]],
     [macTarget, "MACOS_BRANCH", []],
+    [macIntelTarget, "MACOS_INTEL_BRANCH", []],
   ];
   for (const [target, included, foreigns] of cases) {
     const c = demo.compile("main.paper", "emit-ir", "--stage", "c", "--target", target, "-O0");

@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertTarget, buildDirectory, clangTargetArguments, compilerRun, executableSuffix, isLinux, linuxTarget, macTarget,
+import { assertTarget, buildDirectory, clangTargetArguments, compilerRun, executableSuffix, isDarwin, isLinux, linuxTarget,
   nativeTarget, run, winRunner, windowsTarget } from "./bin/host.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -48,7 +48,7 @@ function bootstrap(args) {
   const stages = [bridge, "stage1", "stage2", "stage3", "stage2.c", "stage3.c"];
   try {
     const bridgeFlags = windows ? ["-Wl,--export-all-symbols"] : ["-fPIC"];
-    const shared = target === macTarget ? "-dynamiclib" : "-shared";
+    const shared = isDarwin(target) ? "-dynamiclib" : "-shared";
     run(clang, [...common, "-std=gnu11", "-Wall", "-Wextra", "-Werror", shared, ...bridgeFlags,
       ...["bootstrap.c", "json.c", "memory.c"].map(file => join(runtime, file)), "-lm", "-o", join(staging, bridge)]);
     if (windows) {

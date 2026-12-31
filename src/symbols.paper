@@ -675,13 +675,13 @@ function targetPredicate(target: i32): bool {
     const value = cursor();
     let matches = false;
     if (architecture) {
-        if (stringToken(value, "x64")) matches = target == 1 || target == 2;
+        if (stringToken(value, "x64")) matches = target == 1 || target == 2 || target == 5;
         else if (stringToken(value, "arm64")) matches = target == 3 || target == 4;
         else tokenError(value, "expected target architecture 'x64' or 'arm64'");
     } else {
         if (stringToken(value, "linux")) matches = target == 1 || target == 3;
         else if (stringToken(value, "win32")) matches = target == 2;
-        else if (stringToken(value, "darwin")) matches = target == 4;
+        else if (stringToken(value, "darwin")) matches = target == 4 || target == 5;
         else tokenError(value, "expected target OS 'win32', 'linux' or 'darwin'");
     }
     next();

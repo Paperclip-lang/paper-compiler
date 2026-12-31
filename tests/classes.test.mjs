@@ -34,7 +34,7 @@ const hierarchy = `
   }
 `;
 
-test("rejects overrides that would be bypassed inside a base method", () => {
+test("rejects an inherited receiver that would bypass an override", () => {
   const result = paper("bypassed-override", `
     class Counter {
       value: i32;
@@ -47,10 +47,10 @@ test("rejects overrides that would be bypassed inside a base method", () => {
         if (this.value + amount <= this.limit) super.add(amount);
       }
     }
-    function main(): void {}
+    function main(): void { new Bounded(0, 0).add(); }
   `, "check");
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /cannot override an instance method called from a base class/);
+  assert.match(result.stderr, /borrowing as a base class would bypass an override/);
 
   const privateMethod = paper("private-base-method", `
     class Base {
@@ -66,6 +66,73 @@ test("rejects overrides that would be bypassed inside a base method", () => {
   `, "run");
   assert.equal(privateMethod.status, 0, privateMethod.stderr);
   assert.equal(privateMethod.stdout.replaceAll("\r\n", "\n"), "1\n2\n");
+
+  const constructor = paper("bypassed-inherited-constructor", `
+    class Base {
+      value: i32;
+      constructor() {
+        this.value = 0;
+        bump(this);
+      }
+      add(): void { this.value += 1; }
+    }
+    class Derived extends Base { override add(): void {} }
+    function bump(c: Base): void { c.add(); }
+    function main(): void { new Derived(); }
+  `, "check");
+  assert.equal(constructor.status, 1, constructor.stderr);
+  assert.match(constructor.stderr, /borrowing as a base class would bypass an override/);
+});
+
+test("rejects base argument conversions that bypass an override", () => {
+  const source = `
+    class Counter {
+      value: i32;
+      add(amount: i32): void { this.value += amount; }
+      increment(): void { bump(this); }
+    }
+    class Bounded extends Counter {
+      limit: i32;
+      override add(amount: i32): void {
+        if (this.value + amount <= this.limit) super.add(amount);
+      }
+    }
+    class Child extends Bounded {}
+    function bump(c: Counter): void { c.add(1); }
+    class Bumper {
+      bump(c: Counter): void { c.add(1); }
+      bump(enabled: bool): void {}
+    }
+  `;
+  for (const [name, statement] of [
+    ["direct", "bump(c);"],
+    ["callback", "const callback = bump; callback(c);"],
+    ["overload", "const bumper = new Bumper(); bumper.bump(c);"],
+    ["inherited-forwarder", "c.increment();"],
+  ]) {
+    const result = paper("bypassed-base-" + name, source + `
+      function main(): void {
+        const c = new Child(0, 0);
+        c.add(1);
+        ${statement}
+      }
+    `, "check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /borrowing as a base class would bypass an override/);
+  }
+  const valid = paper("preserved-base-methods", source + `
+    function bumpBounded(c: Bounded): void { c.add(1); }
+    function main(): void {
+      const c = new Child(0, 0);
+      bumpBounded(c);
+      print(c.value);
+      const base = new Counter(0);
+      base.increment();
+      print(base.value);
+    }
+  `, "run");
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(valid.stdout.replaceAll("\r\n", "\n"), "0\n1\n");
 });
 
 test("base parameters borrow the complete derived owner and preserve overload ranking", () => {
@@ -158,7 +225,10 @@ test("methods overload by argument count and type, with base methods and super",
     class Child extends Base implements Setter {
       width: i64;
       override value(): i32 { return super.value() + 1; }
+      override current(): i32 { return super.current(); }
       current(extra: i32) { return this.current() + extra; }
+      override set(value: i32): void { super.set(value); }
+      override set(value: bool): void { super.set(value); }
       set(value: i64): void { this.width = value; }
       size(value: u64): u64 { return value; }
       size(value: bool): u64 { return 0; }

@@ -257,9 +257,9 @@ Public classes are declared with `export class`. Named imports such as `import {
 
 Method selection is static, using the receiver's exact class type. An inherited method keeps its declaring class as the static type of `this`. An inherited call borrows the base subobject at the original allocation address, preserving the original memory domain and checking access against the whole owner. Ownership and storage retain the concrete class type. Copying a derived object deep-copies all its owned fields. Destruction runs the derived class's `drop()` and drops its fields, then repeats the process for each base in order.
 
-Development. A subclass cannot override an instance method selected by a call in an ancestor's method body through a receiver of that ancestor's type or one of its base types. This prevents inherited code from silently bypassing the override. Private methods are local to their declaring class. An explicit `super` call remains available to select a base implementation.
+Development. An implicit borrow of a derived object as a base class is allowed only when every non-private instance method visible through that base resolves to the same implementation on the derived type. This rule applies both to a non-consuming argument and to the receiver of an inherited method or constructor. It prevents inherited code from forwarding its base receiver to a function that would bypass an override. The diagnostic is reported where the implicit borrow would occur. An explicit `super.method(...)` selects a base implementation, and `super(...)` initializes the base subobject.
 
-Development. A derived object can be passed to a non-consuming parameter of a base class type. The callee borrows the base view of the same allocation. Access is checked against the original owner, and cleanup retains the concrete class. Overloads prefer an exact argument type and, among base conversions, a closer ancestor. Passing an owner to a `move` parameter, assigning to a binding and returning an object still require the exact type.
+An allowed base borrow refers to the same allocation. Access is checked against the original owner, and cleanup retains the concrete class. Overloads prefer an exact argument type and, among valid base conversions, a closer ancestor. Passing an owner to a `move` parameter, assigning to a binding and returning an object still require the exact type.
 
 An `interface` declares method signatures and can extend other interfaces. Its name is used exclusively in inheritance clauses. A concrete class satisfies an inherited interface when its visible methods cover each required overload with the same result and ownership rules. A `pure` requirement also checks the implementation's inferred effects. Interface declarations carry no object layout or runtime dispatch.
 
@@ -308,7 +308,9 @@ A proposed extension permits `Promise<auto>` and other solvable nested placehold
 
 `struct` defines a value aggregate with fields; it is copyable only if all fields meet copy rules. A `class` defines an identity-bearing, normally owned object. A value may contain an owner; then copying is not an implicit bitwise operation. The compiler tracks separate properties such as trivially copyable, deep-copyable, transferable, shareable, local and snapshot-compatible. These are proposed internal traits, not forgeable empty interfaces. Implementations of unsafe intrinsic traits need trusted validation.
 
-Structural interfaces are supported for ordinary method/field compatibility, but semantic contracts (ownership effects, domain relationships, resource locality and ABI identity) cannot be erased by casting to a structurally compatible record. Mutable generic fields must obey sound variance rules. Generic substitutions and dynamic interface dispatch preserve all checked contracts. Discriminated unions are narrowed by checked tags and exhaustive pattern/discriminant analysis, not by unsound assertions. A type assertion `as` may express a proven relation or a checked conversion, never bypass lifetime or memory safety.
+Interface conformance is opt-in through `extends` or `implements`, as described in [§2.7](#27-class-methods-inheritance-and-interfaces). The compiler checks the required public method signatures, ownership rules and any `pure` requirement. Interface names are used in inheritance clauses only. Method calls are resolved statically on concrete class types.
+
+The design for future generic substitutions and discriminated unions requires preserving ownership, effects, domain relationships, resource locality and ABI identity. Proposed narrowing relies on checked tags and exhaustive discriminant analysis. A type assertion must preserve lifetime and memory safety.
 
 ### Object literals and JSON
 
@@ -367,7 +369,9 @@ print(user);                  // ERROR: use after move
 
 The initial rule for an ordinary declaration `const b = a` when `a` is a non-copyable object is a scoped, non-owning alias (not a silent move or clone). This draft choice keeps move costs explicit; if alias escapes or conflicts, compilation fails. A new allocation or an owned return binds its produced owner normally. A scalar assignment copies the value. An owning field initialization, collection insertion or by-value consuming parameter requires a fresh owned expression or explicit `move`/`copy`. `move` cannot consume a borrowed alias. Temporary borrowing through function arguments or field access is implicit; all such operations are explicit in IR.
 
-`copy` must create an independent value. For trivially copyable types it is a value copy; for composed exclusive objects it duplicates the owned graph in the destination domain. A type with external resources or sharing may refuse deep copy or define an explicit checked clone contract; Paper must not silently duplicate file descriptors or preserve cross-domain aliases. Copies must respect export/import policies and allocation failure. Cyclic graphs, back-references and explicitly shared nodes need defined copy semantics or must be rejected in the initial subset.
+`copy` creates an independent value for trivially copyable types and duplicates the owned graph of exclusive managed objects in the destination domain. Copies follow the applicable export and import policies. A resource type can forbid copying or specify how its owners share the resource.
+
+`TcpListener`, `TcpSocket`, `UdpSocket`, `ChildProcess` and `Stream` are shared resource types with reference-counted native state. An explicit `copy` retains another owner of that state, sharing the original native descriptor or endpoint. Dropping an owner releases its reference, and the final release performs the resource's cleanup. See [child processes](#66-child-processes), [sockets](#67-tcp-udp-and-dns) and [streams](#610-streams-and-pipes) for the effects of close, shutdown and wait operations.
 
 ### 4.3 Inferred access and function contracts
 
@@ -808,29 +812,41 @@ A snapshot stores state, not arbitrary suspended machine code, native stacks, op
 
 ### 10.1 Tasks, threads and messages
 
-Paper's primary concurrency abstraction is asynchronous typed messaging between isolated execution contexts, borrowing the ergonomics of event-driven runtimes without shared-memory-by-default semantics. An OS thread, executor task, process or external worker may implement the endpoint contract. These are not necessarily equivalent in failure, locality or latency; the public implementation declares its behavior.
+An `async function` runs as a task on the cooperative executor. Tasks on that executor can exchange typed messages through a bounded `Channel<T>`. The channel takes ownership of a managed value sent with `move`, and the receiving task takes ownership on delivery.
 
 ```typescript
-type WorkerMessage =
-    | { type: "process"; data: Buffer }
-    | { type: "shutdown" };
+class Job {
+    id: i32;
+}
 
-const worker = new Thread<WorkerMessage>(async inbox => {
-    for await (const message of inbox) {
-        switch (message.type) {
-            case "process":
-                process(message.data);
-                break;
-            case "shutdown":
-                return;
-        }
-    }
-});
+async function produce(outbox: Channel<Job>): void {
+    const job = new Job(42);
+    await outbox.send(move job);
+}
 
-await worker.send({ type: "process", data: move buffer });
+async function main(): void {
+    const jobs = new Channel<Job>(1);
+    const producer = produce(jobs);
+    const job = await jobs.receive();
+    await producer;
+    print(job.id);
+}
 ```
 
-This example assumes the endpoint's channel can accept ownership in the source domain or a compatible domain transfer. Cross-domain copy/import is required when the channel cannot adopt the original domain. A `move` between threads does not erase the domain identity. Zero-copy messaging is possible only when the allocation can remain valid in an admitted shared address space or transferable domain, the sender relinquishes all relevant ownership/access, and the receiver can safely accept it. Across a network a transport may copy bytes or transfer a remote authority/handle; it does not magically preserve a physical address.
+An OS thread starts with `spawn` and a call to a `thread function`. Its entry point accepts copyable values and supported synchronized handles. `join` consumes the thread handle and returns the result. Scope exit joins any remaining handles.
+
+```typescript
+thread function twice(value: i32): i32 {
+    return value * 2;
+}
+
+function main(): void {
+    const worker = spawn(twice(21));
+    print(join(worker));
+}
+```
+
+The transfer rules below also guide proposed messaging APIs for other execution contexts. Those APIs must account for domain identity, resource locality and the lifetime of the underlying storage.
 
 ### 10.2 Transfer properties
 
@@ -1308,7 +1324,7 @@ The following are deliberately not silently fixed by this draft. Resolve them in
 | Grammar | Extend subset/fork vs dedicated grammar; contextual keyword policy; exact source extension |
 | Alias semantics | Scoped non-owning aliases by default; borrowed return syntax/diagnostic when inference is ambiguous |
 | Deep copy | Exact rules for graph cycles, shared values, anchors/IDs and resource-specific clone contracts |
-| Class semantics | Layout, methods/inheritance, virtual calls; begin with non-inheriting classes and structural interfaces |
+| Class semantics | Future virtual dispatch and runtime interface values with checked ownership and effects |
 | Type inference | Integer default, numeric widening, `number` alias, `auto` in generic and recursive signatures |
 | Strings | Grapheme-aware operations and a standard text library |
 | Arithmetic | Checked integer failures, explicit wrapping/saturation, float environment |

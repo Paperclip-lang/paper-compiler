@@ -340,6 +340,16 @@ export function sharedKind(token: i32): i32 {
     return 0;
 }
 
+export function borrowingBaseBypassesOverride(derived: i32, base: i32): bool {
+    for (let owner = base; owner != 0; owner = baseClass(owner)) {
+        for (let method = firstMethod(owner); method != 0; method = nextMethod(method)) {
+            if (methodVisibility(method) == 2 || matchingMethod(base, method) != method) continue;
+            if (matchingMethod(derived, method) != method) return true;
+        }
+    }
+    return false;
+}
+
 export function concurrencyName(token: i32): bool {
     return sharedKind(token) != 0 || tokenText(token, "Thread") ||
         tokenText(token, "spawn") || tokenText(token, "join") || tokenText(token, "yieldThread") || asyncName(token);

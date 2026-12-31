@@ -36,6 +36,14 @@ class BonusCard extends PointsCard implements PointsBalance {
         this.bonus = bonus;
     }
 
+    override add(): void {
+        this.add(1);
+    }
+
+    override add(amount: i32): void {
+        super.add(amount);
+    }
+
     override total(): i32 {
         return this.points + this.bonus;
     }

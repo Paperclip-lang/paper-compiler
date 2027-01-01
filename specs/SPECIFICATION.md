@@ -487,8 +487,9 @@ function main(): void {
 - A synchronous function or method declares exceptions it can propagate after its result type, using `throws Type1, Type2`. Each listed type must be `Exception` or a subclass. A declared type covers its subclasses. At a direct call, the compiler checks every declared exception. A `throw` is checked using the operand's static type.
 - Every checked exception must be covered by an enclosing catch or the current function's `throws` clause. A typed catch covers its type and all subclasses. A narrower catch can handle matching objects at runtime, but it does not discharge a broader declaration. The entry function `main` cannot declare `throws`, so all exceptions reaching it must be handled.
 - Each `try { ... }` has one `catch (name: Type) { ... }` or `catch (name) { ... }`. Omitting the type catches all `Exception` values. At runtime the innermost matching catch receives the exception according to its concrete class. The catch applies to the try body. Use nested try blocks to handle multiple cases or to catch errors thrown by a handler.
-- `throw` consumes an owned exception. Throw a fresh object with `throw new Type(...);` or transfer a named owner with `throw move error;`. The catch binding owns the original object, so a typed handler can read subclass fields. Rethrowing preserves the concrete class, payload and existing trace. Crossing a scope on an exceptional path destroys live local owners and releases guards as on other scope exits.
-- Checked exception constructs and calls that declare `throws` require synchronous execution and the ambient memory domain. A throwing function must be called directly. Constructors, `pure` functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause in v0.8.0.
+- `throw` consumes an owned exception. Throw a fresh object with `throw new Type(...);` or transfer a named owner with `throw move error;`. The catch binding owns the exception, including its concrete class, subclass fields and existing trace. Crossing a scope on an exceptional path destroys live local owners and releases guards as on other scope exits.
+- Checked exception constructs and direct throwing calls work in synchronous code, including inside `memory (manager)`. Within one domain the exception is transferred by ownership. If propagation reaches a handler in another domain or leaves a function's selected domain, the exception is deep-copied to the handler's domain or the function's incoming domain before the source is destroyed. This copy obeys the source domain's export policy. Catch inside the selected domain to handle an exception without exporting it.
+- A throwing function must be called directly. Constructors, `pure` functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause.
 
 Arguments to `new Class(...)` are evaluated left to right before the instance is allocated. If an argument throws, earlier owned arguments are dropped and the exception propagates normally. This applies to explicit constructors and positional class initialization. Object literal fields use the same evaluation and cleanup rules. For a throwing expression that initializes an element of a managed array literal, bind its result before the literal.
 
@@ -625,12 +626,10 @@ Implemented since v0.4.0. `Time.sleepSync(duration: Duration): void` blocks the 
 A memory domain is a logical allocation and access scope managed by a particular manager instance. Domain identity is distinct from manager type: two `HeapMemory` instances are different domains unless explicitly constructed as views of the same domain. The type checker tracks the lifetime and identity of domains, and the runtime enforces instance identity where it cannot be proved statically. Internal objects carry domain affiliation in type/IR metadata or a validated runtime handle as required by the representation.
 
 ```typescript
-const secure = new EncryptedMemory({ capacity: 1 * MB });
-
-memory (secure) {
-    const key = new PrivateKey();
-    const wallet = new Wallet(move key);
-    wallet.sign(transaction);
+const scratch = new ArenaMemory(false);
+memory (scratch) {
+    const label = "temporary";
+    print(label.length);
 }
 ```
 
@@ -655,6 +654,8 @@ memory (arena) {
 ```
 
 The destination domain of a copy must be determined unambiguously from the owning place or an explicit manager context, not inadvertently from the source allocation scope. If it cannot be inferred, a checked library operation such as `destination.copyFrom(source, value)` is more appropriate. A copy must maintain the internal topology of supported owned graphs without preserving unapproved cross-domain links. Local resource, non-exportable, non-copyable and incompatible-layout objects reject copying. Failure must not partially publish the destination or corrupt the source. A manager may permit narrower export transformations, e.g. export a signature but never a private key, through its API.
+
+The optional final `false` on current managers disables checked cross-domain copies. It is an ownership and copying policy. Code with access to the data can read scalar values or string bytes, construct new data from those reads, and send them to I/O. Confidentiality requires a separate policy that controls access and output.
 
 Moving the owner of an entire domain is different from moving one of its objects outside the domain. A transferable domain may be moved as a unit after active accesses and affine handles have been settled; the objects remain affiliated with the same logical domain. A runtime may change its physical location without changing domain identity, provided the manager supports relocation and the operation is synchronized. A domain manager that does not support transfer, relocation or persistence is still valid.
 
@@ -695,6 +696,8 @@ Managers with stable direct addresses may optimize these operations to ordinary 
 These are example implementations, not mandatory classes in the core standard library. Composition is optional: `EncryptedMemory(new PersistentMemory(...))` is valid only if both implementations declare and uphold the required contract. Some managers cannot be nested, some cannot offer synchronous access, and some cannot be transferred. Every operation must respect all active domain policies; wrapping a non-exportable manager must not make its contents exportable by accident.
 
 ### 7.6 Worked tiered-memory example
+
+The current `TieredMemory` pages collection and string byte buffers. Managed object storage, sequence headers and buffer handles remain resident and count against the budget. A workload with many small strings or objects can exhaust the resident budget even when its byte buffers can spill.
 
 A manager can enforce a RAM budget, evict unpinned data to a disk-backed store and fault it back into memory when accessed. It can use whole-page or whole-object storage with batching for larger contiguous spans. Candidate eviction algorithms include LRU, frequency/size-aware cost and application hints. Before evicting, the implementation must serialize a consistent state or write dirty pages and handle I/O errors; no access may use the evicted address. It should report physical usage, logical bytes, dirty bytes, hits, misses, bytes transferred and latency. Under pressure it may refuse allocations rather than silently violate a capacity or security limit. The same manager code can treat remote placement as another tier if its valid operation contract supports it; it cannot conceal network failures behind a guarantee of ordinary RAM behavior.
 

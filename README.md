@@ -89,7 +89,7 @@ function main(): void {
 
 `throw` consumes an owned exception. Use `throw move error` to rethrow a caught value, preserving its concrete type, fields and original trace. Scope cleanup runs while an exception propagates, including object destruction and lock release. `formatStackTrace()` returns an owned string with source locations from the throw through the propagation path. Build or run with `--no-stack-trace` to keep exception handling and return an empty trace.
 
-The synchronous implementation supports direct throwing calls in the ambient memory domain. Evaluate throwing constructor arguments and managed aggregate elements into local variables before constructing the value. Native failures and existing runtime traps retain their current behavior. Async and thread entry points, throwing constructors, throwing callable values and `finally` are outside the first version.
+Synchronous `try`, `catch`, `throw` and direct throwing calls work inside `memory (manager)`. When propagation crosses a domain boundary, it copies the exception into the destination before releasing the source. The copy obeys the domain's export policy. Bind throwing managed array elements before constructing the array. Constructor arguments may throw before the instance is allocated. Native failures and existing runtime traps retain their current behavior. Async and thread entry points, throwing constructors, throwing callable values and `finally` are outside the current implementation.
 
 ## Implemented language
 
@@ -144,7 +144,7 @@ Opt into library methods with `import extension { decorate as wrap } from "./tex
 
 ### Memory domains
 
-Bind `new HeapMemory()`, `new ArenaMemory()`, `new OpaqueMemory()` or `new TieredMemory(budget)` to an inferred `const` and select it with `memory (manager) { ... }`. The selection applies to allocations in called functions. Managers close at the end of their binding scope. Tiered memory takes a byte budget and backs collection buffers with a temporary file. Each manager accepts an optional final Boolean to allow cross-domain copies. The default is `true`.
+Bind `new HeapMemory()`, `new ArenaMemory()`, `new OpaqueMemory()` or `new TieredMemory(budget)` to an inferred `const` and select it with `memory (manager) { ... }`. The selection applies to allocations in called functions. Managers close at the end of their binding scope. Tiered memory backs collection and string byte buffers with a temporary file. Object storage, sequence headers and buffer handles remain resident and count against its RAM budget. Each manager accepts an optional final Boolean to allow cross-domain copies. The default is `true`. Passing `false` disables checked copies to other domains. Scalar and byte reads and I/O remain available to code with access to the data.
 
 Owned values stay within one domain. Each manager instance has its own identity. The compiler rejects cross-domain ownership transfers when it knows both domains, and the runtime checks transfers into borrowed objects. Deep `copy` uses the destination's domain, including field and array assignments and calls to `push`. `return copy` uses the caller's domain. Borrows and scalar reads can cross domains.
 

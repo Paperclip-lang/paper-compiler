@@ -346,22 +346,20 @@ test("JSON values respect memory domains and link from native bitcode", () => {
   const key = "a".repeat(600);
   const text = "é".repeat(2600);
   const path = source("domains", `
-    import { JSON, JsonValue } from "std:json";
-    function printDecoded(value: JsonValue, key: string): void {
-      try {
-        const decoded = JSON.asString(JSON.get(value, key));
-        print(decoded.length);
-        print(JSON.stringify(decoded).length);
-      } catch (error) {
-        print(error.message);
-      }
-    }
+    import { JSON, JsonError } from "std:json";
     function main(): void {
       const storage = new TieredMemory(16384);
       memory (storage) {
         const parsed = JSON.parse(${JSON.stringify(JSON.stringify({ [key]: text }))});
         print(parsed.ok);
-        printDecoded(parsed.value, ${JSON.stringify(key)});
+        try {
+          const decoded = JSON.asString(JSON.get(parsed.value, ${JSON.stringify(key)}));
+          print(decoded.length);
+          print(JSON.stringify(decoded).length);
+          JSON.asString(JSON.get(parsed.value, "missing"));
+        } catch (error: JsonError) {
+          print(error.message);
+        }
       }
       print(memoryLogical(storage));
     }`);
@@ -376,7 +374,7 @@ test("JSON values respect memory domains and link from native bitcode", () => {
   assert.equal(linked.status, 0, linked.stderr);
   const run = invoke(binary, []);
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(lines(run.stdout), ["true", "5200", "5202", "0"]);
+  assert.deepEqual(lines(run.stdout), ["true", "5200", "5202", "expected a JSON string", "0"]);
 
   const restricted = source("export", `
     import { JSON } from "std:json";

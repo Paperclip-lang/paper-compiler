@@ -676,7 +676,6 @@ function switchStatement(token: i32): bool {
 
 function requireExceptionContext(token: i32): void {
     if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
-    if (ambientDomain() != 0) tokenError(token, "exception handling requires the ambient memory domain");
 }
 
 function tryStatement(token: i32): bool {
@@ -701,6 +700,7 @@ function tryStatement(token: i32): bool {
     store(35, handler, 2, caught);
     store(35, handler, 3, floor);
     store(35, handler, 4, 0);
+    store(35, handler, 5, ambientDomain());
     store(0, 20, 3, handler);
     output("{P_exception *");
     variable("p_caught", handler);
@@ -755,7 +755,7 @@ function statement(): bool {
         const value = expression(-1);
         if (!exceptionSubtype(nodeType(value), exceptionBase())) tokenError(nodeToken(value), "throw requires an Exception value");
         requireOwned(value);
-        requireDomain(value, 0);
+        requireDomain(value, ambientDomain());
         need(";");
         statementData(value, 0, 0);
         statementFlow(23, value, 0, token);

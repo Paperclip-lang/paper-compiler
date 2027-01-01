@@ -135,7 +135,6 @@ function checkThrow(ty: i32, token: i32): void {
 
 function checkThrowingContext(token: i32): void {
     if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
-    if (ambientDomain() != 0) tokenError(token, "throwing calls require the ambient memory domain");
     if (word(0, 20, 5) != 0) tokenError(token, "bind the throwing call result before constructing an owned value");
 }
 
@@ -160,7 +159,31 @@ function exceptionSite(token: i32): void {
     output(");");
 }
 
-function routeException(prefix: string, id: i32, fn: i32, thrown: i32): void {
+function transferException(prefix: string, id: i32, destination: i32, ty: i32, token: i32): void {
+    const source = ambientDomain();
+    if (source == destination) return;
+    // Copy before C unwinds the source scope, which may own the manager.
+    effectFlow(memoryEffect(0, effectDomain(destination)), token);
+    effectFlow(memoryEffect(1, effectDomain(source)), token);
+    dropFlow(ty, 0, token);
+    output("P_exception *p_exported=");
+    variable("P_copy", exceptionBase());
+    output("(");
+    variable(prefix, id);
+    output(",");
+    emitHome(destination);
+    output(",");
+    cSite(token);
+    output(");");
+    variable("P_drop", exceptionBase());
+    output("(");
+    variable(prefix, id);
+    output(");");
+    variable(prefix, id);
+    output("=p_exported;");
+}
+
+function routeException(prefix: string, id: i32, fn: i32, thrown: i32, token: i32): void {
     let remaining = false;
     const first = word(0, 20, 3);
     if (thrown != 0) remaining = !catches(first, thrown);
@@ -182,21 +205,25 @@ function routeException(prefix: string, id: i32, fn: i32, thrown: i32): void {
         output(",");
         outputNumber(ty);
         output(")){");
+        const handled = flowBlock();
+        const rest = flowBlock();
+        flowExceptionBranch(handled, rest, ty);
+        selectFlow(handled);
+        transferException(prefix, id, word(35, handler, 5), ty, token);
         variable("p_caught", handler);
         output("=");
         variable(prefix, id);
         output(";goto ");
         variable("p_catch", handler);
         output(";}");
-        const handled = flowBlock();
-        const rest = flowBlock();
-        flowExceptionBranch(handled, rest, ty);
-        selectFlow(handled);
         exceptionCleanup(word(35, handler, 3));
         flowJump(word(35, handler, 2));
         selectFlow(rest);
     }
     if (remaining) {
+        let ty = thrown;
+        if (ty == 0) ty = exceptionBase();
+        transferException(prefix, id, 0, ty, token);
         output("*p_error=");
         variable(prefix, id);
         output(";return");
@@ -236,7 +263,7 @@ export function emitThrow(node: i32, token: i32): void {
         variable("p_raised", token);
         exceptionSite(token);
     }
-    routeException("p_raised", token, 0, ty);
+    routeException("p_raised", token, 0, ty, token);
     output("}\n");
 }
 
@@ -667,7 +694,7 @@ function jsonCall(node: i32): void {
             variable("p_raised_json", node);
             exceptionSite(token);
         }
-        routeException("p_raised_json", node, 0, jsonErrorType());
+        routeException("p_raised_json", node, 0, jsonErrorType(), token);
         selectFlow(continued);
         output("}");
         variable("p_json_result", node);
@@ -1386,7 +1413,7 @@ function cCall(node: i32): void {
         flowExceptionBranch(failed, continued, 0);
         selectFlow(failed);
         dropStagedArguments(nodeToken(node));
-        routeException("p_failure", node, fn, 0);
+        routeException("p_failure", node, fn, 0, nodeToken(node));
         selectFlow(continued);
         output("}");
         if (nodeType(node) == 0) output("(void)0;");

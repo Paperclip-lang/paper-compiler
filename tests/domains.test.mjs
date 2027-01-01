@@ -9,16 +9,18 @@ import { after, test } from "node:test";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const reference = resolve(process.env.PAPER_REFERENCE ?? join(root, "../paper-lang"));
 const dir = mkdtempSync(join(tmpdir(), "paper-domains-"));
+const executableSuffix = process.platform === "win32" ? ".exe" : "";
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 function invoke(executable, args) {
   const result = spawnSync(executable, args, { cwd: root, encoding: "utf8", timeout: 20_000 });
   if (result.error) throw result.error;
+  result.stdout = result.stdout.replaceAll("\r\n", "\n");
   return result;
 }
 
 function paper(...args) {
-  return invoke(join(root, "bin/paper"), args);
+  return invoke(process.execPath, [join(root, "bin/paper.mjs"), ...args]);
 }
 
 function file(name, text) {
@@ -38,7 +40,7 @@ test("ambient allocation and targeted copy preserve domains across nested scopes
   const bitcode = join(dir, "domains.bc");
   const assembled = paper("build", join(reference, "examples/domains.paper"), "--emit", "llvm-bc", "-o", bitcode);
   assert.equal(assembled.status, 0, assembled.stderr);
-  const executable = join(dir, "bitcode");
+  const executable = join(dir, "bitcode" + executableSuffix);
   const linked = invoke(process.env.PAPER_CLANG ?? "clang", [bitcode, "runtime/memory.c", "-o", executable]);
   assert.equal(linked.status, 0, linked.stderr);
   assert.equal(invoke(executable, []).stdout, expected);
@@ -253,7 +255,7 @@ int main(int argc, char **argv) {
     return read == write ? 0 : 4;
 }
 `);
-  const executable = join(dir, "memory-abi");
+  const executable = join(dir, "memory-abi" + executableSuffix);
   const built = invoke(process.env.PAPER_CLANG ?? "clang", ["-std=c17", "-Wall", "-Wextra", "-Werror",
     "-I", "runtime", harness, "runtime/memory.c", "-o", executable]);
   assert.equal(built.status, 0, built.stderr);

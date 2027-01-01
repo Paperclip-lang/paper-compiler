@@ -23,6 +23,81 @@ function project(t, body) {
   };
 }
 
+test("catches inside memory scopes and copies exceptions before closing crossed domains", t => {
+  const paper = project(t, `
+    import { JSON, JsonError } from "std:json";
+    class ConfigError extends Exception {
+      path: string;
+      constructor(path: string) {
+        super("bad config");
+        this.path = copy path;
+      }
+    }
+    function load(): void throws ConfigError {
+      const source = new ArenaMemory();
+      memory (source) {
+        throw new ConfigError("app.json");
+      }
+    }
+    function main(): void {
+      const local = new ArenaMemory(false);
+      memory (local) {
+        const parsed = JSON.parse("[]");
+        try {
+          JSON.get(parsed.value, "port");
+        } catch (error: JsonError) {
+          print(error.message);
+        }
+      }
+      print(memoryLogical(local));
+      const target = new ArenaMemory();
+      memory (target) {
+        try {
+          load();
+        } catch (error: ConfigError) {
+          print(error.path);
+          print(error.formatStackTrace().length > 0);
+        }
+      }
+      print(memoryLogical(target));
+      try {
+        const source = new ArenaMemory();
+        memory (source) {
+          const parsed = JSON.parse("0");
+          JSON.asString(parsed.value);
+        }
+      } catch (error: JsonError) {
+        print(error.message);
+      }
+    }
+  `);
+  const expected = "expected a JSON object\n0\napp.json\ntrue\n0\nexpected a JSON string\n";
+  for (const opt of ["-O0", "-O2"]) {
+    const result = paper("run", opt);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, expected);
+  }
+});
+
+test("crossing a memory domain with an exception respects its export policy", t => {
+  const paper = project(t, `
+    function main(): void {
+      try {
+        const arena = new ArenaMemory(false);
+        memory (arena) {
+          throw new Exception("in the arena");
+        }
+      } catch (error) {
+        print(error.message);
+      }
+    }
+  `);
+  const result = paper("run");
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /source memory domain forbids export/);
+});
+
 test("propagates a custom exception through synchronous calls and can omit its stack trace", t => {
   const paper = project(t, `
     class ConfigException extends Exception {

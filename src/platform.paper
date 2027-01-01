@@ -1,3 +1,5 @@
+import { outputSpecializationNotes } from "./diagnostics";
+
 export extern function nativeOpenRoot(): i32 from "./libpaper-bootstrap.so" as "paper_open_root";
 export extern function nativeOpenImport(file: i32, start: i32, end: i32): i32 from "./libpaper-bootstrap.so" as "paper_open_import";
 export extern function nativeFileCount(): i32 from "./libpaper-bootstrap.so" as "paper_file_count";
@@ -9,6 +11,7 @@ export extern function nativeWrite(byte: i32): void from "./libpaper-bootstrap.s
 export extern function nativeUnsigned(amount: u64): void from "./libpaper-bootstrap.so" as "paper_write_unsigned";
 export extern function nativeSpan(file: i32, start: i32, end: i32): void from "./libpaper-bootstrap.so" as "paper_write_span";
 export extern function nativeDiagnostic(file: i32, position: i32): void from "./libpaper-bootstrap.so" as "paper_diagnostic_start";
+extern function nativeDiagnosticNote(file: i32, position: i32): void from "./libpaper-bootstrap.so" as "paper_diagnostic_note";
 export extern function nativeAbort(): void from "./libpaper-bootstrap.so" as "paper_abort";
 export extern function nativeCommit(): void from "./libpaper-bootstrap.so" as "paper_commit_output";
 extern function nativeExceptionModule(): i32 from "./libpaper-bootstrap.so" as "paper_exception_module";
@@ -76,8 +79,13 @@ export function startDiagnostic(file: i32, position: i32): void {
     unsafe { nativeDiagnostic(file, position); }
 }
 
+export function startDiagnosticNote(file: i32, position: i32): void {
+    unsafe { nativeDiagnosticNote(file, position); }
+}
+
 export function endDiagnostic(): void {
     outputByte(10);
+    outputSpecializationNotes();
     unsafe { nativeAbort(); }
 }
 

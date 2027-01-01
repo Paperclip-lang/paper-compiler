@@ -8,6 +8,7 @@ import { functionName, functionResult, functionThread, functionAsync, functionLo
          baseClass, ownFieldCount, requiresPureMethod, classDrop, element, length, firstField, fieldType,
          exceptionBase, exceptionSubtype, promiseThrows, nextThrown, thrownType, usedAsPureCallback } from "./symbols";
 import { managerType } from "./domains";
+import { functionSpecializationTrace, selectSpecializationTrace } from "./symbols";
 
 // Scalar effects 0..7 are followed by allocation, read and write effects,
 // each with four domain contexts. Two rows per function hold the effect set.
@@ -125,7 +126,10 @@ function validateEffects(fn: i32, onlyThreadLocal: bool): void {
         outputEffect(effect);
         count++;
     }
-    if (count != 0) endDiagnostic();
+    if (count != 0) {
+        selectSpecializationTrace(functionSpecializationTrace(fn));
+        endDiagnostic();
+    }
 }
 
 export function inferEffects(): void {

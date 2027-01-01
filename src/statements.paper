@@ -19,6 +19,7 @@ import { emitThrow } from "./emitter";
 import { detachedTask } from "./expressions";
 import { promiseType, promiseThrows, taskOwner, taskArrayType } from "./symbols";
 import { genericArguments, selectGenericArguments, functionGenericArguments } from "./symbols";
+import { specializationTrace, selectSpecializationTrace, functionSpecializationTrace } from "./symbols";
 import { objectType } from "./symbols";
 import { declareHiddenLocal } from "./scope";
 import { ordinaryArray, patternLocal, patternIndex, patternProjection, slicedArray, remainingObject,
@@ -1151,6 +1152,9 @@ function arrowBody(fn: i32): void {
 function compileFunction(fn: i32, inferResult: bool): void {
     const priorTypeArguments = genericArguments();
     selectGenericArguments(functionGenericArguments(fn));
+    const priorTrace = specializationTrace();
+    const trace = functionSpecializationTrace(fn);
+    if (trace != 0) selectSpecializationTrace(trace);
     const priorDomain = ambientDomain();
     const priorHandler = word(0, 20, 3);
     const priorConstruction = word(0, 20, 5);
@@ -1260,6 +1264,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     store(0, 8, 1, priorSwitch);
     store(0, 8, 3, priorUnreachable);
     selectGenericArguments(priorTypeArguments);
+    selectSpecializationTrace(priorTrace);
 }
 
 export function inferFunction(fn: i32, token: i32): void {

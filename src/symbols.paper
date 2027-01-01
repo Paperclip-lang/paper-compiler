@@ -19,6 +19,26 @@ import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balan
 // Table 6 holds interned aggregates. Rows are offset by 14 to leave room for scalar types.
 // Table 7 holds struct fields.
 
+export function scalarName(ty: i32): string {
+    if (ty == 0) return "void";
+    if (ty == 1) return "bool";
+    if (ty == 2) return "i8";
+    if (ty == 3) return "i16";
+    if (ty == 4) return "i32";
+    if (ty == 5) return "i64";
+    if (ty == 6) return "u8";
+    if (ty == 7) return "u16";
+    if (ty == 8) return "u32";
+    if (ty == 9) return "u64";
+    if (ty == 10) return "isize";
+    if (ty == 11) return "usize";
+    if (ty == 12) return "f32";
+    if (ty == 13) return "f64";
+    if (ty == 14) return "string";
+    if (ty == instantType()) return "instant";
+    return "duration";
+}
+
 export function builtin(token: i32): i32 {
     if (tokenText(token, "void")) return 0;
     if (tokenText(token, "bool")) return 1;
@@ -507,7 +527,7 @@ function importAlias(file: i32, token: i32): i32 {
     return 0;
 }
 
-// Table 36 holds templates, their parameter lists, and immutable substitutions.
+// Table 36 holds templates, parameters, substitutions and specialization traces.
 // Table 37 links function and type IDs to their own substitutions.
 function genericRow(): i32 {
     const row = word(0, 21, 0) + 1;
@@ -598,6 +618,23 @@ export function classTypeArgument(ty: i32, index: i32): i32 {
     let arg = word(37, ty, 3);
     for (let i = 0; i < index; i++) arg = word(36, arg, 0);
     return word(36, arg, 2);
+}
+
+export function specializationTrace(): i32 { return word(0, 21, 8); }
+export function selectSpecializationTrace(trace: i32): void { store(0, 21, 8, trace); }
+export function functionSpecializationTrace(fn: i32): i32 {
+    const trace = word(37, fn, 9);
+    if (trace != 0) return trace;
+    return word(37, methodClass(fn), 10);
+}
+
+function recordSpecialization(template: i32, args: i32, token: i32): i32 {
+    const row = genericRow();
+    store(36, row, 0, specializationTrace());
+    store(36, row, 1, token);
+    store(36, row, 2, word(36, template, 1));
+    store(36, row, 3, args);
+    return row;
 }
 
 export function genericArguments(): i32 { return word(0, 21, 2); }
@@ -744,6 +781,9 @@ export function specializeFunction(template: i32, types: i32[], token: i32): i32
     store(37, fn, 0, template);
     store(37, fn, 1, args);
     store(37, fn, 5, depth);
+    const priorTrace = specializationTrace();
+    const trace = recordSpecialization(template, args, token);
+    store(37, fn, 9, trace);
     store(4, fn, 0, word(36, template, 1));
     store(4, fn, 1, genericFile(template));
     store(4, fn, 3, genericSignature(template));
@@ -753,7 +793,9 @@ export function specializeFunction(template: i32, types: i32[], token: i32): i32
     store(16, fn, 1, word(36, template, 10));
     const priorToken = cursor();
     const priorFile = currentFile();
+    selectSpecializationTrace(trace);
     readSignature(fn);
+    selectSpecializationTrace(priorTrace);
     seek(priorToken);
     setFile(priorFile);
     return fn;
@@ -770,6 +812,9 @@ export function specializeClass(template: i32, types: i32[], token: i32): i32 {
     store(37, ty, 2, template);
     store(37, ty, 3, args);
     store(37, ty, 7, depth);
+    const priorTrace = specializationTrace();
+    const trace = recordSpecialization(template, args, token);
+    store(37, ty, 10, trace);
     store(6, row, 0, 3);
     store(6, row, 1, word(36, template, 1));
     store(6, row, 2, genericFile(template));
@@ -778,10 +823,12 @@ export function specializeClass(template: i32, types: i32[], token: i32): i32 {
     const priorFile = currentFile();
     const priorDepth = word(0, 21, 3);
     store(0, 21, 3, depth);
+    selectSpecializationTrace(trace);
     const priorFn = size(4);
     resolveMembers(ty);
     for (let fn = priorFn + 1; fn <= size(4); fn++) readSignature(fn);
     store(0, 21, 3, priorDepth);
+    selectSpecializationTrace(priorTrace);
     seek(priorToken);
     setFile(priorFile);
     return ty;
@@ -2120,6 +2167,7 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
     const fn = append(4);
     store(37, fn, 1, genericArguments());
     store(37, fn, 5, word(37, state(2), 5));
+    store(37, fn, 9, specializationTrace());
     if (genericArguments() == 0) store(1, token, 6, fn);
     else {
         store(37, fn, 6, word(1, token, 7));

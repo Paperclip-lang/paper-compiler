@@ -544,7 +544,7 @@ void paper_write_span(int32_t file, int32_t start, int32_t end) {
     if (size && fwrite(source->data + start, 1, size, output()) != size) io_error("compiler output");
 }
 
-void paper_diagnostic_start(int32_t file, int32_t position) {
+static void diagnostic_location(int32_t file, int32_t position, const char *severity) {
     Source *source = find_source(file);
     if (position < 0 || (size_t)position > source->length) die("invalid diagnostic location");
     int line = 1, column = 1;
@@ -556,8 +556,16 @@ void paper_diagnostic_start(int32_t file, int32_t position) {
             column++;
         }
     }
-    fprintf(stderr, "%s:%d:%d: error: ", source->path, line, column);
+    fprintf(stderr, "%s:%d:%d: %s: ", source->path, line, column, severity);
     reporting = true;
+}
+
+void paper_diagnostic_start(int32_t file, int32_t position) {
+    diagnostic_location(file, position, "error");
+}
+
+void paper_diagnostic_note(int32_t file, int32_t position) {
+    diagnostic_location(file, position, "note");
 }
 
 void paper_abort(void) { exit(1); }

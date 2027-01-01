@@ -1,0 +1,121 @@
+import { word, output, outputNumber, startDiagnosticNote } from "./platform";
+import { tokenFile, tokenStart, outputToken } from "./lexer";
+import { specializationTrace, scalarName, aggregateKind, aggregateName, element, length, classTemplate, objectType,
+         callable, callableParameters, callableNext, callableInput, callableConsumes, callableThrows, pureCallable,
+         asyncCallable, promiseThrows, nextThrown, thrownType, instantType, durationType } from "./symbols";
+
+function outputErrors(errors: i32, separator: string): void {
+    for (let row = errors; row != 0; row = nextThrown(row)) {
+        output(separator);
+        outputTypeName(thrownType(row));
+    }
+}
+
+function outputTypeArguments(args: i32, named: bool): void {
+    for (let arg = args; arg != 0; arg = word(36, arg, 0)) {
+        if (arg != args) output(", ");
+        if (named) {
+            outputToken(word(36, arg, 1));
+            output(" = ");
+        }
+        outputTypeName(word(36, arg, 2));
+    }
+}
+
+function outputCallableType(ty: i32, kind: i32): void {
+    if (asyncCallable(ty)) output("async ");
+    if (pureCallable(ty)) output("pure ");
+    if (kind == 12) output("closure ");
+    if (kind == 13) output("scoped ");
+    output("(");
+    const first = callableParameters(ty);
+    for (let param = first; param != 0; param = callableNext(param)) {
+        if (param != first) output(", ");
+        if (callableConsumes(param)) output("move ");
+        outputTypeName(callableInput(param));
+    }
+    output(") => ");
+    const errors = callableThrows(ty);
+    if (asyncCallable(ty)) {
+        output("Promise<");
+        outputTypeName(element(ty));
+        outputErrors(errors, ", ");
+        output(">");
+        return;
+    }
+    outputTypeName(element(ty));
+    if (errors == 0) return;
+    output(" throws ");
+    const multiple = nextThrown(errors) != 0;
+    if (multiple) output("(");
+    outputTypeName(thrownType(errors));
+    outputErrors(nextThrown(errors), ", ");
+    if (multiple) output(")");
+}
+
+function containerName(kind: i32): string {
+    if (kind == 5) return "Promise";
+    if (kind == 6) return "Channel";
+    if (kind == 7) return "Mutex";
+    if (kind == 8) return "RwLock";
+    if (kind == 9) return "Atomic";
+    return "Thread";
+}
+
+export function outputTypeName(ty: i32): void {
+    if (ty >= 0 && ty <= 14) {
+        output(scalarName(ty));
+        return;
+    }
+    if (ty == instantType()) {
+        output("Instant");
+        return;
+    }
+    if (ty == durationType()) {
+        output("Duration");
+        return;
+    }
+    const kind = aggregateKind(ty);
+    if (kind == 2 || kind == 4 || kind == 15) {
+        const item = element(ty);
+        if (callable(item)) output("(");
+        outputTypeName(item);
+        if (callable(item)) output(")");
+        output("[");
+        if (kind == 2) outputNumber(length(ty));
+        output("]");
+    } else if (callable(ty)) outputCallableType(ty, kind);
+    else if (kind >= 5 && kind <= 10) {
+        output(containerName(kind));
+        output("<");
+        outputTypeName(element(ty));
+        if (kind == 5) outputErrors(promiseThrows(ty), ", ");
+        output(">");
+    } else if (kind == 16) {
+        output("{");
+        const errors = callableThrows(ty);
+        outputTypeName(thrownType(errors));
+        outputErrors(nextThrown(errors), ", ");
+        output("}");
+    } else if (objectType(ty)) output("Object");
+    else if (ty >= 15 && aggregateName(ty) != 0) {
+        outputToken(aggregateName(ty));
+        if (classTemplate(ty) != 0) {
+            output("<");
+            outputTypeArguments(word(37, ty, 3), false);
+            output(">");
+        }
+    } else output("<unknown type>");
+}
+
+export function outputSpecializationNotes(): void {
+    for (let trace = specializationTrace(); trace != 0; trace = word(36, trace, 0)) {
+        const token = word(36, trace, 1);
+        startDiagnosticNote(tokenFile(token), tokenStart(token));
+        output("while specializing ");
+        outputToken(word(36, trace, 2));
+        output(" (");
+        outputTypeArguments(word(36, trace, 3), true);
+        output(")\n");
+    }
+}

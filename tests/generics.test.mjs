@@ -133,6 +133,45 @@ test("wildcard extensions do not leak into imported modules", t => {
   assert.match(result.stderr, /library\.paper:\d+:\d+: error: unknown string member/);
 });
 
+test("generic extension errors show the resource type and the chain of instantiation sites", t => {
+  const result = project(t, [
+    'import extension * from "./library";',
+    'class Tag { id: i32; drop(): void {} }',
+    'function main(): void {',
+    '  const tags: Tag[] = [new Tag(1)];',
+    '  tags.filter(tag => true);',
+    '}',
+  ].join("\n"), [
+    'function cloneItem<Item>(item: Item): Item { return copy item; }',
+    'export function filter<T>(values: T[], test: (T) => bool): T[] {',
+    '  const result: T[] = [];',
+    '  for (const value of values) {',
+    '    if (test(value)) result.push(cloneItem(value));',
+    '  }',
+    '  return move result;',
+    '}',
+  ].join("\n"))("check");
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(result.stderr.trim().split(/\r?\n/).map(line => line.replace(/^.*?(?=(?:library|main)\.paper:)/, "")), [
+    "library.paper:1:53: error: cannot copy a class with drop: 'Tag' requires its own public clone(): Tag",
+    "library.paper:5:34: note: while specializing cloneItem (Item = Tag)",
+    "main.paper:5:8: note: while specializing filter (T = Tag)",
+  ]);
+});
+
+test("a completed specialization does not add context to an unrelated error", t => {
+  const result = project(t, `
+    function identity<T>(value: T): T { return copy value; }
+    function main(): void {
+      print(identity(1));
+      print(missing);
+    }
+  `)("check");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /unknown value/);
+  assert.doesNotMatch(result.stderr, /while specializing/);
+});
+
 test("generic extensions preserve move receivers, checked errors and effect contracts", t => {
   const library = `
     export class Empty extends Exception {}

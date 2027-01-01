@@ -7,10 +7,10 @@ import { fsRecord, fsFieldName } from "./fs";
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, tokenText, outputToken } from "./lexer";
-import { errorSetType } from "./symbols";
+import { errorSetType, scalarName } from "./symbols";
 import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
          asyncCallable, callableThrows, promiseThrows, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
-         methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
+         methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr, virtualCall, rangeEnd, spreadMode } from "./expressions";
 import { arrayMutationValue } from "./expressions";
@@ -59,26 +59,6 @@ function location(token: i32): void {
     output(",\"column\":");
     outputNumber(tokenColumn(token));
     output("}");
-}
-
-function scalarName(ty: i32): string {
-    if (ty == 0) return "void";
-    if (ty == 1) return "bool";
-    if (ty == 2) return "i8";
-    if (ty == 3) return "i16";
-    if (ty == 4) return "i32";
-    if (ty == 5) return "i64";
-    if (ty == 6) return "u8";
-    if (ty == 7) return "u16";
-    if (ty == 8) return "u32";
-    if (ty == 9) return "u64";
-    if (ty == 10) return "isize";
-    if (ty == 11) return "usize";
-    if (ty == 12) return "f32";
-    if (ty == 13) return "f64";
-    if (ty == 14) return "string";
-    if (ty == instantType()) return "instant";
-    return "duration";
 }
 
 function compositeName(kind: i32): string {

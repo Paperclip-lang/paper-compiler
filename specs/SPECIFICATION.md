@@ -461,6 +461,8 @@ A function call can supply all type arguments explicitly or infer them from its 
 
 Type arguments are specialized at compile time. The compiler reuses the same instantiation for repeated uses of the same declaration with the same concrete arguments. The [generics example](../examples/generics.paper) demonstrates an interface bound.
 
+An error discovered while checking a specialization keeps its original source location. The compiler adds source-located notes for the sites that requested the specialization and lists the concrete type arguments. For nested specializations the notes run from the innermost site back to the original use.
+
 ### 3.7 Array slices, spread and destructuring
 
 `values[start:end]` copies the half-open element range of a fixed or dynamic array into an owned `T[]` in the active memory domain. Omitted endpoints default to zero and the source length. Bounds are checked. Negative endpoints, reversed ranges and endpoints past the source length cause a runtime diagnostic. The source and endpoints are evaluated once, from left to right.

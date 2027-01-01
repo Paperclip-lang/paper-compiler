@@ -31,6 +31,7 @@ import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, a
          callableThrows, inferThrows, addInferredThrow } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
 import { copyHook, hasDestructor, parameterExclusive, callableTarget, nextCallableTarget, errorSetType } from "./symbols";
+import { outputTypeName } from "./diagnostics";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -447,7 +448,14 @@ function copyAccess(ty: i32, context: i32, token: i32, required: bool, visited: 
             return;
         }
         if (hasDestructor(ty)) {
-            if (required) tokenError(token, "cannot copy a class with drop without its own public clone(): Class");
+            if (required) {
+                startDiagnostic(tokenFile(token), tokenStart(token));
+                output("cannot copy a class with drop: '");
+                outputTypeName(ty);
+                output("' requires its own public clone(): ");
+                outputTypeName(ty);
+                endDiagnostic();
+            }
             return;
         }
         for (let i = 0; i < length(ty); i++) copyAccess(fieldType(fieldAt(ty, i)), context, token, required, visited, variants);

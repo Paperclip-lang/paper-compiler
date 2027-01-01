@@ -1,0 +1,23 @@
+class CheckFailed extends Exception {}
+
+async function main(): void {
+    const check: async (move name: string) => Promise<void, CheckFailed> =
+        async (move name: string): void throws CheckFailed => {
+            print(`Checking ${name}`);
+            throw new CheckFailed(name);
+        };
+
+    {
+        const ignored = check("optional source");
+        await yieldNow();
+        // This scope drops the task and its stored exception.
+    }
+    print("Continuing after the optional check");
+
+    const required = check("required source");
+    try {
+        await required;
+    } catch (error: CheckFailed) {
+        print(`Check failed: ${error.message}`);
+    }
+}

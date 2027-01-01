@@ -8,7 +8,7 @@ import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutp
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
 import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
-         asyncCallable, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
+         asyncCallable, callableThrows, promiseThrows, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr, virtualCall } from "./expressions";
@@ -95,6 +95,16 @@ function compositeName(kind: i32): string {
     return "thread";
 }
 
+function dumpThrows(errors: i32): void {
+    if (errors == 0) return;
+    output(",\"throws\":[");
+    for (let row = errors; row != 0; row = nextThrown(row)) {
+        if (row != errors) output(",");
+        dumpType(thrownType(row));
+    }
+    output("]");
+}
+
 function dumpType(ty: i32): void {
     const kind = aggregateKind(ty);
     output("{\"kind\":\"");
@@ -126,6 +136,7 @@ function dumpType(ty: i32): void {
             if (pureCallable(ty)) output(",\"pure\":true");
             output(",\"result\":");
             dumpType(element(ty));
+            dumpThrows(callableThrows(ty));
             output(",\"parameters\":[");
             const first = callableParameters(ty);
             for (let param = first; param != 0; param = callableNext(param)) {
@@ -164,6 +175,7 @@ function dumpType(ty: i32): void {
         } else {
             output(",\"element\":");
             dumpType(element(ty));
+            if (kind == 5) dumpThrows(promiseThrows(ty));
             if (kind == 2) {
                 output(",\"length\":");
                 outputNumber(length(ty));
@@ -622,14 +634,7 @@ function signature(fn: i32): void {
     location(functionName(fn));
     output(",\"result\":");
     dumpType(functionResult(fn));
-    if (firstThrown(fn) != 0) {
-        output(",\"throws\":[");
-        for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
-            if (row != firstThrown(fn)) output(",");
-            dumpType(thrownType(row));
-        }
-        output("]");
-    }
+    dumpThrows(firstThrown(fn));
     output(",\"exported\":");
     jsonBool(word(4, fn, 2) != 0);
     output(",\"pure\":");

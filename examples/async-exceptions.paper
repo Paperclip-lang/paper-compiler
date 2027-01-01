@@ -1,0 +1,35 @@
+class InvalidPort extends Exception {
+    port: i32;
+
+    constructor(port: i32) {
+        super("Port must be between 1 and 65535");
+        this.port = port;
+    }
+}
+
+async function validatePort(port: i32): i32 throws InvalidPort {
+    await yieldNow();
+    if (port < 1 || port > 65535) throw new InvalidPort(port);
+    return port;
+}
+
+async function loadPort(port: i32): i32 throws InvalidPort {
+    const pending: Promise<i32, InvalidPort> = validatePort(port);
+    return await pending;
+}
+
+async function main(): void {
+    const valid = loadPort(8080);
+    const invalid = loadPort(70000);
+    print("Both tasks started");
+
+    try {
+        const port = await valid;
+        print(`Listening on port ${port}`);
+        await invalid;
+    } catch (error: InvalidPort) {
+        print(`Rejected port ${error.port}: ${error.message}`);
+        const trace = error.formatStackTrace();
+        if (trace.length > 0) print(trace);
+    }
+}

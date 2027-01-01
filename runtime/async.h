@@ -21,6 +21,9 @@ void paper_task_set_timer(Task *task, uint64_t (*remaining)(void *), Wait wait);
 Task *paper_external_task_start(uintptr_t operation, const char *site);
 void paper_task_drop(Task *task);
 int paper_task_take(Task **owner, void *result);
+void paper_task_set_error_slot(Task *task, void **slot, Drop drop_error);
+// Returns 0 while pending, 1 for a result, and 2 for an owned error.
+int paper_task_take_checked(Task **owner, void *result, void **error);
 int paper_task_run(Task *root, void *result, const char *site);
 
 Channel *paper_channel_new(size_t capacity, size_t stride, Drop drop_message, const char *site);

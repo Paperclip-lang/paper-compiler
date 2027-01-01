@@ -10,6 +10,7 @@ import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction, discoverLiteral } from "./statements";
+import { firstThrown, callableThrows } from "./symbols";
 import { word, store } from "./platform";
 import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
@@ -306,7 +307,7 @@ function namedCall(fn: i32, token: i32, receiver: i32): i32 {
     const args = argumentsFor(fn, receiver);
     if (functionResult(fn) < 0) inferFunction(fn, token);
     let result = functionResult(fn);
-    if (functionAsync(fn)) result = containerType(5, result, 0, token);
+    if (functionAsync(fn)) result = containerType(5, result, firstThrown(fn), token);
     return make(9, result, token, fn, args);
 }
 
@@ -1218,8 +1219,17 @@ function typeEnd(start: i32): i32 {
 function startsArrow(open: i32): bool {
     const close = closingToken(open, "(", ")");
     if (close == 0) return false;
-    if (tokenText(close + 1, "=>")) return true;
-    return tokenText(close + 1, ":") && tokenText(typeEnd(close + 2), "=>");
+    let after = close + 1;
+    if (tokenText(after, ":")) after = typeEnd(after + 1);
+    if (tokenText(after, "throws")) {
+        after++;
+        while (tokenKind(after) == 1) {
+            after++;
+            if (!tokenText(after, ",")) break;
+            after++;
+        }
+    }
+    return tokenText(after, "=>");
 }
 
 function startsFunctionLiteral(token: i32): bool {
@@ -1269,7 +1279,7 @@ function indirectCallResult(ty: i32, token: i32): i32 {
     const result = element(ty);
     if (!asyncCallable(ty)) return result;
     requireAsync(token, "async call requires an async function");
-    return containerType(5, result, 0, token);
+    return containerType(5, result, callableThrows(ty), token);
 }
 
 function indirectCall(callee: i32, token: i32): i32 {

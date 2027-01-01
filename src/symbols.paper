@@ -333,6 +333,8 @@ export function callable(ty: i32): bool {
 export function asyncCallable(ty: i32): bool {
     return callable(ty) && word(6, ty - 14, 2) != 0;
 }
+export function callableThrows(ty: i32): i32 { return word(6, ty - 14, 15); }
+export function promiseThrows(ty: i32): i32 { return length(ty); }
 export function closureType(ty: i32): bool {
     const kind = aggregateKind(ty);
     return kind == 12 || kind == 13;
@@ -514,11 +516,41 @@ export function firstThrown(fn: i32): i32 {
 export function nextThrown(row: i32): i32 { return word(34, row, 1); }
 export function thrownType(row: i32): i32 { return word(34, row, 0); }
 
-export function allowsThrow(fn: i32, ty: i32): bool {
-    for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
+function coversThrown(first: i32, ty: i32): bool {
+    for (let row = first; row != 0; row = nextThrown(row)) {
         if (exceptionSubtype(ty, thrownType(row))) return true;
     }
     return false;
+}
+
+export function allowsThrow(fn: i32, ty: i32): bool { return coversThrown(firstThrown(fn), ty); }
+
+function sameThrows(left: i32, right: i32): bool {
+    if (left == right) return true;
+    for (let row = left; row != 0; row = nextThrown(row)) {
+        if (!coversThrown(right, thrownType(row))) return false;
+    }
+    for (let row = right; row != 0; row = nextThrown(row)) {
+        if (!coversThrown(left, thrownType(row))) return false;
+    }
+    return true;
+}
+
+function readThrows(): i32 {
+    let first = 0;
+    while (true) {
+        const token = cursor();
+        const ty = readType(false);
+        if (!exceptionSubtype(ty, exceptionBase())) tokenError(token, "throws requires an Exception type");
+        if (coversThrown(first, ty)) tokenError(token, "redundant exception in throws");
+        const row = word(0, 20, 2) + 1;
+        store(0, 20, 2, row);
+        store(34, row, 0, ty);
+        store(34, row, 1, first);
+        first = row;
+        if (!accept(",")) break;
+    }
+    return first;
 }
 
 export function findType(file: i32, token: i32): i32 {
@@ -962,7 +994,9 @@ export function arrayType(item: i32, count: i32, token: i32): i32 {
 export function containerType(kind: i32, item: i32, count: i32, token: i32): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
-        if (aggregateKind(ty) == kind && element(ty) == item && length(ty) == count) return ty;
+        if (aggregateKind(ty) != kind || element(ty) != item) continue;
+        if (kind == 5 && sameThrows(length(ty), count)) return ty;
+        if (kind != 5 && length(ty) == count) return ty;
     }
     const row = append(6);
     store(6, row, 0, kind);
@@ -992,11 +1026,12 @@ function sameCallableInputs(left: i32, right: i32): bool {
     return a == b;
 }
 
-function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchronous: bool, pureCallback: bool): i32 {
+function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchronous: bool, pureCallback: bool, errors: i32): i32 {
     for (let row = 1; row <= size(6); row++) {
         const ty = row + 14;
         if (aggregateKind(ty) == kind && element(ty) == result && asyncCallable(ty) == asynchronous &&
-            pureCallable(ty) == pureCallback && sameCallableInputs(inputs, callableParameters(ty))) return ty;
+            pureCallable(ty) == pureCallback && sameThrows(errors, callableThrows(ty)) &&
+            sameCallableInputs(inputs, callableParameters(ty))) return ty;
     }
     const row = append(6);
     store(6, row, 0, kind);
@@ -1008,6 +1043,7 @@ function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchron
     store(6, row, 3, result);
     store(6, row, 5, inputs);
     if (pureCallback) store(6, row, 14, 1);
+    if (errors != 0) store(6, row, 15, errors);
     let index = 0;
     for (let param = inputs; param != 0; param = callableNext(param)) {
         store(26, param, 3, row + 14);
@@ -1051,7 +1087,7 @@ export function exclusiveAccess(mode: i32): bool {
 }
 
 export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
-    if (firstThrown(fn) != 0) tokenError(token, "throwing functions must be called directly");
+    if (firstThrown(fn) != 0 && !functionAsync(fn)) tokenError(token, "throwing functions must be called directly");
     const pureCallback = pureCallable(hint);
     let cacheColumn = 2;
     let nextColumn = 3;
@@ -1084,7 +1120,7 @@ export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
         if (scopedClosure(hint) && !transfers) kind = 13;
     }
     if (pureCallback && (kind != 11 || functionAsync(fn))) tokenError(token, "pure callback requires a synchronous function without captures");
-    const ty = callableType(token, inputs, functionResult(fn), kind, functionAsync(fn), pureCallback);
+    const ty = callableType(token, inputs, functionResult(fn), kind, functionAsync(fn), pureCallback, firstThrown(fn));
     store(25, fn, cacheColumn, ty);
     store(25, fn, nextColumn, callableTarget(ty));
     store(6, ty - 14, 12, fn);
@@ -1110,9 +1146,14 @@ function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallbac
     }
     need(")");
     need("=>");
-    const result = readType(true);
+    let result = readType(true);
+    let errors = 0;
+    if (asynchronous && promiseType(result)) {
+        errors = promiseThrows(result);
+        result = element(result);
+    }
     requireReturnType(result, token);
-    return callableType(token, inputs, result, kind, asynchronous, pureCallback);
+    return callableType(token, inputs, result, kind, asynchronous, pureCallback, errors);
 }
 
 function readNamedType(): i32 {
@@ -1125,6 +1166,8 @@ function readNamedType(): i32 {
     if (kind != 0) {
         need("<");
         const item = readType(kind == 5 || kind == 10);
+        let errors = 0;
+        if (kind == 5 && accept(",")) errors = readThrows();
         need(">");
         if (handleType(item)) tokenError(token, "handles cannot be nested");
         if (scopedClosure(item)) tokenError(token, "a scoped closure cannot be stored in a container");
@@ -1132,7 +1175,7 @@ function readNamedType(): i32 {
         if (kind == 9 && item != 1 && !integer(item)) tokenError(token, "Atomic requires an integer or bool");
         if (kind == 10 && managed(item)) tokenError(token, "thread results require copyable data");
         if (kind >= 7) enableSynchronization();
-        ty = containerType(kind, item, 0, token);
+        ty = containerType(kind, item, errors, token);
     } else if (ty < 0) {
         ty = findType(currentFile(), token);
         if (interfaceType(ty)) tokenError(token, "interface names are only valid in inheritance clauses");
@@ -1468,29 +1511,24 @@ function readSignature(id: i32): void {
     }
     let result = -1;
     if (accept(":") && !accept("auto")) result = readType(true);
-    if (functionAsync(id) && promiseType(result)) result = element(result);
+    let errors = 0;
+    if (functionAsync(id) && promiseType(result)) {
+        errors = promiseThrows(result);
+        result = element(result);
+    }
     requireReturnType(result, functionName(id));
     if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     store(4, id, 4, result);
     if (accept("throws")) {
         const token = cursor();
-        if (functionAsync(id) || functionThread(id) || functionPure(id) || libraryName(id) != 0 || contractMethod(id)) {
-            tokenError(token, "throws requires a synchronous Paper function or method");
+        if (functionThread(id) || functionPure(id) || libraryName(id) != 0 || contractMethod(id)) {
+            tokenError(token, "throws requires a Paper function or method that accepts checked exceptions");
         }
-        while (true) {
-            const typeToken = cursor();
-            const ty = readType(false);
-            if (!exceptionSubtype(ty, exceptionBase())) tokenError(typeToken, "throws requires an Exception type");
-            if (allowsThrow(id, ty)) tokenError(typeToken, "redundant exception in throws");
-            const row = word(0, 20, 2) + 1;
-            store(0, 20, 2, row);
-            store(34, row, 0, ty);
-            store(34, row, 1, firstThrown(id));
-            store(33, id, 0, row);
-            if (!accept(",")) break;
-        }
+        if (errors != 0) tokenError(token, "declare async errors in either Promise or throws");
+        errors = readThrows();
     }
+    if (errors != 0) store(33, id, 0, errors);
     if (contractMethod(id)) {
         if (result < 0) tokenError(functionName(id), "interface methods require an explicit return type");
         need(";");
@@ -1537,7 +1575,17 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
         if (accept("auto")) result = -1;
         else result = readType(true);
     }
-    if (asynchronous && promiseType(result)) result = element(result);
+    let errors = 0;
+    const annotatedPromise = asynchronous && promiseType(result);
+    if (annotatedPromise) {
+        errors = promiseThrows(result);
+        result = element(result);
+    }
+    if (asynchronous && accept("throws")) {
+        if (errors != 0) tokenError(cursor(), "declare async errors in either Promise or throws");
+        errors = readThrows();
+    } else if (asynchronous && !annotatedPromise && callable(hint)) errors = callableThrows(hint);
+    if (errors != 0) store(33, fn, 0, errors);
     requireReturnType(result, token);
     if (arrow) need("=>");
     if (arrow && !at("{")) store(25, fn, 0, 2);

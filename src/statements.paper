@@ -1,7 +1,7 @@
 import { staticInitializer, requireFieldAccess, functionConstructor, constructorClass, baseClass, methodReceiver, ownFieldCount, firstField, fieldAt, length, findField, fieldType, declaringClass } from "./symbols";
 import { irStage, beginStatement, endStatement, statementData, recordIrLocal, recordIrCapture, resetIrRecords } from "./ir_records";
 import { emitIrFunction } from "./ir_dump";
-import { inAsyncBody, recordFrameLocal, recordFrameCapture, cleanupFrameLocal, beginAsyncBody, completeAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
+import { inAsyncBody, recordFrameLocal, recordFrameCapture, recordFrameHandler, unwindAsyncLocals, unwindBeforeGuard, cleanupFrameLocal, beginAsyncBody, completeAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
 import { memoryEffect } from "./effects";
 import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain } from "./domains";
 import { word, store, output, muteOutput } from "./platform";
@@ -340,6 +340,7 @@ function lockStatement(token: i32): bool {
     else output(",0,");
     runtimeSite(token);
     output(");\n");
+    if (inAsyncBody() && exceptionBase() != 0) unwindBeforeGuard(localId(row));
     markInitialized(row, binding);
     const guards = word(0, 4, 2);
     store(0, 4, 2, guards + 1);
@@ -675,7 +676,7 @@ function switchStatement(token: i32): bool {
 }
 
 function requireExceptionContext(token: i32): void {
-    if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
+    if (functionThread(state(2))) tokenError(token, "checked exceptions are unavailable in thread functions");
 }
 
 function tryStatement(token: i32): bool {
@@ -702,9 +703,13 @@ function tryStatement(token: i32): bool {
     store(35, handler, 4, 0);
     store(35, handler, 5, ambientDomain());
     store(0, 20, 3, handler);
-    output("{P_exception *");
-    variable("p_caught", handler);
-    output("=NULL;\n");
+    output("{");
+    if (inAsyncBody()) recordFrameHandler(handler);
+    else {
+        output("P_exception *");
+        variable("p_caught", handler);
+        output("=NULL;\n");
+    }
     seek(bodyToken);
     const bodyFalls = block(false);
     store(0, 20, 3, outer);
@@ -714,6 +719,11 @@ function tryStatement(token: i32): bool {
     output(";\n");
     variable("p_catch", handler);
     output(":;{");
+    if (inAsyncBody()) {
+        let last = 0;
+        if (floor > state(7)) last = localId(floor);
+        unwindAsyncLocals(last);
+    }
     selectFlow(caught);
     const handlerRecord = beginStatement(22, handler);
     const row = declareLocal(binding, ty, false, floor);
@@ -722,15 +732,24 @@ function tryStatement(token: i32): bool {
     setLocalDomain(row, ambientDomain());
     recordIrLocal(row);
     statementData(0, localId(row), 0);
-    cType(ty);
-    output(" ");
+    if (inAsyncBody()) recordFrameLocal(row, true);
+    else {
+        cType(ty);
+        output(" ");
+    }
     slotName(row);
-    cleanupAttribute(ty);
+    if (!inAsyncBody()) cleanupAttribute(ty);
     output("=(");
     cType(ty);
     output(")");
+    if (inAsyncBody()) output("p_f->");
     variable("p_caught", handler);
     output(";\n");
+    if (inAsyncBody()) {
+        output("p_f->");
+        variable("p_caught", handler);
+        output("=NULL;\n");
+    }
     seek(catchBody);
     const catchFalls = blockFrom(false, floor);
     dropScope(floor);

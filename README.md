@@ -89,7 +89,7 @@ function main(): void {
 
 `throw` consumes an owned exception. Use `throw move error` to rethrow a caught value, preserving its concrete type, fields and original trace. Scope cleanup runs while an exception propagates, including object destruction and lock release. `formatStackTrace()` returns an owned string with source locations from the throw through the propagation path. Build or run with `--no-stack-trace` to keep exception handling and return an empty trace.
 
-Synchronous `try`, `catch`, `throw` and direct throwing calls work inside `memory (manager)`. When propagation crosses a domain boundary, it copies the exception into the destination before releasing the source. The copy obeys the domain's export policy. Bind throwing managed array elements before constructing the array. Constructor arguments may throw before the instance is allocated. Native failures and existing runtime traps retain their current behavior. Async and thread entry points, throwing constructors, throwing callable values and `finally` are outside the current implementation.
+`try`, `catch`, `throw` and direct synchronous throwing calls work inside `memory (manager)`. When propagation crosses a domain boundary, it copies the exception into the destination before releasing the source. The copy obeys the domain's export policy. Bind throwing managed array elements before constructing the array. Constructor arguments may throw before the instance is allocated. Native failures and existing runtime traps retain their current behavior. Thread entry points, throwing constructors, synchronous throwing callable values and `finally` are outside the current implementation.
 
 ## Implemented language
 
@@ -153,6 +153,10 @@ The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`
 ### Async functions and typed channels
 
 An `async function` schedules a task when called from another async function. The caller owns a `Promise<T>` and consumes it with `await`, `cancel(task)` or scope exit. Async functions can return `T` or annotate the result as `Promise<T>`. An await can stand alone or be the entire initializer, simple local assignment value or return value. The executor runs cooperatively on one OS thread. Use `await yieldNow()` to give other tasks a turn. Live borrows and explicit memory selections cannot cross suspension.
+
+Named and anonymous async functions can declare checked exceptions with `throws`. The resulting `Promise<T, ErrorType>` carries that contract to `await`, where the compiler requires a matching `catch` or `throws`. The call itself can be used without `await`. Cancelling or dropping a task releases its stored exception without raising it in the caller. An async `main` must catch every checked exception.
+
+Run the [named async example](examples/async-exceptions.paper) to see a task pass a checked exception through two awaits. The [async callback example](examples/async-exception-callback.paper) shows what happens when a completed task is dropped or awaited.
 
 Named async functions can be passed as callbacks. The type `async (i32) => i32` describes a callback whose call produces a `Promise<i32>`. Await it inside an async function with `const value = await callback(42);`. Managed parameters must transfer ownership, as in `async (move job: Job) => void` and `await callback(move job);`.
 

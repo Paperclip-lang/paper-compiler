@@ -14,6 +14,8 @@ struct Task {
     int (*subscribe)(void *, void (*)(void *), void *);
     uint64_t (*remaining)(void *);
     Drop drop_result;
+    void **error;
+    Drop drop_error;
     PaperExternalDriver *driver;
     int queued, done;
 };
@@ -128,6 +130,11 @@ void paper_task_set_timer(Task *task, uint64_t (*remaining)(void *), Wait wait) 
     task->wait = wait;
 }
 
+void paper_task_set_error_slot(Task *task, void **slot, Drop drop_error) {
+    task->error = slot;
+    task->drop_error = drop_error;
+}
+
 void paper_task_drop(Task *task) {
     if (!task) return;
     unlink_task(task);
@@ -136,19 +143,30 @@ void paper_task_drop(Task *task) {
         release_driver(task);
         task->step(task->frame, 1);
     }
+    else if (task->error && *task->error) task->drop_error(*task->error);
     else if (task->drop_result) task->drop_result(task->result);
     free(task->frame);
     free(task);
 }
 
-int paper_task_take(Task **owner, void *result) {
+int paper_task_take_checked(Task **owner, void *result, void **error) {
     Task *task = *owner;
     if (!task->done) return 0;
-    if (task->result_size) memcpy(result, task->result, task->result_size);
+    int status = 1;
+    if (task->error && *task->error) {
+        if (!error) abort();
+        *error = *task->error;
+        *task->error = NULL;
+        status = 2;
+    } else if (task->result_size) memcpy(result, task->result, task->result_size);
     task->drop_result = NULL;
     *owner = NULL;
     paper_task_drop(task);
-    return 1;
+    return status;
+}
+
+int paper_task_take(Task **owner, void *result) {
+    return paper_task_take_checked(owner, result, NULL);
 }
 
 static int wait_for_progress(void) {

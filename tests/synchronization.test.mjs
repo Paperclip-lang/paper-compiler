@@ -13,7 +13,7 @@ const dir = mkdtempSync(join(tmpdir(), "paper-sync-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 function paper(command, file, ...args) {
-  return invoke(join(root, "bin/paper"), [command, file, ...args]);
+  return invoke(process.execPath, [join(root, "bin/paper.mjs"), command, file, ...args]);
 }
 
 function original(...args) {
@@ -23,6 +23,7 @@ function original(...args) {
 function invoke(executable, args) {
   const result = spawnSync(executable, args, { cwd: root, encoding: "utf8", timeout: 15_000 });
   if (result.error) throw result.error;
+  result.stdout = result.stdout.replaceAll("\r\n", "\n");
   return result;
 }
 
@@ -62,7 +63,7 @@ test("OS threads share locks and drop joins an unconsumed thread", () => {
   for (const opt of ["-O0", "-O2"]) {
     const run = paper("run", path, opt);
     assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.replaceAll("\r\n", "\n"), "123\n10000\n10000\n");
+    assert.equal(run.stdout, "123\n10000\n10000\n");
     if (referenceSupported) {
       const expected = original("run", path, opt);
       assert.equal(expected.status, 0, expected.stderr);
@@ -102,7 +103,7 @@ test("RwLock admits simultaneous readers and lexical exits release guards", () =
   `);
   const run = paper("run", path, "-O2");
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "10\n7\n");
+  assert.equal(run.stdout, "10\n7\n");
 });
 
 test("synchronization handles stay live across async suspension and atomic operations preserve scalar types", () => {
@@ -127,7 +128,7 @@ test("synchronization handles stay live across async suspension and atomic opera
   `);
   const run = paper("run", path, "-O2");
   assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "-1\ntrue\n-128\ntrue\nfalse\n10\n");
+  assert.equal(run.stdout, "-1\ntrue\n-128\ntrue\nfalse\n10\n");
 });
 
 test("the checker enforces thread portability, guard scopes and linear joins", () => {
@@ -197,8 +198,9 @@ test("copies aggregate thread results and links the synchronization ABI from bit
   const bc = join(dir, "sync.bc");
   const built = paper("build", path, "--emit", "llvm-bc", "-o", bc);
   assert.equal(built.status, 0, built.stderr);
-  const executable = join(dir, "sync-native");
-  const linked = invoke(process.env.PAPER_CLANG ?? "clang", [bc, "runtime/synchronization.c", "-pthread", "-lm", "-o", executable]);
+  const executable = join(dir, process.platform === "win32" ? "sync-native.exe" : "sync-native");
+  const threads = process.platform === "linux" ? ["-pthread"] : [];
+  const linked = invoke(process.env.PAPER_CLANG ?? "clang", [bc, "runtime/synchronization.c", ...threads, "-lm", "-o", executable]);
   assert.equal(linked.status, 0, linked.stderr);
   const result = invoke(executable, []);
   assert.equal(result.status, 0, result.stderr);

@@ -484,12 +484,12 @@ function main(): void {
 }
 ```
 
-- A synchronous function or method declares exceptions it can propagate after its result type, using `throws Type1, Type2`. Each listed type must be `Exception` or a subclass. A declared type covers its subclasses. At a direct call, the compiler checks every declared exception. A `throw` is checked using the operand's static type.
+- A function declares exceptions it can propagate after its result type, using `throws Type1, Type2`. Each listed type must be `Exception` or a subclass. A declared type covers its subclasses. The compiler checks a synchronous throwing call at the call site and checks the declared exceptions of an async task at `await`. A `throw` is checked using the operand's static type.
 - Every checked exception must be covered by an enclosing catch or the current function's `throws` clause. A typed catch covers its type and all subclasses. A narrower catch can handle matching objects at runtime, but it does not discharge a broader declaration. The entry function `main` cannot declare `throws`, so all exceptions reaching it must be handled.
 - Each `try { ... }` has one `catch (name: Type) { ... }` or `catch (name) { ... }`. Omitting the type catches all `Exception` values. At runtime the innermost matching catch receives the exception according to its concrete class. The catch applies to the try body. Use nested try blocks to handle multiple cases or to catch errors thrown by a handler.
 - `throw` consumes an owned exception. Throw a fresh object with `throw new Type(...);` or transfer a named owner with `throw move error;`. The catch binding owns the exception, including its concrete class, subclass fields and existing trace. Crossing a scope on an exceptional path destroys live local owners and releases guards as on other scope exits.
-- Checked exception constructs and direct throwing calls work in synchronous code, including inside `memory (manager)`. Within one domain the exception is transferred by ownership. If propagation reaches a handler in another domain or leaves a function's selected domain, the exception is deep-copied to the handler's domain or the function's incoming domain before the source is destroyed. This copy obeys the source domain's export policy. Catch inside the selected domain to handle an exception without exporting it.
-- A throwing function must be called directly. Constructors, `pure` functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause.
+- Checked exception constructs and direct synchronous throwing calls work in synchronous and async functions, including inside `memory (manager)`. Within one domain the exception is transferred by ownership. If propagation reaches a handler in another domain or leaves a function's selected domain, the exception is deep-copied to the handler's domain or the function's incoming domain before the source is destroyed. This copy obeys the source domain's export policy. Catch inside the selected domain to handle an exception without exporting it.
+- A synchronous throwing function must be called directly. Constructors, `pure` functions, thread functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause.
 
 Arguments to `new Class(...)` are evaluated left to right before the instance is allocated. If an argument throws, earlier owned arguments are dropped and the exception propagates normally. This applies to explicit constructors and positional class initialization. Object literal fields use the same evaluation and cleanup rules. For a throwing expression that initializes an element of a managed array literal, bind its result before the literal.
 
@@ -532,6 +532,35 @@ An async function lowers to a state machine with owned frame fields for values t
 Scheduling, timers, event loops and I/O executors are replaceable runtime/library services. The language only requires the async semantic contract used by that program; a target without an executor cannot link code requiring it rather than quietly reinterpret semantics.
 
 Implemented since v0.6.0. Inside an async function, the unsafe intrinsic `externalTask(operation: usize): Promise<usize>` adopts a fresh native operation described by the [external operation ABI](../runtime/external.h). The returned promise is linear. The native package defines the result's meaning and cleanup. The executor drives one shared event source for pending external operations, limits its wait to the nearest Paper timer, and wakes it on worker completion. The native driver and its state must outlive the operations that use them.
+
+#### Checked exceptions in async tasks
+
+An async function can declare checked errors with `throws`. This applies to named functions, anonymous functions and parenthesized arrows. Its call returns an owned task immediately. `Promise<T, E1, E2>` records its success type and the set of checked exception types. `Promise<T>` has no checked errors. An async callable type uses the same notation on its right side, for example `async () => Promise<i32, ConfigError>`. An async function may also declare its result as `Promise<T, E1, E2>` in place of `T throws E1, E2`.
+
+```typescript
+class ConfigError extends Exception {}
+
+async function load(): i32 throws ConfigError {
+    await yieldNow();
+    throw new ConfigError("config is missing");
+}
+
+async function main(): void {
+    const task = load();
+    try {
+        const value = await task;
+        print(value);
+    } catch (error: ConfigError) {
+        print(error.message);
+    }
+}
+```
+
+If an exception escapes the async body, the task owns it until consumption. `await` takes the value or raises the stored exception at its own source location. At that site every checked type must be handled or declared, even when the value is discarded. A synchronous exception raised while evaluating an argument to the async call is checked at the argument expression. A propagating task preserves the concrete exception and adds the `await` location to the existing trace. `--no-stack-trace` applies to async frames as well.
+
+A task may be ignored, explicitly cancelled, or dropped at scope exit. Dropping or cancelling a pending task cancels its work. Dropping or cancelling a finished task destroys its unconsumed result or exception. These operations do not raise a stored exception in the caller. An async `main` must catch every checked exception that reaches it. The restrictions on suspension across active memory selections, locks and live borrows apply inside both `try` and `catch`.
+
+The [named async example](../examples/async-exceptions.paper) shows error propagation and stack traces. The [async callback example](../examples/async-exception-callback.paper) shows a completed task whose error is dropped and one whose error is handled at `await`.
 
 ### 6.3 Filesystem I/O
 

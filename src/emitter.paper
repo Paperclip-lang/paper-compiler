@@ -124,7 +124,7 @@ function catches(handler: i32, ty: i32): bool {
     return false;
 }
 
-function checkThrow(ty: i32, token: i32): void {
+export function checkThrow(ty: i32, token: i32): void {
     if (catches(word(0, 20, 3), ty) || allowsThrow(state(2), ty)) return;
     startDiagnostic(tokenFile(token), tokenStart(token));
     output("checked exception ");
@@ -134,7 +134,7 @@ function checkThrow(ty: i32, token: i32): void {
 }
 
 function checkThrowingContext(token: i32): void {
-    if (inAsyncBody() || functionThread(state(2))) tokenError(token, "checked exceptions require synchronous execution");
+    if (functionThread(state(2))) tokenError(token, "checked exceptions are unavailable in thread functions");
     if (word(0, 20, 5) != 0) tokenError(token, "bind the throwing call result before constructing an owned value");
 }
 
@@ -151,7 +151,7 @@ function mayCatch(first: i32, handler: i32, ty: i32): bool {
     return true;
 }
 
-function exceptionSite(token: i32): void {
+export function exceptionSite(token: i32): void {
     output(",\"");
     outputToken(functionName(state(2)));
     output("\",");
@@ -183,17 +183,17 @@ function transferException(prefix: string, id: i32, destination: i32, ty: i32, t
     output("=p_exported;");
 }
 
-function routeException(prefix: string, id: i32, fn: i32, thrown: i32, token: i32): void {
+export function routeException(prefix: string, id: i32, errors: i32, thrown: i32, token: i32): void {
     let remaining = false;
     const first = word(0, 20, 3);
     if (thrown != 0) remaining = !catches(first, thrown);
-    for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
+    for (let row = errors; row != 0; row = nextThrown(row)) {
         if (!catches(first, thrownType(row))) remaining = true;
     }
     for (let handler = first; handler != 0; handler = word(35, handler, 0)) {
         const ty = word(35, handler, 1);
         let matches = thrown != 0 && mayCatch(first, handler, thrown);
-        for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) {
+        for (let row = errors; row != 0; row = nextThrown(row)) {
             if (mayCatch(first, handler, thrownType(row))) matches = true;
         }
         if (!matches) continue;
@@ -210,13 +210,15 @@ function routeException(prefix: string, id: i32, fn: i32, thrown: i32, token: i3
         flowExceptionBranch(handled, rest, ty);
         selectFlow(handled);
         transferException(prefix, id, word(35, handler, 5), ty, token);
+        if (inAsyncBody()) output("p_f->");
         variable("p_caught", handler);
         output("=");
         variable(prefix, id);
-        output(";goto ");
+        output(";");
+        exceptionCleanup(word(35, handler, 3));
+        output("goto ");
         variable("p_catch", handler);
         output(";}");
-        exceptionCleanup(word(35, handler, 3));
         flowJump(word(35, handler, 2));
         selectFlow(rest);
     }
@@ -224,16 +226,21 @@ function routeException(prefix: string, id: i32, fn: i32, thrown: i32, token: i3
         let ty = thrown;
         if (ty == 0) ty = exceptionBase();
         transferException(prefix, id, 0, ty, token);
-        output("*p_error=");
+        if (inAsyncBody()) output("p_f->error=");
+        else output("*p_error=");
         variable(prefix, id);
-        output(";return");
-        if (state(8) > 0) {
-            output(" (");
-            cType(state(8));
-            output("){0}");
-        }
         output(";");
         exceptionCleanup(state(7));
+        if (inAsyncBody()) output("goto p_failed;");
+        else {
+            output("return");
+            if (state(8) > 0) {
+                output(" (");
+                cType(state(8));
+                output("){0}");
+            }
+            output(";");
+        }
         flowRaise();
     } else output("__builtin_unreachable();");
     selectFlow(0);
@@ -1150,11 +1157,12 @@ function cCall(node: i32): void {
     const args = nodeB(node);
     const virtual = virtualCall(node);
     const guarded = exceptionBase() != 0 && (named || indirect);
-    const fallible = named && firstThrown(fn) != 0;
+    const errors = firstThrown(fn);
+    const fallible = named && errors != 0 && !functionAsync(fn);
     if (fallible) {
         const token = nodeToken(node);
         checkThrowingContext(token);
-        for (let row = firstThrown(fn); row != 0; row = nextThrown(row)) checkThrow(thrownType(row), token);
+        for (let row = errors; row != 0; row = nextThrown(row)) checkThrow(thrownType(row), token);
     }
     let signature = 0;
     let input = 0;
@@ -1413,7 +1421,7 @@ function cCall(node: i32): void {
         flowExceptionBranch(failed, continued, 0);
         selectFlow(failed);
         dropStagedArguments(nodeToken(node));
-        routeException("p_failure", node, fn, 0, nodeToken(node));
+        routeException("p_failure", node, errors, 0, nodeToken(node));
         selectFlow(continued);
         output("}");
         if (nodeType(node) == 0) output("(void)0;");
@@ -2754,7 +2762,7 @@ function namedDeclaration(fn: i32, name: string): void {
         if (parameterConsumes(param) && !functionAsync(fn)) variable("p_in", i + 1);
         else variable("p_l", i + 1);
     }
-    if (firstThrown(fn) != 0) output(",P_exception **p_error");
+    if (!functionAsync(fn) && firstThrown(fn) != 0) output(",P_exception **p_error");
     output(")");
 }
 
@@ -2777,7 +2785,7 @@ function virtualImplementation(signature: i32, target: i32): void {
         if (parameterConsumes(parameter(signature, i))) variable("p_in", i + 1);
         else variable("p_l", i + 1);
     }
-    if (firstThrown(target) != 0) output(",p_error");
+    if (!functionAsync(target) && firstThrown(target) != 0) output(",p_error");
     output(");");
     if (!returnsValue) output("return;");
 }
@@ -3017,6 +3025,13 @@ export function preamble(entry: i32): void {
     }
     emitStaticFields();
     if (asyncEnabled()) {
+        if (exceptionBase() != 0) {
+            output("typedef struct{void *frame;int floor;void (*unwind)(void *,int);}P_async_scope;\n");
+            output("static void P_cleanup_async_scope(P_async_scope *scope){scope->unwind(scope->frame,scope->floor);}\n");
+            output("static void P_async_drop_error(void *error){");
+            variable("P_drop", exceptionBase());
+            output("((P_exception *)error);}\n");
+        }
         asyncDropCallback(14);
         for (let ty = 15; ty <= size(6) + 14; ty++) {
             if (managed(ty)) asyncDropCallback(ty);

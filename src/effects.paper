@@ -6,7 +6,7 @@ import { tokenFile, tokenStart, outputToken } from "./lexer";
 import { functionName, functionResult, functionThread, functionAsync, functionLocal, functionPure, libraryName,
          closureType, callableTarget, nextCallableTarget, firstCapture, nextCapture, captureType, captureMode, exclusiveAccess, managed, promiseType, channelType, threadType, sharedType, aggregateKind,
          baseClass, ownFieldCount, requiresPureMethod, classDrop, element, length, firstField, fieldType,
-         exceptionBase, exceptionSubtype, usedAsPureCallback } from "./symbols";
+         exceptionBase, exceptionSubtype, promiseThrows, nextThrown, thrownType, usedAsPureCallback } from "./symbols";
 import { managerType } from "./domains";
 
 // Scalar effects 0..7 are followed by allocation, read and write effects,
@@ -69,6 +69,11 @@ export function recordDropEffects(fn: i32, ty: i32): void {
         }
     } else if (kind == 4 || kind == 5 || kind == 6) {
         recordDropEffects(fn, element(ty));
+        if (kind == 5) {
+            for (let row = promiseThrows(ty); row != 0; row = nextThrown(row)) {
+                recordDropEffects(fn, thrownType(row));
+            }
+        }
     }
 }
 

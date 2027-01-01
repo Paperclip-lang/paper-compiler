@@ -23,6 +23,152 @@ function project(t, body) {
   };
 }
 
+test("async exceptions stay in tasks until await, including through anonymous functions", t => {
+  const paper = project(t, `
+    import { JSON, JsonError } from "std:json";
+    class ConfigError extends Exception {
+      code: i32;
+      constructor(code: i32) { super("bad config"); this.code = code; }
+    }
+    async function fail(): i32 throws ConfigError {
+      await yieldNow();
+      throw new ConfigError(17);
+    }
+    async function forward(): i32 throws ConfigError {
+      const task: Promise<i32, ConfigError> = fail();
+      return await task;
+    }
+    async function invoke(callback: async () => Promise<i32, ConfigError>): i32 throws ConfigError {
+      return await callback();
+    }
+    async function main(): void {
+      const captured = 23;
+      const callback = async (): i32 throws ConfigError => {
+        await yieldNow();
+        throw new ConfigError(captured);
+      };
+      const plain: async () => Promise<i32, ConfigError> =
+        async function (): i32 throws ConfigError { return await forward(); };
+      const queued = forward();
+      print("queued");
+      try {
+        await queued;
+      } catch (error: ConfigError) {
+        await yieldNow();
+        print(error.code);
+        print(error.formatStackTrace());
+      }
+      try {
+        await callback();
+      } catch (error: ConfigError) {
+        print(error.code);
+      }
+      try {
+        await invoke(plain);
+      } catch (error: ConfigError) {
+        print(error.code);
+      }
+      try {
+        const arena = new ArenaMemory(false);
+        memory (arena) {
+          try { JSON.asString(JSON.parse("0").value); }
+          catch (error: JsonError) { print(error.message); }
+        }
+      } catch (error) {
+        print("unexpected");
+      }
+    }
+  `);
+  const traced = paper("run", "-O2");
+  assert.equal(traced.status, 0, traced.stderr);
+  assert.match(traced.stdout,
+    /^queued\n17\n  at fail \(.+main\.paper:\d+:\d+\)\n  at forward \(.+main\.paper:\d+:\d+\)\n  at main \(.+main\.paper:\d+:\d+\)\n23\n17\nexpected a JSON string\n$/);
+  const untraced = paper("run", "-O0", "--no-stack-trace");
+  assert.equal(untraced.status, 0, untraced.stderr);
+  assert.equal(untraced.stdout, "queued\n17\n\n23\n17\nexpected a JSON string\n");
+});
+
+test("ignored, cancelled and awaited task failures release the exception exactly once", t => {
+  const paper = project(t, `
+    class DroppedError extends Exception {
+      tag: i32;
+      constructor(tag: i32) { super("failure"); this.tag = tag; }
+      drop(): void { print(this.tag); }
+    }
+    class Resource { tag: i32; drop(): void { print(this.tag); } }
+    async function fail(tag: i32): void throws DroppedError {
+      const resource = new Resource(tag + 10);
+      throw new DroppedError(tag);
+    }
+    async function main(): void {
+      fail(99);
+      {
+        const ignored = fail(1);
+        await yieldNow();
+      }
+      {
+        const cancelled = fail(2);
+        await yieldNow();
+        cancel(cancelled);
+      }
+      try {
+        const resource = new Resource(20);
+        await fail(3);
+      } catch (error: DroppedError) {
+        print(error.message);
+      }
+      print("done");
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "11\n1\n12\n2\n13\n20\nfailure\n3\ndone\n");
+});
+
+test("await checks declared errors for promises and callable values", t => {
+  const cases = [
+    ["const task = fail(); await task;", /checked exception Bad must be caught or declared/],
+    ["const callback = async (): void throws Bad => { throw new Bad(\"bad\"); }; await callback();",
+      /checked exception Bad must be caught or declared/],
+    ["const task: Promise<void> = fail();", /incompatible type/],
+    ["const callback: async () => void = fail;", /incompatible type/],
+  ];
+  for (const [body, diagnostic] of cases) {
+    const paper = project(t, `
+      class Bad extends Exception {}
+      async function fail(): void throws Bad { throw new Bad("bad"); }
+      async function main(): void { ${body} }
+    `);
+    const result = paper("check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, diagnostic);
+  }
+});
+
+test("async unwinding drops expression temporaries before the owners in the task frame", t => {
+  const paper = project(t, `
+    class Bad extends Exception {}
+    class Resource { tag: i32; drop(): void { print(this.tag); } }
+    function fail(): i32 throws Bad { throw new Bad("failed"); }
+    function accept(move resource: Resource, value: i32): void {}
+    async function main(): void {
+      const state = new Mutex<i32>(0);
+      try {
+        lock (state) as value {
+          value = 42;
+          const local = new Resource(2);
+          accept(new Resource(1), fail());
+        }
+      } catch (error: Bad) {
+        lock (state) as value { print(value); }
+      }
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "1\n2\n42\n");
+});
+
 test("catches inside memory scopes and copies exceptions before closing crossed domains", t => {
   const paper = project(t, `
     import { JSON, JsonError } from "std:json";

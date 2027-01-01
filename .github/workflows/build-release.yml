@@ -3,7 +3,7 @@ name: Build Paper
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [ci/verify-apple-silicon-d870ec8]
     tags: ['v*']
   workflow_dispatch:
 
@@ -207,7 +207,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             platform: linux-arm64
-          - runner: macos-26
+          - runner: macos-15
             target: arm64-apple-darwin
             platform: macos-arm64
           - runner: macos-15-intel

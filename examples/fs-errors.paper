@@ -1,0 +1,16 @@
+import { fs, FsError } from "std:fs";
+
+async function main(): void {
+    try {
+        fs.readFileSync("missing-paper-config.json");
+    } catch (error: FsError) {
+        print(`${error.code} ${error.operation} ${error.path}`);
+    }
+
+    const pending = fs.promises.readFile("missing-paper-request.json");
+    try {
+        await pending;
+    } catch (error: FsError) {
+        print(`${error.code} ${error.operation} ${error.path}`);
+    }
+}

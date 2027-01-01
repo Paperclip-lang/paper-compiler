@@ -1,6 +1,7 @@
 #ifndef PAPER_IO_TARGET_H
 #define PAPER_IO_TARGET_H
 
+#include <errno.h>
 #include "paper_io.h"
 
 typedef struct { PaperIoStream *native; } P_IoStream;
@@ -45,6 +46,27 @@ static inline P_IoStream *P_io_open(P_string path, bool writing, PaperDomain *ho
     PaperIoStream *native = paper_io_open(name, writing, P_location(site));
     free(name);
     return P_io_owner(native, home, site);
+}
+
+static inline P_IoStream *P_io_open_file(P_string path, bool writing, PaperDomain *home, P_site site, int *error) {
+    char *name = P_io_input(path, site);
+    PaperIoStream *native = NULL;
+    if (memchr(name, 0, path->length)) *error = EINVAL;
+    else native = paper_io_open_file(name, writing, error, P_location(site));
+    free(name);
+    return native ? P_io_owner(native, home, site) : NULL;
+}
+
+static inline int P_io_file_seek(P_IoStream *stream, uint64_t position, P_site site) {
+    return paper_io_seek_file(stream->native, position, P_location(site));
+}
+
+static inline int P_io_file_flush(P_IoStream *stream, P_site site) {
+    return paper_io_flush_file(stream->native, P_location(site));
+}
+
+static inline int P_io_file_sync(P_IoStream *stream, P_site site) {
+    return paper_io_sync_file(stream->native, P_location(site));
 }
 
 static inline P_IoStream *P_io_socket(P_NetSocket *socket, PaperDomain *home, P_site site) {
@@ -125,32 +147,34 @@ static inline Task *P_io_read_start(P_IoStream *stream, uint64_t size, Drop drop
                           sizeof(PaperSequence *), drop, site);
 }
 
+typedef struct {
+    PaperIoStream *stream;
+    char *path;
+    size_t length;
+    int error;
+    P_site site;
+} P_io_open_job;
+
 static inline void P_io_open_run(void *opaque) {
-    P_io_job *job = opaque;
-    job->stream = paper_io_open_read_async(job->data, P_location(job->site));
+    P_io_open_job *job = opaque;
+    if (!job->error) job->stream = paper_io_open_file(job->path, false, &job->error, P_location(job->site));
 }
 
 static inline void P_io_open_discard(void *opaque) {
-    P_io_job *job = opaque;
+    P_io_open_job *job = opaque;
     if (job->stream) paper_io_release(job->stream);
-    free(job->data);
+    free(job->path);
     free(job);
 }
 
-static inline void P_io_open_result(void *opaque, void *out, PaperDomain *home, P_site site) {
-    P_io_job *job = opaque;
-    *(P_IoStream **)out = P_io_owner(job->stream, home, site);
-    free(job->data);
-    free(job);
-}
-
-static inline Task *P_io_open_start(P_string path, Drop drop, P_site site) {
+static inline Task *P_io_open_start(P_string path, Drop drop, Drop drop_error,
+                                  void *(*finish)(void *, void *, PaperDomain *, P_site), P_site site) {
     char *name = P_io_input(path, site);
-    if (memchr(name, 0, path->length)) P_panic(site, "stream path contains a NUL byte");
-    P_io_job *job = P_allocate(sizeof(*job), site);
-    *job = (P_io_job){NULL, name, 0, site};
-    return P_worker_start(job, P_io_open_run, P_io_open_result, P_io_open_discard,
-                          sizeof(P_IoStream *), drop, site);
+    P_io_open_job *job = P_allocate(sizeof(*job), site);
+    int error = memchr(name, 0, path->length) ? EINVAL : 0;
+    *job = (P_io_open_job){NULL, name, (size_t)path->length, error, site};
+    return P_worker_start_checked(job, P_io_open_run, finish, P_io_open_discard,
+                                  sizeof(P_IoStream *), drop, drop_error, site);
 }
 
 static inline void P_io_pipe_result(void *job, void *out, PaperDomain *home, P_site site) {

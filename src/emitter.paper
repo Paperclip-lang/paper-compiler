@@ -34,6 +34,7 @@ import { copyHook, hasDestructor, parameterExclusive, callableTarget, nextCallab
 import { outputTypeName } from "./diagnostics";
 import { cExportFunction, functionFile } from "./symbols";
 import { firstToken } from "./lexer";
+import { timeoutErrorType, timeoutEnabled, fsErrorType } from "./symbols";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -365,6 +366,7 @@ function collectTemporaries(node: i32): void {
         if (nodeB(node) != 0) collectTemporaries(nodeB(node));
     }
     if (kind == 6 || kind == 8 || kind == 28 || kind == 54 || kind == 58 || kind == 60 || kind == 61) collectTemporaries(nodeA(node));
+    if (kind == 54 && nodeB(node) != 0) collectTemporaries(nodeB(node));
     if (kind == 56 || kind == 57) {
         collectTemporaries(nodeA(node));
         if (nodeB(node) != 0) collectTemporaries(nodeB(node));
@@ -894,6 +896,7 @@ function stringCall(node: i32): void {
     else if (operation == 2) output("P_text_equal(");
     else if (operation == 3) output("!P_text_equal(");
     else if (operation == 4) output("P_text_trim(");
+    else if (operation == 9) output("P_text_includes(");
     else output("P_text_slice(");
     const args = nodeB(node);
     for (let arg = args; arg != 0; arg = nodeNext(arg)) {
@@ -905,7 +908,7 @@ function stringCall(node: i32): void {
         variable("p_arg", args);
         output("),");
     }
-    if (operation != 2 && operation != 3) {
+    if (operation != 2 && operation != 3 && operation != 9) {
         stringHome();
         output(",");
     }
@@ -979,10 +982,35 @@ function fsArgumentField(field: i32): string {
     return "link_type";
 }
 
+function emitFsErrorBranch(node: i32): void {
+    const token = nodeToken(node);
+    output("if(");
+    variable("p_raised_fs", node);
+    output("){");
+    const failed = flowBlock();
+    const continued = flowBlock();
+    flowExceptionBranch(failed, continued, fsErrorType());
+    selectFlow(failed);
+    dropStagedArguments(token);
+    effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+    if (exceptionTraces()) {
+        output("P_exception_start(");
+        variable("p_raised_fs", node);
+        exceptionSite(token);
+    }
+    routeException("p_raised_fs", node, 0, fsErrorType(), token);
+    selectFlow(continued);
+    output("}");
+}
+
 function fsCall(node: i32): void {
     const operation = nodeA(node);
     const token = nodeToken(node);
     const asynchronous = operation < 0;
+    if (!asynchronous && operation != 4) {
+        checkThrowingContext(token);
+        checkThrow(fsErrorType(), token);
+    }
     output("PaperFsJob *job=P_fs_job(");
     if (asynchronous) outputNumber(-operation);
     else outputNumber(operation);
@@ -1007,6 +1035,11 @@ function fsCall(node: i32): void {
             output(")");
         }
         output(";");
+        if (field == 1) {
+            output("job->path_length=P_text_length(");
+            variable("p_arg", arg);
+            output(");");
+        }
     }
     const ty = nodeType(node);
     if (asynchronous) {
@@ -1021,7 +1054,7 @@ function fsCall(node: i32): void {
         output(",");
         if (managed(result)) variable("p_async_drop", result);
         else output("NULL");
-        output(",");
+        output(",P_async_drop_error,P_finish_fs,");
         cSite(token);
         output(");})");
         return;
@@ -1031,13 +1064,19 @@ function fsCall(node: i32): void {
         cType(ty);
         output(" result;");
     }
-    output("P_fs_result(job,");
+    if (operation == 4) output("P_fs_result(job,");
+    else {
+        output("P_exception *");
+        variable("p_raised_fs", node);
+        output("=P_finish_fs(job,");
+    }
     if (ty == 0) output("NULL,");
     else output("&result,");
     emitHome(ambientDomain());
     output(",");
     cSite(token);
     output(");");
+    if (operation != 4) emitFsErrorBranch(node);
     if (ty == 0) output("(void)0;");
     else output("result;");
     output("})");
@@ -1214,6 +1253,10 @@ function emitIoCall(node: i32): void {
     const op = nodeA(node);
     const args = nodeB(node);
     const token = nodeToken(node);
+    if (op >= 14) {
+        emitFileCall(node, op, args, token);
+        return;
+    }
     if (op >= 5 && op != 12 && op != 13) writeSlot(rootOf(args), token);
     if (op == 5 || op == 6) writeSlot(rootOf(nodeNext(args)), token);
     output(ioSymbol(op));
@@ -1231,12 +1274,69 @@ function emitIoCall(node: i32): void {
     if (op == 11 || op == 12) {
         variable("p_async_drop", element(nodeType(node)));
         output(",");
+        if (op == 12) output("P_async_drop_error,P_finish_io_open,");
     } else if (managed(nodeType(node))) {
         emitHome(ambientDomain());
         output(",");
     }
     cSite(token);
     output(");})");
+}
+
+function emitFileCall(node: i32, op: i32, args: i32, token: i32): void {
+    checkThrowingContext(token);
+    checkThrow(fsErrorType(), token);
+    const opening = op == 14 || op == 15;
+    if (opening) output("int native_error=0;P_IoStream *result=");
+    else {
+        writeSlot(rootOf(args), token);
+        output("int native_error=");
+    }
+    output(ioSymbol(op));
+    output("(");
+    for (let arg = args; arg != 0; arg = nodeNext(arg)) {
+        variable("p_arg", arg);
+        output(",");
+    }
+    if (opening) {
+        if (op == 14) output("false,");
+        else output("true,");
+        emitHome(ambientDomain());
+        output(",");
+    }
+    cSite(token);
+    if (opening) output(",&native_error");
+    output(");P_exception *");
+    variable("p_raised_fs", node);
+    output("=NULL;if(native_error){");
+    if (opening) output("char *path=P_io_input(");
+    else output("const char *path=paper_io_file_path(");
+    variable("p_arg", args);
+    if (opening) {
+        output(",");
+        cSite(token);
+        output(");");
+    } else output("->native);");
+    variable("p_raised_fs", node);
+    output("=P_create_fs_error(native_error,\"");
+    if (opening) output("open");
+    else if (op == 16) output("seek");
+    else if (op == 17) output("flush");
+    else output("sync");
+    output("\",(const unsigned char *)path,");
+    if (opening) {
+        variable("p_arg", args);
+        output("->length,");
+    } else output("strlen(path),");
+    emitHome(ambientDomain());
+    output(",");
+    cSite(token);
+    output(");");
+    if (opening) output("free(path);");
+    output("}");
+    emitFsErrorBranch(node);
+    if (opening) output("result;})");
+    else output("(void)0;})");
 }
 
 function cCall(node: i32): void {
@@ -1913,7 +2013,10 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         effectFlow(6, token);
         if (promiseType(ty)) effectFlow(0, token);
     }
-    if (kind == 54) effectFlow(0, token);
+    if (kind == 54) {
+        effectFlow(0, token);
+        if (nodeB(node) != 0) effectFlow(6, token);
+    }
     if (kind == 13 && taskArrayType(ty)) effectFlow(memoryEffect(0, 0), token);
     if (kind == 12 && taskArrayType(nodeType(nodeA(node)))) effectFlow(memoryEffect(1, 2), token);
     if (kind == 27 || kind == 29) effectFlow(1, token);
@@ -2088,6 +2191,36 @@ function emitTaskAll(node: i32): void {
     else output(",P_async_drop_error,");
     runtimeSite(nodeToken(node));
     output(")");
+}
+
+function emitTaskTimeout(node: i32): void {
+    const task = nodeA(node);
+    const result = element(nodeType(node));
+    const staged = word(0, 20, 9);
+    output("({Task *");
+    variable("p_arg", task);
+    cleanupAttribute(nodeType(task));
+    output("=");
+    emitExpr(task);
+    output(";uint64_t delay=");
+    stageArgumentOwner(task);
+    emitExpr(nodeB(node));
+    store(0, 20, 9, staged);
+    output(";P_task_timeout(P_take_task(&");
+    variable("p_arg", task);
+    output("),delay,");
+    if (result == 0) output("0");
+    else {
+        output("sizeof(");
+        cType(result);
+        output(")");
+    }
+    output(",");
+    if (managed(result)) variable("p_async_drop", result);
+    else output("NULL");
+    output(",P_async_drop_error,P_timeout_exception,");
+    cSite(nodeToken(node));
+    output(");})");
 }
 
 function spreadInput(node: i32): void {
@@ -2398,7 +2531,8 @@ export function emitExpr(node: i32): void {
         output("(&");
         slotName(row);
         output(")");
-    } else if (kind == 54) emitTaskAll(node);
+    } else if (kind == 54 && nodeB(node) != 0) emitTaskTimeout(node);
+    else if (kind == 54) emitTaskAll(node);
     else if (kind == 55 && taskArrayType(ty)) emitTaskArray(node);
     else if (kind == 55 || kind == 57) emitArrayComposition(node);
     else if (kind == 59) objectSpreadField(node);
@@ -3509,10 +3643,10 @@ function exceptionScaffold(): void {
     output("default:return false;}}return false;}\n");
 }
 
-function jsonExceptionScaffold(): void {
-    const ty = jsonErrorType();
-    if (ty == 0 || !jsonEnabled()) return;
-    output("static P_exception *P_json_exception(PaperDomain *home,const char *message,P_site at){");
+function nativeExceptionScaffold(ty: i32, functionName: string): void {
+    output("static P_exception *");
+    output(functionName);
+    output("(PaperDomain *home,const char *message,P_site at){");
     cType(ty);
     output(" value=paper_domain_alloc(home,sizeof(*value),P_location(at));");
     setClassTag("value", 0, ty, ty);
@@ -3525,6 +3659,34 @@ function jsonExceptionScaffold(): void {
     output("=");
     outputNumber(ty);
     output(";return error;}\n");
+}
+
+function fsExceptionScaffold(): void {
+    const ty = fsErrorType();
+    nativeExceptionScaffold(ty, "P_new_fs_error");
+    output("static P_exception *P_create_fs_error(int number,const char *operation,const unsigned char *path,size_t length,PaperDomain *home,P_site at){");
+    output("const char *code=paper_fs_code(number);");
+    cType(ty);
+    output(" value=(");
+    cType(ty);
+    output(")P_new_fs_error(home,strerror(number),at);value->");
+    cField(fieldAt(ty, 3));
+    output("=P_text(code,strlen(code),home,at);value->");
+    cField(fieldAt(ty, 4));
+    output("=P_text(operation,strlen(operation),home,at);value->");
+    cField(fieldAt(ty, 5));
+    output("=P_fs_text(path,length,home,at);return (P_exception *)value;}\n");
+    output("static void *P_finish_fs(void *ptr,void *out,PaperDomain *home,P_site at){");
+    output("PaperFsJob *job=ptr;if(!job->error){P_fs_result(job,out,home,at);return NULL;}");
+    output("P_exception *error=P_create_fs_error(job->error,paper_fs_operation(job->op),");
+    output("(const unsigned char *)job->path,job->path_length,home,at);paper_fs_free(job);return error;}\n");
+    if (ioAsyncEnabled()) {
+        output("static void *P_finish_io_open(void *ptr,void *out,PaperDomain *home,P_site at){");
+        output("P_io_open_job *job=ptr;P_exception *error=NULL;if(job->error){");
+        output("error=P_create_fs_error(job->error,\"open\",(const unsigned char *)job->path,job->length,home,at);");
+        output("}else{*(P_IoStream **)out=P_io_owner(job->stream,home,at);job->stream=NULL;}");
+        output("P_io_open_discard(job);return error;}\n");
+    }
 }
 
 function cExportSignature(fn: i32): void {
@@ -3596,6 +3758,7 @@ export function preamble(entry: i32): void {
     if (exceptionBase() != 0 && !exceptionTraces()) output("#define P_NO_STACK_TRACE 1\n");
     output("#include \"target.h\"\n");
     if (taskArraysEnabled()) output("#include \"task_array_target.h\"\n");
+    if (timeoutEnabled()) output("#include \"timeout_target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");
         variable("p_file", file);
@@ -3612,7 +3775,12 @@ export function preamble(entry: i32): void {
     if (entry != 0) origin = functionName(entry);
     for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, origin);
     exceptionScaffold();
-    jsonExceptionScaffold();
+    if (jsonErrorType() != 0 && jsonEnabled()) nativeExceptionScaffold(jsonErrorType(), "P_json_exception");
+    if (fsEnabled()) fsExceptionScaffold();
+    if (timeoutEnabled()) {
+        nativeExceptionScaffold(timeoutErrorType(), "P_new_timeout_error");
+        output("static void *P_timeout_exception(P_site at){return P_new_timeout_error(NULL,\"Promise deadline exceeded\",at);}\n");
+    }
     if (jsonEnabled()) emitJsonShapes();
     for (let fn = 1; fn <= size(4); fn++) {
         if (contractMethod(fn)) continue;

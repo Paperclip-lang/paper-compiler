@@ -1,0 +1,78 @@
+export class MissingKeyError extends Exception {}
+
+export class Map<K, V> {
+    private keys_: K[];
+    private values_: V[];
+
+    public constructor() {
+        this.keys_ = [];
+        this.values_ = [];
+    }
+
+    private index(key: K): usize {
+        for (let i: usize = 0; i < this.keys_.length; i++) {
+            if (this.keys_[i] == key) return i;
+        }
+        return this.keys_.length;
+    }
+
+    public size(): usize {
+        return this.keys_.length;
+    }
+
+    public has(key: K): bool {
+        return this.index(key) < this.keys_.length;
+    }
+
+    public visit(key: K, read: scoped (V) => void): void throws MissingKeyError {
+        const index = this.index(key);
+        if (index == this.keys_.length) throw new MissingKeyError("Key is absent from the map");
+        read(this.values_[index]);
+    }
+
+    public project(key: K, compute: scoped (V) => V): V throws MissingKeyError {
+        const index = this.index(key);
+        if (index == this.keys_.length) throw new MissingKeyError("Key is absent from the map");
+        return compute(this.values_[index]);
+    }
+
+    public set(key: move K, value: move V): void {
+        const index = this.index(key);
+        if (index == this.keys_.length) {
+            this.keys_.push(move key);
+            this.values_.push(move value);
+        } else this.values_[index] = move value;
+    }
+
+    public take(key: K): V throws MissingKeyError {
+        const index = this.index(key);
+        if (index == this.keys_.length) throw new MissingKeyError("Key is absent from the map");
+        const discardedKey = this.keys_.removeAt(index);
+        return this.values_.removeAt(index);
+    }
+
+    public delete(key: K): bool {
+        const index = this.index(key);
+        if (index == this.keys_.length) return false;
+        const discardedKey = this.keys_.removeAt(index);
+        const discardedValue = this.values_.removeAt(index);
+        return true;
+    }
+}
+
+export function get<K, V>(map: Map<K, V>, key: K): V throws MissingKeyError {
+    return map.project(key, (value) => copy value);
+}
+
+export class Set<T> {
+    private items: Map<T, bool>;
+
+    public constructor() {
+        this.items = new Map<T, bool>();
+    }
+
+    public size(): usize { return this.items.size(); }
+    public has(value: T): bool { return this.items.has(value); }
+    public add(value: move T): void { this.items.set(move value, true); }
+    public delete(value: T): bool { return this.items.delete(value); }
+}

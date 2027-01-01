@@ -6,6 +6,8 @@ typedef struct {
     void *job;
     void (*run)(void *);
     void (*finish)(void *, void *, PaperDomain *, P_site);
+    void *(*finish_checked)(void *, void *, PaperDomain *, P_site);
+    void *error;
     void (*discard)(void *);
     void (*cancel)(void *);
     uint64_t progress;
@@ -27,6 +29,7 @@ static inline int P_worker_step(void *frame, int cancel) {
     } else if (pending->cancel) pending->cancel(pending->job);
     paper_thread_join(pending->worker, NULL, P_location(pending->site));
     if (cancel) pending->discard(pending->job);
+    else if (pending->finish_checked) pending->error = pending->finish_checked(pending->job, pending->result, NULL, pending->site);
     else pending->finish(pending->job, pending->result, NULL, pending->site);
     return 1;
 }
@@ -67,6 +70,16 @@ static inline Task *P_worker_start(void *job, void (*run)(void *),
                                   void (*finish)(void *, void *, PaperDomain *, P_site),
                                   void (*discard)(void *), size_t size, Drop drop, P_site site) {
     return P_worker_start_cancelable(job, run, finish, discard, NULL, size, drop, site);
+}
+
+static inline Task *P_worker_start_checked(void *job, void (*run)(void *),
+                                  void *(*finish)(void *, void *, PaperDomain *, P_site),
+                                  void (*discard)(void *), size_t size, Drop drop, Drop drop_error, P_site site) {
+    Task *task = P_worker_start(job, run, NULL, discard, size, drop, site);
+    P_worker_frame *pending = paper_task_frame(task);
+    pending->finish_checked = finish;
+    paper_task_set_error_slot(task, &pending->error, drop_error);
+    return task;
 }
 
 #endif

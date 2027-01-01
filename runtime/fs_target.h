@@ -21,16 +21,6 @@ static inline char *P_fs_argument(PaperFsJob *job, P_string value, bool bytes, P
     return data;
 }
 
-static inline void P_fs_check(PaperFsJob *job, P_site site) {
-    if (!job->error || job->op == FS_EXISTS) return;
-    fprintf(stderr, "%s:%d:%d: runtime error: %s: %s '%s'", site.path, site.line, site.column,
-            paper_fs_code(job->error), paper_fs_operation(job->op), job->path);
-    if (job->other) fprintf(stderr, " -> '%s'", job->other);
-    fprintf(stderr, " (%s)\n", strerror(job->error));
-    paper_fs_free(job);
-    exit(1);
-}
-
 // Consume the longest valid prefix of a UTF-8 scalar. Malformed spans
 // are replaced by U+FFFD, as in Node's UTF-8 decoding.
 static inline size_t P_fs_utf8_span(const unsigned char *data, size_t size, bool *valid) {
@@ -94,7 +84,6 @@ static inline PaperSequence *P_fs_sequence(PaperFsJob *job, PaperDomain *home, P
 }
 
 static inline void P_fs_result(PaperFsJob *job, void *out, PaperDomain *home, P_site site) {
-    P_fs_check(job, site);
     switch (job->op) {
     case FS_EXISTS: *(bool *)out = !job->error; break;
     case FS_STAT: case FS_LSTAT: *(PaperFsStats *)out = job->stats; break;
@@ -109,14 +98,11 @@ static inline void P_fs_result(PaperFsJob *job, void *out, PaperDomain *home, P_
 #ifdef P_FS_ASYNC
 static inline void P_fs_worker(void *job) { paper_fs_run(job); }
 
-static inline void P_fs_finish(void *job, void *out, PaperDomain *home, P_site site) {
-    P_fs_result(job, out, home, site);
-}
-
 static inline void P_fs_discard(void *job) { paper_fs_free(job); }
 
-static inline Task *P_fs_start(PaperFsJob *job, size_t size, Drop drop, P_site site) {
-    return P_worker_start(job, P_fs_worker, P_fs_finish, P_fs_discard, size, drop, site);
+static inline Task *P_fs_start(PaperFsJob *job, size_t size, Drop drop, Drop drop_error,
+                              void *(*finish)(void *, void *, PaperDomain *, P_site), P_site site) {
+    return P_worker_start_checked(job, P_fs_worker, finish, P_fs_discard, size, drop, drop_error, site);
 }
 #endif
 #endif

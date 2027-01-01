@@ -28,8 +28,8 @@ function stdout(run, expected) {
 
 test("std:fs synchronous methods round-trip Unicode paths, text and bytes", () => {
   const source = `
-    import { fs, Stats, constants, appendFileSync as append } from "std:fs";
-    function main(): void {
+    import { fs, FsError, Stats, constants, appendFileSync as append } from "std:fs";
+    function roundTrip(): void throws FsError {
       const storage = new OpaqueMemory();
       memory (storage) {
         const directory = fs.mkdtempSync("временная-");
@@ -74,6 +74,10 @@ test("std:fs synchronous methods round-trip Unicode paths, text and bytes", () =
         print(fs.existsSync(directory));
       }
       print(memoryLogical(storage));
+    }
+    function main(): void {
+      try { roundTrip(); }
+      catch (error: FsError) { print(error.message); }
     }`;
   for (const opt of ["-O0", "-O2"]) {
     stdout(paper("sync", source, "run", opt),
@@ -83,22 +87,20 @@ test("std:fs synchronous methods round-trip Unicode paths, text and bytes", () =
 
 test("fs.promises works through the namespace and named imports, including cancellation", () => {
   const source = `
-    import { fs, promises as files } from "std:fs";
+    import { fs, FsError, promises as files } from "std:fs";
     import { readFile as read, writeFile as write } from "std:fs/promises";
-    async function main(): void {
+    async function roundTrip(): void throws FsError {
       await files.mkdir("dir");
       let data: u8[] = [65, 66, 67];
       const first = write("dir/one", data);
       data[0] = 90;
       const second = fs.promises.writeFile("dir/two", data);
-      await second;
-      await first;
+      await Promise.all([move second, move first]);
       const earlier = read("dir/one", "utf8");
       const later = files.readFile("dir/two", "utf8");
-      const one = await earlier;
-      const two = await later;
-      print(one);
-      print(two);
+      const readBack = await Promise.all([move earlier, move later]);
+      print(readBack[0]);
+      print(readBack[1]);
       const abandoned = files.readFile("dir/one");
       cancel(abandoned);
       await files.rename("dir/two", "dir/three");
@@ -108,16 +110,20 @@ test("fs.promises works through the namespace and named imports, including cance
       print(names.length);
       await files.rm("dir", { recursive: true });
       print(fs.existsSync("dir"));
+    }
+    async function main(): void {
+      try { await roundTrip(); }
+      catch (error: FsError) { print(error.message); }
     }`;
   for (const opt of ["-O0", "-O2"]) {
     stdout(paper("async", source, "run", opt), "ABC\nZBC\ntrue\n2\nfalse\n");
   }
   const ir = paper("effects", source, "emit-ir", "--stage", "mir");
   assert.equal(ir.status, 0, ir.stderr);
-  const main = JSON.parse(ir.stdout).functions.find(fn => fn.name === "main");
-  assert.ok(main.effects.includes("io"));
-  assert.ok(main.effects.includes("async"));
-  assert.ok(main.expressions.some(node => node.kind === "fs" && node.async));
+  const roundTrip = JSON.parse(ir.stdout).functions.find(fn => fn.name === "roundTrip");
+  assert.ok(roundTrip.effects.includes("io"));
+  assert.ok(roundTrip.effects.includes("async"));
+  assert.ok(roundTrip.expressions.some(node => node.kind === "fs" && node.async));
 });
 
 test("link metadata and recursive removal work without following the link", { skip: windows }, () => {
@@ -127,14 +133,18 @@ test("link metadata and recursive removal work without following the link", { sk
   writeFileSync(join(cwd, "target", "keep"), "yes");
   symlinkSync("../target", join(cwd, "tree", "existing"));
   const run = paper("symlink", `
-    import { fs } from "std:fs";
-    function main(): void {
+    import { fs, FsError } from "std:fs";
+    function roundTrip(): void throws FsError {
       fs.symlinkSync("../target", "tree/new", "dir");
       print(fs.readlinkSync("tree/new"));
       print(fs.lstatSync("tree/new").isSymbolicLink());
       print(fs.statSync("tree/new").isDirectory());
       fs.rmSync("tree", {recursive: true});
       print(fs.readFileSync("target/keep", "utf8"));
+    }
+    function main(): void {
+      try { roundTrip(); }
+      catch (error: FsError) { print(error.message); }
     }`, "run");
   stdout(run, "../target\ntrue\ntrue\nyes\n");
 });
@@ -145,31 +155,55 @@ test("a blocked filesystem worker leaves the executor available for another job"
   const fifo = spawnSync("mkfifo", [join(cwd, "pipe")], { encoding: "utf8" });
   assert.equal(fifo.status, 0, fifo.stderr);
   const run = paper("fifo", `
-    import { fs } from "std:fs";
+    import { fs, FsError } from "std:fs";
     async function main(): void {
       const read = fs.promises.readFile("pipe", "utf8");
       await yieldNow();
-      await fs.promises.writeFile("pipe", "hello");
-      const value = await read;
-      print(value);
+      const write = fs.promises.writeFile("pipe", "hello");
+      try {
+        await write;
+      } catch (error: FsError) {
+        cancel(read);
+        print(error.message);
+        return;
+      }
+      try {
+        const value = await read;
+        print(value);
+      } catch (error: FsError) { print(error.message); }
     }`, "run");
   stdout(run, "hello\n");
 });
 
 test("std:fs reports type, effect and native errors", () => {
   const cases = [
-    ["file-missing", "run", 'function main(): void { fs.readFileSync("absent"); }', /runtime error: ENOENT: open 'absent'/],
-    ["job-missing", "run", 'async function main(): void { await fs.promises.readFile("absent"); }', /runtime error: ENOENT: open 'absent'/],
+    ["file-missing", "check", 'function main(): void { fs.readFileSync("absent"); }', /checked exception FsError/],
+    ["job-missing", "check", 'async function main(): void { await fs.promises.readFile("absent"); }', /checked exception FsError/],
     ["pure", "check", 'pure function main(): void { fs.existsSync("absent"); }', /has effects: io/],
     ["sync-context", "check", 'function main(): void { fs.promises.readFile("absent"); }', /require an async function/],
     ["bad-type", "check", 'function main(): void { fs.writeFileSync("file", true); }', /data must be string or u8\[\]/],
     ["bad-option", "check", 'function main(): void { fs.mkdirSync("dir", { recusive: true }); }', /unsupported fs option/],
-    ["bad-encoding", "run", 'function main(): void { fs.writeFileSync("file", "x", "latin1"); }', /runtime error: EINVAL/],
-    ["bad-path", "run", String.raw`function main(): void { fs.writeFileSync("file\0suffix", "data"); }`, /runtime error: EINVAL/],
   ];
   for (const [name, command, source, error] of cases) {
     const run = paper(name, 'import { fs } from "std:fs";\n' + source, command);
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, error);
   }
+});
+
+test("native filesystem failures are catchable and report the operation and path", () => {
+  const run = paper("caught", String.raw`
+    import { FsError, fs } from "std:fs";
+    async function main(): void {
+      try { fs.readFileSync("absent"); }
+      catch (error: FsError) { print(error.code); print(error.operation); print(error.path); }
+      const task = fs.promises.readFile("also-absent");
+      try { await task; }
+      catch (error: FsError) { print(error.code); print(error.operation); print(error.path); }
+      try { fs.writeFileSync("invalid\0path", "data"); }
+      catch (error: FsError) { print(error.code); print(error.path == "invalid\0path"); }
+      try { fs.writeFileSync("file", "x", "latin1"); }
+      catch (error: FsError) { print(error.code); }
+    }`, "run");
+  stdout(run, "ENOENT\nopen\nabsent\nENOENT\nopen\nalso-absent\nEINVAL\ntrue\nEINVAL\n");
 });

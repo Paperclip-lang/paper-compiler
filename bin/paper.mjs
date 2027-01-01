@@ -168,7 +168,7 @@ function paper(args) {
   const compiler = join(build, "stage2" + executableSuffix(compilerTarget));
   if (!existsSync(compiler)) throw new Error("run node bootstrap.mjs before using the Paper compiler");
   const compile = extras => compilerRun(compiler, compilerTarget, opts.source,
-    { cwd: build, outputTarget: opts.target, stackTrace: opts.stackTrace, ...extras });
+    { cwd: build, runtime: join(root, "runtime"), outputTarget: opts.target, stackTrace: opts.stackTrace, ...extras });
   if (opts.stage === "hir" || opts.stage === "mir") return compile({ stage: opts.stage });
 
   const work = mkdtempSync(join(build, ".paper."));

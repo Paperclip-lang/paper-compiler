@@ -189,24 +189,36 @@ static int32_t load(const char *name, int32_t importer, int32_t location, bool p
     return file ? take_source(file, path) : -1;
 }
 
-int32_t paper_open_root(void) {
+static char *source_environment(const char *variable) {
 #ifdef _WIN32
-    DWORD length = GetEnvironmentVariableW(L"PAPER_BOOT_SOURCE", NULL, 0);
-    if (!length) die("PAPER_BOOT_SOURCE must name the entry file");
+    wchar_t key[64];
+    size_t size = strlen(variable);
+    if (size >= sizeof(key) / sizeof(*key)) die("invalid source environment key");
+    for (size_t i = 0; i <= size; i++) key[i] = (unsigned char)variable[i];
+    DWORD length = GetEnvironmentVariableW(key, NULL, 0);
+    if (!length) return NULL;
     wchar_t *wide = malloc((size_t)length * sizeof(*wide));
     if (!wide) die("out of memory");
-    DWORD written = GetEnvironmentVariableW(L"PAPER_BOOT_SOURCE", wide, length);
-    if (!written || written >= length) die("cannot read PAPER_BOOT_SOURCE");
+    DWORD written = GetEnvironmentVariableW(key, wide, length);
+    if (!written || written >= length) die("cannot read source environment");
     char *path = utf8_from_wide(wide);
     free(wide);
+    return path;
+#else
+    const char *path = getenv(variable);
+    if (!path || !*path) return NULL;
+    char *copy = strdup(path);
+    if (!copy) die("out of memory");
+    return copy;
+#endif
+}
+
+int32_t paper_open_root(void) {
+    char *path = source_environment("PAPER_BOOT_SOURCE");
+    if (!path) die("PAPER_BOOT_SOURCE must name the entry file");
     int32_t result = load(path, -1, 0, false);
     free(path);
     return result;
-#else
-    const char *path = getenv("PAPER_BOOT_SOURCE");
-    if (!path || !*path) die("PAPER_BOOT_SOURCE must name the entry file");
-    return load(path, -1, 0, false);
-#endif
 }
 
 typedef struct {
@@ -448,7 +460,15 @@ int32_t paper_open_import(int32_t file, int32_t start, int32_t end) {
     if (memchr(specifier, 0, size)) import_error(import, "invalid Paper module specifier");
     size_t directory = directory_length(source->path);
     int32_t result;
-    if (!strncmp(specifier, "./", 2) || !strncmp(specifier, "../", 3)) {
+    if (!strcmp(specifier, "std:collections") || !strcmp(specifier, "std:file")) {
+        char *runtime = source_environment("PAPER_BOOT_RUNTIME");
+        if (!runtime) import_error(import, "compiler runtime path is missing for module");
+        const char *module = !strcmp(specifier, "std:file") ? "/file.paper" : "/collections.paper";
+        char *path = join_path(runtime, strlen(runtime), module, "");
+        result = load(path, file, start - 1, false);
+        free(path);
+        free(runtime);
+    } else if (!strncmp(specifier, "./", 2) || !strncmp(specifier, "../", 3)) {
         result = find_module(source->path, directory, specifier, import, false);
     } else result = resolve_bare(source->path, directory, import);
     free(specifier);
@@ -471,7 +491,9 @@ int32_t paper_exception_module(void) {
         "  }\n"
         "  formatStackTrace(): string { return copy this.trace; }\n"
         "}\n"
-        "class JsonError extends Exception {}\n";
+        "class JsonError extends Exception {}\n"
+        "class TimeoutError extends Exception {}\n"
+        "class FsError extends Exception { code: string; operation: string; path: string; }\n";
     if (file_count == LIMIT_FILES) die("too many source modules");
     sources[file_count] = (Source){path, source, sizeof(source) - 1};
     return file_count++;

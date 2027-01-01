@@ -47,6 +47,19 @@ test("string operators borrow their operands and preserve left-to-right evaluati
   assert.match(rejected.stderr, /conflicting access while a borrow is live/);
 });
 
+test("includes searches literal UTF-8 bytes and handles empty and embedded NUL strings", () => {
+  const run = paper("includes", String.raw`
+    function main(): void {
+      print("é猫\0tail".includes("猫\0"));
+      print("aaaaab".includes("aaab"));
+      print("é猫".includes("犬"));
+      print("a".includes("ab"));
+      print("".includes(""));
+    }`, "run", "-O2");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "true\ntrue\nfalse\nfalse\ntrue\n");
+});
+
 test("slicing, trim and splitting respect UTF-8 byte boundaries and empty values", () => {
   const run = paper("methods", String.raw`
     function main(): void {
@@ -117,10 +130,11 @@ test("string operations work on tiered buffers and enforce export when producing
         memory (target) {`;
   const allowed = paper("borrow-across-domain", prefix + `
     print(protectedText == "é,猫");
+    print(protectedText.includes(",猫"));
     print("first,second".split(protectedSeparator)[1]);
     } } }`, "run");
   assert.equal(allowed.status, 0, allowed.stderr);
-  assert.equal(allowed.stdout, "true\nsecond\n");
+  assert.equal(allowed.stdout, "true\ntrue\nsecond\n");
   for (const [i, expr] of ['protectedText + ""', "protectedText.slice(0, 2)", "protectedText.trim()", 'protectedText.split(",")'].entries()) {
     const denied = paper("string-export-" + i, prefix + expr + "; } } }", "run");
     assert.equal(denied.status, 1, denied.stderr);

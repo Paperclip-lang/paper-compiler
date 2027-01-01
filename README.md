@@ -166,7 +166,7 @@ function main(): void {
 
 A template tag is a callable value. Its first parameter is a `string[]` containing the decoded text chunks, including empty chunks at the ends or between substitutions. Each subsequent parameter receives a substitution with its original type. The tag's return type is the type of the tagged expression.
 
-`string` is immutable UTF-8. `.length` counts bytes and indexing returns a `u8`. Use `+` to concatenate, `==` and `!=` for bytewise comparisons, and `slice` or `[start:end]` for checked byte ranges. `trim()` removes surrounding Unicode White_Space. `split(separator)` returns `string[]` and preserves empty fields.
+`string` is immutable UTF-8. `.length` counts bytes and indexing returns a `u8`. Use `+` to concatenate, `==` and `!=` for bytewise comparisons, and `slice` or `[start:end]` for checked byte ranges. `trim()` removes surrounding Unicode White_Space. `split(separator)` returns `string[]` and preserves empty fields. `includes(needle)` checks for a literal byte sequence and returns true for an empty needle.
 
 Opt into library methods with `import extension { decorate as wrap } from "./text_tools";`. A call to `text.wrap(prefix)` passes `text` as the first argument of the exported function. Extension methods are resolved from imports in the current module. The [string extension example](examples/string-extension/main.paper) can be run with `./bin/paper run examples/string-extension/main.paper`.
 
@@ -193,6 +193,8 @@ An owned promise must be awaited, detached, cancelled or transferred on every pa
 `detach` accepts only `Promise<T>` with no checked exceptions. Catch checked errors inside an async wrapper before detaching its task.
 
 `await Promise.all([move first, move second])` takes ownership of tasks with the same result type and returns their results in input order. For a list built at runtime, bind `const tasks: Promise<T>[] = [];`, add tasks with `tasks.push(move task)`, and pass `move tasks` to `Promise.all`. If a child raises a checked exception, the group cancels the other pending tasks and propagates the original exception at `await`. See the [Promise.all example](examples/promise-all.paper).
+
+`Promise.timeout(move task, milliseconds)` takes ownership of a task and starts a monotonic timer. At `await` it returns the child's result, propagates its original exception or raises `TimeoutError` from `std:time`. A timeout cancels the child using its normal cancellation rules. Cancelling the wrapper cancels both the child and timer. See the [timeout example](examples/promise-timeout.paper).
 
 Run the [named async example](examples/async-exceptions.paper) to see a task pass a checked exception through two awaits. The [async callback example](examples/async-exception-callback.paper) shows explicit cancellation, awaiting a checked exception and detachment.
 
@@ -262,8 +264,10 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 | `std:http` | `http`, `HttpRequest`, `HttpResponse`, `HttpStreamRequest`, `HttpStreamResponse`, `get`, `request`, `readRequest`, `respond`, `header`, `getStream`, `openRequest`, `readResponse`, `readRequestStream`, `respondStream` |
 | `std:bytes` | `bytes`, `ByteBuffer`, buffer operations and named numeric readers and writers |
 | `std:io` | `io`, `Stream`, memory, file and TCP streams, `pipe` and `pipeSync` |
-| `std:fs` | `fs`, `promises`, `constants`, `Stats`, named synchronous methods |
-| `std:fs/promises` | Named asynchronous methods, `promises` and `Stats` |
+| `std:fs` | `fs`, `promises`, `constants`, `Stats`, `FsError` and named synchronous methods |
+| `std:fs/promises` | Named asynchronous methods, `promises`, `Stats` and `FsError` |
+| `std:file` | `File` for operating on an open regular file |
+| `std:collections` | `Map<K, V>`, `Set<T>` and `MissingKeyError` |
 
 `Math` provides the constants `PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT1_2` and `SQRT2`. Its functions take and return `f64` and can be called from `pure` functions. The functions are `abs`, `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `floor`, `ceil`, `trunc`, `round`, `min` and `max`. `round` breaks ties toward positive infinity and preserves negative zero. `min` and `max` accept two arguments and propagate NaN.
 
@@ -300,9 +304,15 @@ Run the [JSON example](examples/json.paper) with `./bin/paper run examples/json.
 | `stat`, `lstat`, `access`, `realpath` | `Stats` exposes `size`, `mode`, `atimeMs`, `mtimeMs`, `ctimeMs` and the methods `isFile()`, `isDirectory()`, `isSymbolicLink()`. `access` accepts `F_OK`, `R_OK`, `W_OK` and `X_OK` from `fs.constants`. |
 | `rename`, `copyFile`, `unlink`, `truncate`, `link`, `readlink`, `symlink` | `copyFile` accepts `fs.constants.COPYFILE_EXCL`. `truncate` takes an optional length in bytes and defaults to zero. `symlink` accepts an optional `"file"` or `"dir"` type for Windows. |
 
-`fs.existsSync(path)` returns a Boolean. Other failures terminate with a source-located diagnostic containing the error code, operation and path. On Windows, creating symbolic links requires the appropriate system permission. Synchronous methods block the caller. Asynchronous methods copy their arguments at submission, run on OS workers and return Paper's linear `Promise<T>`. Cancelling a task discards its result after the submitted filesystem operation finishes.
+`fs.existsSync(path)` returns a Boolean. Other filesystem operations report failures as checked `FsError` values with `code`, `operation`, `path` and the inherited `message`. Synchronous methods throw at the call. Asynchronous methods copy their arguments at submission, run on OS workers and return `Promise<T, FsError>`; the error is raised at `await`. Cancelling a task discards its result after the submitted filesystem operation finishes.
+
+`File.openRead(path)` and `File.openWrite(path)` from `std:file` open regular files; writing mode truncates. The handle supports byte reads and writes, absolute `seek(position)`, `flush()`, `sync()` and `close()`. Writes go directly to the OS, so `flush` checks the open handle and `sync` requests durable storage. Open, seek, flush and sync report `FsError`. Copies share the underlying file offset and close state. See the [file example](examples/file.paper).
 
 Run the [filesystem example](examples/fs.paper) with `./bin/paper run examples/fs.paper`. Native builds link the filesystem runtime automatically. For manual C or LLVM linking, include `runtime/fs.c` and `runtime/memory.c`. Async filesystem methods also need `runtime/async.c` and `runtime/synchronization.c`, with `-pthread` on Linux.
+
+### Collections
+
+`Map<K, V>` and `Set<T>` from `std:collections` use equality on keys and preserve insertion order internally. The first implementation uses linear lookup. `Map.set(key, value)` takes ownership of both inputs. Import the `get` extension to copy a value, call `visit` to borrow it in a callback, or call `take` to transfer it out. All three throw `MissingKeyError` for an absent key. `delete` returns whether the key was present. A set stores unique values and takes ownership on `add`. See the [collections example](examples/collections.paper).
 
 ### Paths
 
@@ -444,7 +454,7 @@ Run the [binary header example](examples/bytes.paper) with `./bin/paper run exam
 
 `std:io` exposes a byte-oriented `Stream` over a memory buffer, file or TCP connection. Use `io.memory(initial?)`, `io.openRead(path)`, `io.openWrite(path)` or `io.socket(move socket)` to create one. Opening a file for writing truncates its contents. A memory stream stores a FIFO of bytes and returns an empty buffer when drained.
 
-In an async function, use `await source.readAsync(size?)` to read one chunk on a native I/O worker. Use `await io.openReadAsync(path)` to open a regular file for reading. If opening fails, it returns a closed stream. Check `file.isOpen()` before reading. An empty chunk from a readable stream marks EOF. Cancelled operations wait for the worker and discard its result; use a stream whose reads can finish on their own when timely cancellation is needed.
+In an async function, use `await source.readAsync(size?)` to read one chunk on a native I/O worker. Use `await io.openReadAsync(path)` to open a regular file for reading. Opening failures raise `FsError` at `await`. An empty chunk from a readable stream marks EOF. Cancelled operations wait for the worker and discard its result. Use a stream whose reads can finish on their own when timely cancellation is needed.
 
 - `stream.read(maxBytes?)` returns a `ByteBuffer`, with an empty buffer at EOF. `stream.write(buffer)` writes every byte before returning. Both methods block the caller.
 - `stream.end()` ends writes and leaves reads available on memory or TCP streams. For a file sink it closes the output file. `stream.close()` closes the entire stream.

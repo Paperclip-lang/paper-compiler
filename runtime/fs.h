@@ -22,6 +22,7 @@ typedef struct {
 typedef struct {
     enum PaperFsOperation op;
     char *path, *other, *encoding, *flag, *link_type;
+    size_t path_length;
     unsigned char *data;
     size_t length;
     uint64_t number;

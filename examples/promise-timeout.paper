@@ -1,0 +1,16 @@
+import { Time, TimeoutError } from "std:time";
+
+async function load(): string {
+    await Time.sleep(100);
+    return "ready";
+}
+
+async function main(): void {
+    const pending = load();
+    try {
+        const result = await Promise.timeout(move pending, 5);
+        print(result);
+    } catch (error: TimeoutError) {
+        print(error.message);
+    }
+}

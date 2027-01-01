@@ -23,6 +23,11 @@ enum { PAPER_IO_DEFAULT_CHUNK = 65536, PAPER_IO_MAX_CHUNK = 16 * 1024 * 1024 };
 
 PaperIoStream *paper_io_memory(char *data, size_t length, const char *at);
 PaperIoStream *paper_io_open(const char *path, bool writing, const char *at);
+PaperIoStream *paper_io_open_file(const char *path, bool writing, int *error, const char *at);
+const char *paper_io_file_path(PaperIoStream *stream);
+int paper_io_seek_file(PaperIoStream *stream, uint64_t position, const char *at);
+int paper_io_flush_file(PaperIoStream *stream, const char *at);
+int paper_io_sync_file(PaperIoStream *stream, const char *at);
 PaperIoStream *paper_io_socket(PaperSocket *socket, const char *at);
 PaperIoStream *paper_io_child_pipe(intptr_t end, bool writing, const char *at);
 void paper_io_retain(PaperIoStream *stream);

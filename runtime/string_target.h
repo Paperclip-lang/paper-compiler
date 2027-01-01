@@ -178,6 +178,23 @@ static inline unsigned char P_text_byte(P_text_view *view, uint64_t offset, P_si
 #endif
 }
 
+static inline uint64_t P_text_find(P_text_view *text, P_text_view *needle, uint64_t start, P_site site) {
+    if (!needle->length) return start;
+    for (uint64_t offset = start; needle->length <= text->length - offset; offset++) {
+        uint64_t matched = 0;
+        while (matched < needle->length &&
+               P_text_byte(text, offset + matched, site) == P_text_byte(needle, matched, site)) matched++;
+        if (matched == needle->length) return offset;
+    }
+    return text->length;
+}
+
+static inline bool P_text_includes(P_string text, P_string needle, P_site site) {
+    P_text_view haystack = {.text = text, .length = P_text_length(text)};
+    P_text_view pattern = {.text = needle, .length = P_text_length(needle)};
+    return !pattern.length || P_text_find(&haystack, &pattern, 0, site) != haystack.length;
+}
+
 static inline bool P_text_continuation(unsigned char byte) { return (byte & 0xc0) == 0x80; }
 
 static inline uint32_t P_text_scalar(P_text_view *view, uint64_t *offset, P_site site) {
@@ -251,18 +268,8 @@ static inline bool P_text_split_next(P_text_splitter *split, P_string *part, P_t
         P_text_scalar(&split->text, &end, site);
         split->start = end;
     } else {
-        for (uint64_t offset = start; separator <= length - offset; offset++) {
-            uint64_t matched = 0;
-            while (matched < separator &&
-                   P_text_byte(&split->text, offset + matched, site) == P_text_byte(&split->separator, matched, site)) {
-                matched++;
-            }
-            if (matched == separator) {
-                end = offset;
-                split->start = end + separator;
-                break;
-            }
-        }
+        end = P_text_find(&split->text, &split->separator, start, site);
+        if (end != length) split->start = end + separator;
         split->done = end == length;
     }
     *part = P_text_range(split->text.text, start, end, home, site);

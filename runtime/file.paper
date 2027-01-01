@@ -1,0 +1,27 @@
+import { FsError } from "std:fs";
+import { Stream, openFileRead, openFileWrite, seekFile, flushFile, syncFile } from "std:io";
+
+export class File {
+    private stream: Stream;
+
+    private constructor(stream: move Stream) {
+        this.stream = move stream;
+    }
+
+    public static openRead(path: string): File throws FsError {
+        const stream = openFileRead(path);
+        return new File(move stream);
+    }
+
+    public static openWrite(path: string): File throws FsError {
+        const stream = openFileWrite(path);
+        return new File(move stream);
+    }
+
+    public read(size: usize): u8[] { return this.stream.read(size); }
+    public write(data: u8[]): void { this.stream.write(data); }
+    public seek(position: u64): void throws FsError { seekFile(this.stream, position); }
+    public flush(): void throws FsError { flushFile(this.stream); }
+    public sync(): void throws FsError { syncFile(this.stream); }
+    public close(): void { this.stream.close(); }
+}

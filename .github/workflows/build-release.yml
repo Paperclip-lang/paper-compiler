@@ -12,7 +12,7 @@ permissions:
 
 env:
   LLVM_MINGW_VERSION: '20261215'
-  NATIVE_RUNNER_REF: 9f06d3db4bae39ea3938aa6b8e9749dbc333c03f
+  NATIVE_RUNNER_REF: bb5d2d0857569d90edd826b266f58fbb18913e81
   ARRAYS_PACKAGE_REF: ca509b9a857a80e87b917e51efa128d5df4623d3
 
 jobs:
@@ -102,7 +102,7 @@ jobs:
         if: matrix.platform == 'linux-x64'
         env:
           PAPER_AR: /usr/bin/ar
-        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/shared-library.test.mjs tests/exceptions.test.mjs tests/json.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs tests/checked-callbacks.test.mjs tests/classes.test.mjs
+        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/shared-library.test.mjs tests/fs.test.mjs tests/string.test.mjs tests/stdlib-expansion.test.mjs tests/exceptions.test.mjs tests/json.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs tests/checked-callbacks.test.mjs tests/classes.test.mjs
 
       - name: Upload the portable compiler seed
         if: matrix.platform == 'linux-x64'
@@ -294,7 +294,7 @@ jobs:
         run: |
           node bootstrap.mjs --target "$TARGET" --seed-c "$RUNNER_TEMP/paper-seed/stage2.c"
           node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
-          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/shared-library.test.mjs tests/io.test.mjs tests/exceptions.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs tests/checked-callbacks.test.mjs tests/classes.test.mjs
+          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/shared-library.test.mjs tests/fs.test.mjs tests/string.test.mjs tests/stdlib-expansion.test.mjs tests/io.test.mjs tests/exceptions.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs tests/checked-callbacks.test.mjs tests/classes.test.mjs
       - name: Verify the native archive without Node.js
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -324,14 +324,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Paperclip-lang/paperclip
-          ref: c1d8ffed9909da357aac92044e343bef7f7605af
+          ref: 248d4c32a65f89063016e33ceb29327c092656cd
           path: paperclip
           persist-credentials: false
       - name: Check out the Paperclip CLI dependency
         uses: actions/checkout@v4
         with:
           repository: Paperclip-lang/utils-cli
-          ref: cdfcb3b0fc21441921a1c0e6df025dccb06deea1
+          ref: 41162fe99e1e980b9d84871922afeb0062357a76
           path: paperclip/paper_modules/@utils/cli
           persist-credentials: false
       - name: Build Paperclip for first-time installation

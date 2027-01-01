@@ -42,6 +42,7 @@ struct PaperIoStream {
     atomic_size_t references;
     atomic_bool busy;
     bool closed, ended;
+    char *file_path;
     union {
         IoMemory memory;
         int file;
@@ -130,11 +131,10 @@ PaperIoStream *paper_io_memory(char *data, size_t length, const char *at) {
     return stream;
 }
 
-static PaperIoStream *open_stream(const char *path, bool writing, bool recover, const char *at) {
+static PaperIoStream *open_stream(const char *path, bool writing, bool regular_only, int *status, const char *at) {
     int flags = writing ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY;
 #ifdef _WIN32
     int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    if (!length && !recover) fail(at, "open", "expected a valid UTF-8 path");
     int fd = -1;
     int error = EINVAL;
     if (length) {
@@ -148,11 +148,11 @@ static PaperIoStream *open_stream(const char *path, bool writing, bool recover, 
     }
 #else
     int fd;
-    do fd = open(path, flags | O_CLOEXEC | (recover ? O_NONBLOCK : 0), 0666);
+    do fd = open(path, flags | O_CLOEXEC | (regular_only ? O_NONBLOCK : 0), 0666);
     while (fd < 0 && errno == EINTR);
     int error = errno;
 #endif
-    if (recover && fd >= 0) {
+    if (regular_only && fd >= 0) {
 #ifdef _WIN32
         struct _stat64 info;
         int inspected = _fstat64(fd, &info);
@@ -168,7 +168,9 @@ static PaperIoStream *open_stream(const char *path, bool writing, bool recover, 
             error = EINVAL;
         }
     }
-    if (fd < 0 && !recover) file_fail(at, "open", error);
+    if (fd < 0 && !regular_only && !status) file_fail(at, "open", error);
+    if (status) *status = fd < 0 ? error : 0;
+    if (fd < 0 && status) return NULL;
     PaperIoStream *stream = stream_new(writing ? IO_FILE_WRITE : IO_FILE_READ, at);
     stream->backend.file = fd;
     stream->closed = fd < 0;
@@ -176,11 +178,68 @@ static PaperIoStream *open_stream(const char *path, bool writing, bool recover, 
 }
 
 PaperIoStream *paper_io_open(const char *path, bool writing, const char *at) {
-    return open_stream(path, writing, false, at);
+    return open_stream(path, writing, false, NULL, at);
 }
 
 PaperIoStream *paper_io_open_read_async(const char *path, const char *at) {
-    return open_stream(path, false, true, at);
+    return open_stream(path, false, true, NULL, at);
+}
+
+PaperIoStream *paper_io_open_file(const char *path, bool writing, int *error, const char *at) {
+    PaperIoStream *stream = open_stream(path, writing, true, error, at);
+    if (!stream) return NULL;
+    size_t size = strlen(path) + 1;
+    stream->file_path = malloc(size);
+    if (!stream->file_path) fail(at, "open", "out of memory");
+    memcpy(stream->file_path, path, size);
+    return stream;
+}
+
+const char *paper_io_file_path(PaperIoStream *stream) {
+    return stream->file_path ? stream->file_path : "";
+}
+
+static int file_status(PaperIoStream *stream) {
+    if (stream->kind != IO_FILE_READ && stream->kind != IO_FILE_WRITE) return EINVAL;
+    return stream->closed || stream->ended ? EBADF : 0;
+}
+
+int paper_io_seek_file(PaperIoStream *stream, uint64_t position, const char *at) {
+    acquire(stream, at);
+    int error = file_status(stream);
+    if (!error && position > INT64_MAX) error = EINVAL;
+    if (!error) {
+#ifdef _WIN32
+        if (_lseeki64(stream->backend.file, (int64_t)position, SEEK_SET) < 0) error = errno;
+#else
+        if (lseek(stream->backend.file, (off_t)position, SEEK_SET) < 0) error = errno;
+#endif
+    }
+    release(stream);
+    return error;
+}
+
+int paper_io_flush_file(PaperIoStream *stream, const char *at) {
+    acquire(stream, at);
+    int error = file_status(stream);
+    release(stream);
+    return error;
+}
+
+int paper_io_sync_file(PaperIoStream *stream, const char *at) {
+    acquire(stream, at);
+    int error = file_status(stream);
+    if (!error) {
+#ifdef _WIN32
+        if (_commit(stream->backend.file) < 0) error = errno;
+#else
+        int status;
+        do status = fsync(stream->backend.file); while (status < 0 && errno == EINTR);
+        if (status < 0) error = errno;
+#endif
+    }
+    release(stream);
+    return error;
 }
 
 bool paper_io_is_open(PaperIoStream *stream, const char *at) {
@@ -244,6 +303,7 @@ static int close_backend(PaperIoStream *stream) {
 void paper_io_release(PaperIoStream *stream) {
     if (atomic_fetch_sub_explicit(&stream->references, 1, memory_order_acq_rel) != 1) return;
     close_backend(stream);
+    free(stream->file_path);
     free(stream);
 }
 

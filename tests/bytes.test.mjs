@@ -65,8 +65,8 @@ test("std:bytes matches DataView for signed, unsigned and floating-point values 
 test("byte buffers interoperate with filesystem bytes and copy slices and strings", () => {
   const source = String.raw`
     import { bytes, ByteBuffer } from "std:bytes";
-    import { fs } from "std:fs";
-    function main(): void {
+    import { fs, FsError } from "std:fs";
+    function roundTrip(): void throws FsError {
       const data: ByteBuffer = bytes.fromString("é\0x");
       const segment = bytes.slice(data, 1, 3);
       print(segment.length);
@@ -82,6 +82,10 @@ test("byte buffers interoperate with filesystem bytes and copy slices and string
       print(bytes.readU16LE(readBack, 2));
       const empty = bytes.alloc(0);
       print(bytes.slice(empty, 0, 0).length);
+    }
+    function main(): void {
+      try { roundTrip(); }
+      catch (error: FsError) { print(error.message); }
     }
   `;
   const run = paper("interop", source);

@@ -869,6 +869,24 @@ export function standardNamespace(file: i32, token: i32): i32 {
 
 export function exceptionBase(): i32 { return word(0, 20, 0); }
 export function jsonErrorType(): i32 { return word(0, 20, 7); }
+export function timeoutErrorType(): i32 { return word(0, 20, 10); }
+export function fsErrorType(): i32 { return word(0, 20, 12); }
+export function fsPromiseErrors(): i32 {
+    let errors = word(0, 20, 13);
+    if (errors == 0) {
+        errors = prependThrown(0, fsErrorType());
+        store(0, 20, 13, errors);
+    }
+    return errors;
+}
+export function timeoutEnabled(): bool { return word(0, 20, 11) != 0; }
+
+export function timeoutPromise(promise: i32, token: i32): i32 {
+    store(0, 20, 11, 1);
+    let errors = promiseThrows(promise);
+    if (!coversThrown(errors, timeoutErrorType())) errors = prependThrown(errors, timeoutErrorType());
+    return containerType(5, element(promise), errors, token);
+}
 
 export function exceptionSubtype(ty: i32, parent: i32): bool {
     if (parent == 0 || aggregateKind(ty) != 3) return false;
@@ -1001,6 +1019,8 @@ export function findType(file: i32, token: i32): i32 {
         if (space == 7) return jsonValueType();
         if (space == 8) return jsonResultType();
         if (space == 37) return jsonErrorType();
+        if (space == 38) return timeoutErrorType();
+        if (space == 39) return fsErrorType();
         if (space == 11) return fsStats();
         if (space == 19) return childResultType();
         if (space >= 23 && space <= 26) return networkType(space - 22);
@@ -1087,6 +1107,7 @@ function readImport(selected: bool): void {
     const httpModule = stringToken(path, "std:http");
     const bytesModule = stringToken(path, "std:bytes");
     const ioModule = stringToken(path, "std:io");
+    if (fs || fsPromises || ioModule) store(0, 20, 8, 1);
     let network = 0;
     if (stringToken(path, "std:net")) network = 20;
     if (stringToken(path, "std:dgram")) network = 21;
@@ -1106,6 +1127,10 @@ function readImport(selected: bool): void {
             else if ((both || time) && tokenText(imported, "Time")) store(3, row, 4, 3);
             else if ((both || time) && tokenText(imported, "Instant")) store(3, row, 4, 4);
             else if ((both || time) && tokenText(imported, "Duration")) store(3, row, 4, 5);
+            else if ((both || time) && tokenText(imported, "TimeoutError")) {
+                store(0, 20, 8, 1);
+                store(3, row, 4, 38);
+            }
             else if ((both || json) && tokenText(imported, "JSON")) {
                 store(0, 20, 6, 1);
                 store(3, row, 4, 6);
@@ -1120,11 +1145,20 @@ function readImport(selected: bool): void {
             } else if ((both || json) && tokenText(imported, "JsonError")) {
                 store(0, 20, 8, 1);
                 store(3, row, 4, 37);
-            } else if ((both || fs) && tokenText(imported, "fs")) store(3, row, 4, 9);
+            } else if ((both || fs || fsPromises) && tokenText(imported, "FsError")) {
+                store(0, 20, 8, 1);
+                store(3, row, 4, 39);
+            } else if ((both || fs) && tokenText(imported, "fs")) {
+                store(0, 20, 8, 1);
+                store(3, row, 4, 9);
+            }
             else if ((both || pathModule) && tokenText(imported, "path")) store(3, row, 4, 13);
             else if (pathModule && tokenText(imported, "posix")) store(3, row, 4, 14);
             else if (pathModule && tokenText(imported, "win32")) store(3, row, 4, 15);
-            else if ((both || ioModule) && tokenText(imported, "io")) store(3, row, 4, 32);
+            else if ((both || ioModule) && tokenText(imported, "io")) {
+                store(0, 20, 8, 1);
+                store(3, row, 4, 32);
+            }
             else if ((both || ioModule) && tokenText(imported, "Stream")) {
                 ensureIoType(imported);
                 store(3, row, 4, 33);
@@ -1338,6 +1372,12 @@ function collect(insideWhen: bool, selected: bool, target: i32): void {
             if (exceptionBase() != 0 && currentFile() == word(0, 20, 1) && tokenText(token, "JsonError")) {
                 store(0, 20, 7, row + 14);
             }
+            if (exceptionBase() != 0 && currentFile() == word(0, 20, 1) && tokenText(token, "TimeoutError")) {
+                store(0, 20, 10, row + 14);
+            }
+            if (exceptionBase() != 0 && currentFile() == word(0, 20, 1) && tokenText(token, "FsError")) {
+                store(0, 20, 12, row + 14);
+            }
             if (tokenText(kind, "class")) store(6, row, 0, 3);
             else if (tokenText(kind, "interface")) store(6, row, 0, 14);
             else store(6, row, 0, 1);
@@ -1430,6 +1470,8 @@ export function collectModules(): void {
     for (let token = 1; !needsExceptions && token <= size(1); token++) {
         if (tokenKind(token) != 1) continue;
         if (tokenText(token, "Exception") || tokenText(token, "try") || tokenText(token, "throw") || tokenText(token, "throws")) {
+            needsExceptions = true;
+        } else if (tokenText(token, "Promise") && tokenText(token + 1, ".") && tokenText(token + 2, "timeout")) {
             needsExceptions = true;
         } else if (usesJson && tokenText(token + 1, "(") &&
                    (tokenText(token, "from") || jsonCanThrow(jsonMethod(token)))) {

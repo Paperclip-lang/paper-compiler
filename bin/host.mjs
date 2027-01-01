@@ -89,6 +89,7 @@ export function compilerRun(path, target, source, options = {}) {
     output: options.output,
     acceptFailure: true,
     env: { ...process.env, PAPER_BOOT_SOURCE: programPath(source, target), PAPER_BOOT_IR: options.stage ?? "",
+      PAPER_BOOT_RUNTIME: options.runtime ? programPath(options.runtime, target) : "",
       PAPER_BOOT_TARGET: options.outputTarget ?? target, PAPER_BOOT_STACK_TRACE: options.stackTrace === false ? "0" : "1" },
   });
 }

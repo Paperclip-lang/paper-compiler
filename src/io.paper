@@ -34,6 +34,11 @@ export function ioMethod(token: i32): i32 {
     if (tokenText(token, "readAsync")) return 11;
     if (tokenText(token, "openReadAsync")) return 12;
     if (tokenText(token, "isOpen")) return 13;
+    if (tokenText(token, "openFileRead")) return 14;
+    if (tokenText(token, "openFileWrite")) return 15;
+    if (tokenText(token, "seekFile")) return 16;
+    if (tokenText(token, "flushFile")) return 17;
+    if (tokenText(token, "syncFile")) return 18;
     return 0;
 }
 
@@ -49,5 +54,9 @@ export function ioSymbol(op: i32): string {
     if (op == 11) return "P_io_read_start";
     if (op == 12) return "P_io_open_start";
     if (op == 13) return "P_io_is_open";
+    if (op == 14 || op == 15) return "P_io_open_file";
+    if (op == 16) return "P_io_file_seek";
+    if (op == 17) return "P_io_file_flush";
+    if (op == 18) return "P_io_file_sync";
     return "P_io_close";
 }

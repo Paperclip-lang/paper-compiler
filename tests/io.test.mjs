@@ -74,7 +74,8 @@ test("awaits file open and incremental Stream reads", () => {
   writeFileSync(join(dir, "async input.bin"), Buffer.from([0, 1, 2, 255, 4]));
   const result = paper("stream-async-read", `
     import { io } from "std:io";
-    async function main(): void {
+    import { FsError } from "std:fs";
+    async function readChunks(): void throws FsError {
       const file = await io.openReadAsync("async input.bin");
       print(file.isOpen());
       const prefix = await file.readAsync(2);
@@ -87,14 +88,18 @@ test("awaits file open and incremental Stream reads", () => {
       print(eof.length);
       file.close();
       print(file.isOpen());
-      const absent = await io.openReadAsync("missing file.bin");
-      print(absent.isOpen());
-      const directory = await io.openReadAsync(".");
-      print(directory.isOpen());
+    }
+    async function main(): void {
+      try { await readChunks(); }
+      catch (error: FsError) { print(error.message); }
+      try { await io.openReadAsync("missing file.bin"); }
+      catch (error: FsError) { print(error.code); print(error.path); }
+      try { await io.openReadAsync("."); }
+      catch (error: FsError) { print(error.path); }
     }
   `);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "true\n2\n1\n3\n255\n0\nfalse\nfalse\nfalse\n");
+  assert.equal(result.stdout, "true\n2\n1\n3\n255\n0\nfalse\nENOENT\nmissing file.bin\n.\n");
 });
 
 test("buffered Stream operations preserve bytes, read short chunks and pipe to EOF", () => {
@@ -164,9 +169,9 @@ test("async pipe leaves the executor available while a TCP source is blocked", a
     const run = await runAsync("tcp-input", `
       import { io, pipe } from "std:io";
       import { bytes } from "std:bytes";
-      import { fs } from "std:fs";
+      import { fs, FsError } from "std:fs";
       import { net } from "std:net";
-      async function signal(): void {
+      async function signal(): void throws FsError {
         await yieldNow();
         fs.writeFileSync("pipe-is-scheduled", "ready", "utf8");
       }
@@ -175,7 +180,12 @@ test("async pipe leaves the executor available while a TCP source is blocked", a
         const source = io.socket(move socket);
         const sink = io.memory();
         const job = pipe(source, sink, 2);
-        await signal();
+        try { await signal(); }
+        catch (error: FsError) {
+          cancel(job);
+          print(error.message);
+          return;
+        }
         const count = await job;
         print(count);
         print(bytes.toString(sink.read()));

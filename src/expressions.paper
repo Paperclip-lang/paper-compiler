@@ -10,7 +10,7 @@ import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction, discoverLiteral } from "./statements";
-import { firstThrown, callableThrows, promiseThrows, nextThrown, thrownType, inferredErrorArgument } from "./symbols";
+import { firstThrown, callableThrows, promiseThrows, nextThrown, thrownType, inferredErrorArgument, timeoutPromise, fsPromiseErrors } from "./symbols";
 import { word, store } from "./platform";
 import { append, size, state } from "./table";
 import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
@@ -1173,7 +1173,7 @@ function fsCall(op: i32, asynchronous: bool, token: i32): i32 {
     else if (op == 9) result = arrayType(14, -1, token);
     else if (op == 10 || op == 11) result = ensureFsStats(token);
     else if (op == 16 || op == 17 || op == 19) result = 14;
-    if (asynchronous) return make(44, containerType(5, result, 0, token), token, -op, head);
+    if (asynchronous) return make(44, containerType(5, result, fsPromiseErrors(), token), token, -op, head);
     return make(44, result, token, op, head);
 }
 
@@ -1514,13 +1514,14 @@ function writableStream(node: i32): void {
 
 function ioCall(op: i32, token: i32, receiver: i32): i32 {
     const stream = ensureIoType(token);
+    if (op == 12 || op >= 14) enableFs(false);
     const buffer = arrayType(6, -1, token);
     need("(");
     let first = receiver;
     let result = stream;
     if (op == 1) {
         if (!at(")")) first = expression(buffer);
-    } else if (op == 2 || op == 3 || op == 12) first = expression(14);
+    } else if (op == 2 || op == 3 || op == 12 || op == 14 || op == 15) first = expression(14);
     else if (op == 4) {
         first = expression(ensureNetworkType(1, token));
         requireOwned(first);
@@ -1549,6 +1550,12 @@ function ioCall(op: i32, token: i32, receiver: i32): i32 {
             if (receiver == 0) need(",");
             fsArgument(first, expression(buffer), 0);
         } else if (op == 13) result = 1;
+        else if (op == 16) {
+            if (receiver == 0) need(",");
+            const position = expression(9);
+            if (nodeType(position) != 9) tokenError(nodeToken(position), "file seek position must be u64");
+            fsArgument(first, position, 0);
+        }
     }
     accept(",");
     need(")");
@@ -1556,7 +1563,9 @@ function ioCall(op: i32, token: i32, receiver: i32): i32 {
         requireAsync(token, "async Stream operations require an async function");
         enableSynchronization();
         enableIoAsync();
-        result = containerType(5, result, 0, token);
+        let errors = 0;
+        if (op == 12) errors = fsPromiseErrors();
+        result = containerType(5, result, errors, token);
     }
     return make(53, result, token, op, first);
 }
@@ -2042,8 +2051,19 @@ function primary(hint: i32): i32 {
     if (switchKeyword(token)) tokenError(token, "expected an expression");
     if (tokenText(token, "super")) return superCall(token);
     if (tokenText(token, "Promise")) {
-        requireAsync(token, "Promise.all requires an async function");
+        requireAsync(token, "Promise combinators require an async function");
         need(".");
+        if (accept("timeout")) {
+            need("(");
+            const task = expression(-1);
+            if (!promiseType(nodeType(task))) tokenError(nodeToken(task), "Promise.timeout requires an owned Promise");
+            requireOwned(task);
+            need(",");
+            const delay = expression(9);
+            if (nodeType(delay) != 9) tokenError(nodeToken(delay), "Promise.timeout expects a u64 duration in milliseconds");
+            need(")");
+            return make(54, timeoutPromise(nodeType(task), token), token, task, delay);
+        }
         need("all");
         need("(");
         const tasks = expression(-1);
@@ -2251,6 +2271,12 @@ function stringIndex(): i32 {
 }
 
 function stringMember(receiver: i32, member: i32): i32 {
+    if (tokenText(member, "includes")) {
+        need("(");
+        const needle = expression(14);
+        need(")");
+        return stringCall(member, 9, 1, receiver, needle, 0);
+    }
     if (tokenText(member, "trim")) {
         need("(");
         need(")");
@@ -2663,7 +2689,8 @@ function prefix(hint: i32): i32 {
                 value = make(22, 0, member, value, item);
             } else if (tokenText(member, "length") && (aggregateKind(ty) == 2 || aggregateKind(ty) == 4 || ty == 14)) {
                 value = make(12, 11, member, value, 0);
-            } else if (ty == 14 && (tokenText(member, "trim") || tokenText(member, "split") || tokenText(member, "slice"))) {
+            } else if (ty == 14 && (tokenText(member, "trim") || tokenText(member, "split") ||
+                       tokenText(member, "slice") || tokenText(member, "includes"))) {
                 value = stringMember(value, member);
             } else if (jsonRecord(ty) == 1 && at("(") && jsonMethod(member) >= 2 && jsonMethod(member) != 10) {
                 need("(");

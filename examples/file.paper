@@ -1,0 +1,23 @@
+import { File } from "std:file";
+import { FsError, fs } from "std:fs";
+import { bytes } from "std:bytes";
+
+function main(): void {
+    try {
+        const directory = fs.mkdtempSync("paper-file-example-");
+        const path = directory + "/sample.txt";
+        const output = File.openWrite(path);
+        output.write(bytes.fromString("Paper"));
+        output.flush();
+        output.sync();
+        output.close();
+        const input = File.openRead(path);
+        input.seek(2);
+        print(bytes.toString(input.read(3)));
+        input.close();
+        fs.unlinkSync(path);
+        fs.rmdirSync(directory);
+    } catch (error: FsError) {
+        print(`${error.code}: ${error.operation} ${error.path}`);
+    }
+}

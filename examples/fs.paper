@@ -1,7 +1,7 @@
-import { fs } from "std:fs";
+import { fs, FsError } from "std:fs";
 import { readFile as read } from "std:fs/promises";
 
-async function main(): void {
+async function roundTrip(): void throws FsError {
     const directory = fs.mkdtempSync("paper-fs-");
     const path = directory + "/hello.txt";
 
@@ -13,4 +13,9 @@ async function main(): void {
     const stats = fs.statSync(path);
     print(stats.size);
     await fs.promises.rm(directory, { recursive: true, force: true });
+}
+
+async function main(): void {
+    try { await roundTrip(); }
+    catch (error: FsError) { print(`${error.code}: ${error.operation} ${error.path}`); }
 }

@@ -1,0 +1,21 @@
+import { Map, Set, MissingKeyError } from "std:collections";
+import extension { get } from "std:collections";
+
+function main(): void {
+    const ages = new Map<string, i32>();
+    ages.set("Ada", 32);
+    ages.set("Ada", 33);
+    const tags = new Set<i32>();
+    tags.add(3);
+    tags.add(3);
+    tags.add(5);
+    print(tags.size());
+    print(tags.delete(3));
+    try {
+        print(ages.get("Ada"));
+        print(ages.take("Ada"));
+        print(ages.has("Ada"));
+    } catch (error: MissingKeyError) {
+        print(error.message);
+    }
+}

@@ -361,7 +361,8 @@ function expression(node: i32): void {
     output("{\"id\":");
     outputNumber(node);
     output(",\"kind\":\"");
-    output(expressionKind(kind));
+    if (kind == 54 && b != 0) output("promise.timeout");
+    else output(expressionKind(kind));
     output("\",\"at\":");
     location(token);
     output(",\"type\":");
@@ -444,6 +445,9 @@ function expression(node: i32): void {
         optionalId("handle", a);
         optionalId("value", b);
         optionalId("replacement", atomicReplacement(node));
+    } else if (kind == 54 && b != 0) {
+        optionalId("task", a);
+        optionalId("milliseconds", b);
     } else if (kind == 6 || kind == 8 || kind == 19 || kind == 21 || kind == 27 || kind == 28 ||
                kind == 29 || kind == 35 || kind == 37 || kind == 54 || kind == 60 || kind == 61) optionalId("value", a);
     else if ((kind == 1 || kind == 2) && a != 0) output(",\"negative\":true");

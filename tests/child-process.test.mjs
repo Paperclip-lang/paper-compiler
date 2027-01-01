@@ -196,9 +196,9 @@ test("both capture paths drain large stdout and stderr, preserving raw bytes", (
 test("the executor wakes for a timer while waiting for a child, and pending tasks can be dropped", () => {
   const run = paper(`
     import { spawn, ChildProcessResult } from "std:child_process";
-    import { fs } from "std:fs";
+    import { fs, FsError } from "std:fs";
     import { Time } from "std:time";
-    async function release(): void {
+    async function release(): void throws FsError {
       await Time.sleep(10);
       const concurrent = await spawn(${child()}, ["second child"]);
       print(concurrent.stdout.trim());
@@ -208,7 +208,13 @@ test("the executor wakes for a timer while waiting for a child, and pending task
     async function main(): void {
       const task = spawn(${child()}, ["gate"]);
       const timer = Time.sleep(60000);
-      await release();
+      try { await release(); }
+      catch (error: FsError) {
+        cancel(task);
+        cancel(timer);
+        print(error.message);
+        return;
+      }
       const result: ChildProcessResult = await task;
       print(result.stdout);
       print(result.status);

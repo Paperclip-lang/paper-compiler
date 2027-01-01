@@ -1,0 +1,38 @@
+interface Described {
+    describe(): string;
+}
+
+class Label implements Described {
+    text: string;
+
+    describe(): string {
+        return copy this.text;
+    }
+}
+
+class Box<T> {
+    value: T;
+}
+
+function box<T>(value: move T): Box<T> {
+    return new Box<T>(move value);
+}
+
+function unbox<T>(box: Box<T>): T {
+    return copy box.value;
+}
+
+function describe<T extends Described>(value: T): string {
+    return value.describe();
+}
+
+function main(): void {
+    const number = box<i32>(42);
+    print(unbox(number));
+
+    const text = new Box("hello");
+    print(unbox(text));
+
+    const label = new Label("Paper");
+    print(describe(label));
+}

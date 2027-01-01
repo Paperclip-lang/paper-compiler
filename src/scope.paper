@@ -3,7 +3,7 @@ import { counterKind, localDomain, managerType } from "./domains";
 import { word, store } from "./platform";
 import { append, size, state, setState } from "./table";
 import { sameToken, tokenText, tokenError } from "./lexer";
-import { managed, concurrencyName, handleType, promiseType, scopedClosure, captureName, captureType, captureSlot, findCapture, addCapture } from "./symbols";
+import { managed, concurrencyName, handleType, taskOwner, scopedClosure, captureName, captureType, captureSlot, findCapture, addCapture } from "./symbols";
 import { initializeFlow, forgetFlow, useFlow, accessFlow, beginFlow, keepFlow, cancelDropFlow, requireTaskConsumed } from "./ownership";
 
 // Table 8 stores active lexical locals. Row numbers can be reused after scope exit;
@@ -159,7 +159,8 @@ export function dropSlots(floor: i32): void {
     for (let row = size(8); row > floor; row--) {
         if (owner(row)) {
             writeSlot(row, localName(row));
-            if (promiseType(localType(row))) requireTaskConsumed(localId(row), localName(row));
+            const ty = localType(row);
+            if (taskOwner(ty)) requireTaskConsumed(localId(row), ty, localName(row));
         }
     }
 }

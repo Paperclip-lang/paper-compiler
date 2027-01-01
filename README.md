@@ -120,6 +120,10 @@ Export public classes with `export class`. When two modules export the same name
 
 Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32) => x + 1` as a typed callback. Named functions can also be stored, passed and returned. Literals capture copyable locals by value and borrow managed locals until last use. Prefix a literal with `move` to transfer its managed captures into an owning closure. [Capture syntax and lifetimes](specs/SPECIFICATION.md#26-captures-and-closure-lifetimes)
 
+### Generics
+
+Named Paper functions and classes support type parameters. Call `box<i32>(42)` to select a specialization explicitly, or use `box(42)` and `new Box(42)` to infer the type from the inputs. A constraint such as `T extends Label` or `T extends Described` requires the argument type to inherit the class or implement the interface. Each specialization uses ordinary Paper ownership and effect checks. See the [generics example](examples/generics.paper).
+
 ### Strings
 
 Single and double quotes both produce a `string`. Both support escapes such as `\n`, `\x41`, `\u0041` and `\u{1F642}`. A backslash followed by a line break continues a quoted literal on the next line.
@@ -161,6 +165,8 @@ Named and anonymous async functions can declare checked exceptions with `throws`
 An owned promise must be awaited, detached, cancelled or transferred on every path out of its scope. Assigning a new task over an outstanding promise is a compile-time error. A `task: move Promise<T>` parameter takes over the obligation, and a synchronous function can pass it back with `return move task;`.
 
 `detach` accepts only `Promise<T>` with no checked exceptions. Catch checked errors inside an async wrapper before detaching its task.
+
+`await Promise.all([move first, move second])` takes ownership of tasks with the same result type and returns their results in input order. For a list built at runtime, bind `const tasks: Promise<T>[] = [];`, add tasks with `tasks.push(move task)`, and pass `move tasks` to `Promise.all`. If a child raises a checked exception, the group cancels the other pending tasks and propagates the original exception at `await`. See the [Promise.all example](examples/promise-all.paper).
 
 Run the [named async example](examples/async-exceptions.paper) to see a task pass a checked exception through two awaits. The [async callback example](examples/async-exception-callback.paper) shows explicit cancellation, awaiting a checked exception and detachment.
 

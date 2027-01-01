@@ -20,7 +20,7 @@ import { size, state } from "./table";
 import { tokenKind, tokenText, tokenByte, tokenFile, tokenStart, tokenEnd, tokenLine, tokenColumn, tokenError, outputToken, digit } from "./lexer";
 import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, contractMethod, interfaceType, functionValueType, closureType, scopedClosure, functionClosure, firstCapture, lastCapture, nextCapture, previousCapture, captureType, captureMode, callableParameters, callableNext, callableInput, callableConsumes, aggregateKind, aggregateName, element, length, firstField, fieldType, classDrop, managed, parameterConsumes,
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
-         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
+         integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, promiseThrows, taskOwner, taskArrayType, taskArraysEnabled, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow, requireTaskConsumed } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall } from "./expressions";
@@ -44,6 +44,7 @@ export function cType(ty: i32): void {
     else if (ty == 14) output("P_string");
     else if (managerType(ty)) output("PaperDomain *");
     else if (promiseType(ty)) output("Task *");
+    else if (taskArrayType(ty)) output("PaperTaskArray *");
     else if (channelType(ty)) output("Channel *");
     else if (threadType(ty)) output("Thread *");
     else if (sharedType(ty)) output("Shared *");
@@ -113,7 +114,7 @@ function stageArgumentOwner(node: i32): void {
 
 function dropStagedArguments(token: i32): void {
     for (let item = word(0, 20, 9); item != 0; item = word(9, item, 13)) {
-        if (promiseType(nodeType(item))) {
+        if (taskOwner(nodeType(item))) {
             tokenError(token, "a throwing argument would discard a task argument; evaluate it before transferring the task");
         }
         dropFlow(nodeType(item), 0, token);
@@ -306,6 +307,7 @@ export function slotName(row: i32): void {
 export function cleanupAttribute(ty: i32): void {
     output(" __attribute__((cleanup(");
     if (promiseType(ty)) output("P_cleanup_task");
+    else if (taskArrayType(ty)) output("P_cleanup_task_array");
     else if (threadType(ty)) output("P_cleanup_thread");
     else if (sharedType(ty)) output("P_cleanup_shared");
     else variable("P_cleanup", ty);
@@ -343,7 +345,7 @@ function collectTemporaries(node: i32): void {
         if (nodeA(node) != 0) collectTemporaries(nodeA(node));
         if (nodeB(node) != 0) collectTemporaries(nodeB(node));
     }
-    if (kind == 6 || kind == 8 || kind == 28) collectTemporaries(nodeA(node));
+    if (kind == 6 || kind == 8 || kind == 28 || kind == 54) collectTemporaries(nodeA(node));
     if (kind == 7) {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
@@ -1197,7 +1199,7 @@ function cCall(node: i32): void {
     const stagedBeforeCall = word(0, 20, 9);
     for (let arg = firstArg; arg != 0; arg = nodeNext(arg)) {
         const borrows = borrowsArgument(node, index, arg);
-        const ownsArgument = guarded && !borrows && (managed(nodeType(arg)) || promiseType(nodeType(arg)));
+        const ownsArgument = guarded && !borrows && (managed(nodeType(arg)) || taskOwner(nodeType(arg)));
         cType(nodeType(arg));
         output(" ");
         variable("p_arg", arg);
@@ -1379,10 +1381,10 @@ function cCall(node: i32): void {
             cType(wanted);
             output(")");
         }
-        const isTask = promiseType(nodeType(arg));
+        const isTask = taskOwner(nodeType(arg));
         const take = guarded && !borrowsArgument(node, index, arg) && (managed(nodeType(arg)) || isTask) && !(constructing && index == 0);
         if (take) {
-            if (isTask) output("P_take_task");
+            if (isTask) taskTake(nodeType(arg));
             else variable("P_take", nodeType(arg));
             output("(&");
         }
@@ -1798,10 +1800,92 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         effectFlow(6, token);
         if (promiseType(ty)) effectFlow(0, token);
     }
+    if (kind == 54) effectFlow(0, token);
+    if (kind == 13 && taskArrayType(ty)) effectFlow(memoryEffect(0, 0), token);
+    if (kind == 12 && taskArrayType(nodeType(nodeA(node)))) effectFlow(memoryEffect(1, 2), token);
     if (kind == 27 || kind == 29) effectFlow(1, token);
     if (kind == 28) dropFlow(nodeType(nodeA(node)), 0, token);
     if (kind == 34 || kind == 35 || kind == 36) effectFlow(5, token);
     if (kind == 37 || kind == 38) effectFlow(4, token);
+}
+
+function taskTake(ty: i32): void {
+    if (taskArrayType(ty)) output("P_take_task_array");
+    else output("P_take_task");
+}
+
+function taskDrop(ty: i32): void {
+    if (taskArrayType(ty)) output("P_task_array_drop(");
+    else output("paper_task_drop(");
+}
+
+function emitTaskArray(node: i32): void {
+    const stagedBeforeArray = word(0, 20, 9);
+    const token = nodeToken(node);
+    output("({PaperTaskArray *");
+    variable("p_tasks", node);
+    cleanupAttribute(nodeType(node));
+    output("=P_task_array_new(");
+    cSite(token);
+    output(");");
+    for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+        output("P_task_array_push(");
+        variable("p_tasks", node);
+        output(",");
+        emitExpr(item);
+        output(",");
+        cSite(nodeToken(item));
+        output(");");
+        if (item == nodeA(node)) stageArgumentOwner(node);
+    }
+    store(0, 20, 9, stagedBeforeArray);
+    output("P_take_task_array(&");
+    variable("p_tasks", node);
+    output(");})");
+}
+
+function emitTaskPush(node: i32): void {
+    const base = nodeA(node);
+    const item = nodeB(node);
+    const token = nodeToken(node);
+    const root = rootOf(base);
+    output("({PaperTaskArray *");
+    variable("p_tasks", node);
+    output("=");
+    emitExpr(base);
+    output(";Task *");
+    variable("p_item", node);
+    output("=");
+    const loan = startBorrow(root, token, 0);
+    emitExpr(item);
+    keepFlow(loan, token);
+    writeSlot(root, token);
+    output(";P_task_array_push(");
+    variable("p_tasks", node);
+    output(",");
+    variable("p_item", node);
+    output(",");
+    cSite(token);
+    output(");})");
+}
+
+function emitTaskAll(node: i32): void {
+    const ty = nodeType(node);
+    const result = element(ty);
+    output("P_task_all(");
+    emitExpr(nodeA(node));
+    output(",");
+    if (result == 0) output("0,NULL");
+    else {
+        output("sizeof(");
+        cType(element(result));
+        output("),");
+        variable("p_async_drop", result);
+    }
+    if (promiseThrows(ty) == 0) output(",NULL,");
+    else output(",P_async_drop_error,");
+    runtimeSite(nodeToken(node));
+    output(")");
 }
 
 export function emitExpr(node: i32): void {
@@ -1884,7 +1968,7 @@ export function emitExpr(node: i32): void {
         emitBorrow(nodeA(node));
         if (nodeType(nodeA(node)) == 14 && !domainsEnabled()) output(").length");
         else if (nodeType(nodeA(node)) == 14) output(")->length");
-        else if (aggregateKind(nodeType(nodeA(node))) == 4) output(")->length");
+        else if (aggregateKind(nodeType(nodeA(node))) == 4 || taskArrayType(nodeType(nodeA(node)))) output(")->length");
         else {
             output(",UINT64_C(");
             outputNumber(length(nodeType(nodeA(node))));
@@ -1895,13 +1979,16 @@ export function emitExpr(node: i32): void {
     } else if (kind == 21) {
         const row = rootOf(nodeA(node));
         moveSlot(row, token);
-        if (promiseType(ty)) output("P_take_task");
+        if (taskOwner(ty)) taskTake(ty);
         else if (threadType(ty)) output("P_take_thread");
         else variable("P_take", ty);
         output("(&");
         slotName(row);
         output(")");
-    } else if (kind == 22) {
+    } else if (kind == 54) emitTaskAll(node);
+    else if (kind == 22 && taskArrayType(nodeType(nodeA(node)))) emitTaskPush(node);
+    else if (kind == 13 && taskArrayType(ty)) emitTaskArray(node);
+    else if (kind == 22) {
         const base = nodeA(node);
         output("({");
         cType(nodeType(base));
@@ -2060,7 +2147,7 @@ export function emitExpr(node: i32): void {
         output("))");
     } else if (kind == 27 || kind == 28) {
         if (kind == 27) output("paper_channel_close(");
-        else output("paper_task_drop(");
+        else taskDrop(nodeType(nodeA(node)));
         emitExpr(nodeA(node));
         output(")");
     } else if (kind == 29) emitChannel(node, element(ty));
@@ -2169,7 +2256,7 @@ function assignPlace(lhs: i32, op: i32, rhs: i32, initializing: bool): void {
         output(";");
     }
     writeSlot(rootOf(lhs), op);
-    if (!initializing && (managed(ty) || promiseType(ty) || threadType(ty))) dropFlow(ty, 0, op);
+    if (!initializing && (managed(ty) || taskOwner(ty) || threadType(ty))) dropFlow(ty, 0, op);
     if (threadType(ty)) {
         output("paper_thread_join(");
         readDestination(lhs, op);
@@ -2177,9 +2264,9 @@ function assignPlace(lhs: i32, op: i32, rhs: i32, initializing: bool): void {
         runtimeSite(op);
         output(");");
     }
-    if (promiseType(ty)) {
-        requireTaskConsumed(localId(rootOf(lhs)), op);
-        output("paper_task_drop(");
+    if (taskOwner(ty)) {
+        requireTaskConsumed(localId(rootOf(lhs)), ty, op);
+        taskDrop(ty);
         readDestination(lhs, op);
         output(");");
     }
@@ -3002,6 +3089,7 @@ export function preamble(entry: i32): void {
     if (ioAsyncEnabled()) output("#define P_IO_ASYNC 1\n");
     if (exceptionBase() != 0 && !exceptionTraces()) output("#define P_NO_STACK_TRACE 1\n");
     output("#include \"target.h\"\n");
+    if (taskArraysEnabled()) output("#include \"task_array_target.h\"\n");
     for (let file = 0; file < fileCount(); file++) {
         output("static const char ");
         variable("p_file", file);

@@ -287,7 +287,7 @@ Development. A direct mutation through a managed static read is rejected, includ
 | Arrays | `T[N]`, `T[]` | Fixed inline storage vs managed dynamic collection |
 | Records | `struct`, `class` | Value aggregates vs identity-bearing objects |
 | Unions | `A | B` | Statically known alternatives; tagged layout by default |
-| Generics | `T`, constraints | Compile-time checked; initial implementation monomorphizes |
+| Generics | `T`, `T extends Base` | Named functions and classes specialize for concrete type arguments |
 
 The type `number` from JavaScript is not a necessary primitive. A possible TS-compatibility alias `number = f64` remains an explicit design decision; integer widths and conversions must not depend accidentally on JS numeric representation. Integer literal inference uses a documented default (proposed `i32` when representable) and contextual typing when available. Constant conversion must be checked. Overflow policy in safe code is proposed to be checked arithmetic with explicit wrapping/saturating operations; failure semantics must be defined before implementation. Floating-point exceptional values and conversion to integers need specified behavior. There is no implicit narrowing, pointer-to-integer casting or unchecked reinterpretation in safe source.
 
@@ -309,7 +309,7 @@ A proposed extension permits `Promise<auto>` and other solvable nested placehold
 
 Interface conformance is opt-in through `extends` or `implements`, as described in [§2.7](#27-class-methods-inheritance-and-interfaces). The compiler checks required public method signatures, ownership rules and any `pure` requirement. Interface names are used in inheritance clauses only. Virtual calls use class receivers.
 
-The design for future generic substitutions and discriminated unions requires preserving ownership, effects, domain relationships, resource locality and ABI identity. Proposed narrowing relies on checked tags and exhaustive discriminant analysis. A type assertion must preserve lifetime and memory safety.
+Generic substitutions preserve ownership, effects, domain relationships, resource locality and ABI identity. Proposed discriminated-union narrowing relies on checked tags and exhaustive discriminant analysis. A type assertion must preserve lifetime and memory safety.
 
 ### Object literals and JSON
 
@@ -377,6 +377,33 @@ function main(): void {
     print(doubled`Total ${21}.`);
 }
 ```
+
+### 3.6 Generic functions and classes
+
+```ts
+class Box<T> { value: T; }
+
+function box<T>(value: move T): Box<T> {
+    return new Box<T>(move value);
+}
+
+function get<T>(value: Box<T>): T {
+    return copy value.value;
+}
+
+const first = box<i32>(42);
+const second = new Box("Paper");
+print(get(first));
+print(get(second));
+```
+
+Named functions and classes may declare comma-separated type parameters. A concrete class type, such as `Box<i32>`, is distinct from other instantiations of the same declaration. Type parameters may occur in signatures, fields and bodies. An exported generic declaration is instantiated in its defining module, including when imported under an alias.
+
+A function call can supply all type arguments explicitly or infer them from its value arguments. Inference follows occurrences in parameter types, including matching arrays, classes and callable signatures. A class construction can infer from a contextual class type, from its sole constructor, or from the positional fields of a class with no constructor or base class. Supply explicit type arguments when an argument cannot be inferred. A generic function used as a function value requires explicit type arguments.
+
+`T extends Name` accepts a named class or interface as a bound. The concrete type must be that class, derive from it, or conform nominally to that interface, including inherited conformance. The compiler checks the bound before compiling a new specialization. Functions and class methods are checked for each concrete substitution. Fields and calls retain the ordinary rules for visibility, moves, copies, checked exceptions and effects. An owning parameter of type `T` consumes the argument according to the concrete type. When `T` is a promise, its owner must still await, cancel, detach or transfer it under the usual rules.
+
+Type arguments are specialized at compile time. The compiler reuses the same instantiation for repeated uses of the same declaration with the same concrete arguments. The [generics example](../examples/generics.paper) demonstrates an interface bound.
 
 ## 4. Ownership, access and lifetime
 
@@ -574,6 +601,16 @@ function stop(task: move Promise<void, ConfigError>): void {
 ```
 
 Both `task: move Promise<T>` and `move task: Promise<T>` declare an owning parameter. A synchronous function can forward a promise as its return value. An async function uses `return await task;` to propagate its result, handling or declaring any checked exception. If a later argument can throw, evaluate it before moving a promise into the call.
+
+A dynamic array of tasks, written `Promise<T>[]` or `Promise<T, E1, E2>[]`, owns every task added to it. An array literal transfers ownership of each element and infers the common result type and the union of checked exceptions. An empty literal requires a type annotation. A named task array supports `.length` and `.push(ownedTask)`. Each added task must have the declared result type and its checked exceptions must be covered by the element's declared exceptions. Task arrays cannot be copied or indexed. On each exit path the array must be passed to `Promise.all`, cancelled as a whole with `cancel(tasks)`, or transferred to another owner.
+
+```ts
+const first = loadFirst();
+const second = loadSecond();
+const results = await Promise.all([move first, move second]);
+```
+
+`Promise.all` runs in an async body and takes ownership of the entire array. When passing a named array, write `Promise.all(move tasks)`. The group is itself an owned promise. Its result is a dynamic array of values in input order. A group of `Promise<void>` tasks yields `void`, and an empty group succeeds immediately. Its checked exceptions are those of the element type and are checked at `await`. The executor observes any ready failure without waiting for earlier input tasks. If multiple failures are ready when it polls the group, it picks the first in input order. It cancels remaining tasks, drops any collected results, and forwards the selected exception with its original type and payload. Cancelling the group also releases its children and their results.
 
 Cancelling a pending task cancels its work. Cancelling a finished task destroys its unconsumed result or exception without raising it in the caller. Executor-driven cancellation, such as cancelling a parent task, still releases its pending children. An async `main` must catch every checked exception that reaches it. The restrictions on suspension across active memory selections, locks and live borrows apply inside both `try` and `catch`.
 

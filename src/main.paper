@@ -1,5 +1,5 @@
 import { openRoot, selectSection, commitOutput, requestedIrStage, muteOutput } from "./platform";
-import { collectModules, resolveSignatures, validateMethodContracts, entryFunction } from "./symbols";
+import { collectModules, resolveSignatures, validateMemberSignatures, validateMethodContracts, entryFunction } from "./symbols";
 import { compileFunctions, inferSignatures, inferAccess } from "./statements";
 import { inferEffects } from "./effects";
 import { preamble } from "./emitter";
@@ -11,6 +11,7 @@ function main(): i32 {
     collectModules();
     resolveSignatures();
     inferSignatures();
+    validateMemberSignatures();
     validateMethodContracts();
     inferAccess();
     inferEffects();

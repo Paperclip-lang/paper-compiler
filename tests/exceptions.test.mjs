@@ -163,6 +163,110 @@ test("Promise ownership transfers through parameters and return values", t => {
   assert.equal(result.stdout, "reported\nsave failed\nreported\n");
 });
 
+test("Promise.all preserves input order and takes ownership of literal and grown task arrays", t => {
+  const paper = project(t, `
+    class Fail extends Exception {}
+    async function value(n: i32): i32 {
+      if (n == 1) await yieldNow();
+      print(n);
+      return n;
+    }
+    async function say(): void { print("say"); }
+    function transfer(tasks: move Promise<i32, Fail>[]): Promise<i32, Fail>[] {
+      return move tasks;
+    }
+    async function main(): void {
+      const first = value(1);
+      const second = value(2);
+      const result = await Promise.all([move first, move second]);
+      print(result[0]);
+      print(result[1]);
+      try {
+        const pending: Promise<i32, Fail>[] = [];
+        for (let n = 3; n < 9; n++) pending.push(value(n));
+        print(pending.length);
+        const grown = await Promise.all(transfer(move pending));
+        print(grown[5]);
+      } catch (error: Fail) { print("unexpected"); }
+      const empty: Promise<i32>[] = [];
+      const values = await Promise.all(move empty);
+      print(values.length);
+      await Promise.all([say(), say()]);
+      const stopped: Promise<void>[] = [say()];
+      cancel(stopped);
+      const stoppedGroup = Promise.all([say()]);
+      cancel(stoppedGroup);
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "2\n1\n1\n2\n6\n3\n4\n5\n6\n7\n8\n8\n0\nsay\nsay\n");
+});
+
+test("Promise.all cancels a blocked earlier task and drops completed results on failure", t => {
+  const paper = project(t, `
+    class Fail extends Exception {
+      code: i32;
+      constructor(code: i32) { super("failed"); this.code = code; }
+    }
+    class Other extends Exception {}
+    class Resource { id: i32; drop(): void { print(this.id); } }
+    async function blocked(gate: Channel<i32>): Resource throws Other {
+      const resource = new Resource(11);
+      await gate.receive();
+      return move resource;
+    }
+    async function ready(): Resource { return new Resource(22); }
+    async function fail(): Resource throws Fail {
+      await yieldNow();
+      throw new Fail(33);
+    }
+    async function main(): void {
+      const gate = new Channel<i32>(1);
+      try {
+        try {
+          await Promise.all([blocked(gate), ready(), fail()]);
+        } catch (error: Other) { print("unexpected"); }
+      } catch (error: Fail) {
+        print(error.code);
+        print(error.formatStackTrace());
+      }
+      print("done");
+    }
+  `);
+  const result = paper("run", "-O0");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout,
+    /^11\n22\n33\n  at fail \(.+main\.paper:\d+:\d+\)\n  at main \(.+main\.paper:\d+:\d+\)\ndone\n$/);
+});
+
+test("task arrays enforce ownership and Promise.all preserves checked exceptions", t => {
+  const cases = [
+    ["const tasks = [save()];", /task array must be passed to Promise.all, cancelled or transferred/],
+    ["const task = save(); await Promise.all([task]);", /ownership transfer requires an owned value/],
+    ["const tasks = [save()]; await Promise.all(tasks);", /ownership transfer requires an owned value/],
+    ["const tasks = [save()]; const clone = copy tasks; cancel(clone); cancel(tasks);", /cannot copy a task/],
+    ["const tasks = [save()]; await Promise.all(move tasks); cancel(tasks);", /already moved/],
+    ["const tasks = [save()]; detach tasks;", /expected a task handle/],
+    ["await Promise.all([save(), number()]);", /same result type/],
+    ["const tasks: Promise<void>[] = []; tasks.push(fail()); cancel(tasks);", /does not match the array/],
+    ["await Promise.all([save(), fail()]);", /exception.*Fail|Fail.*exception/i],
+    ["detach Promise.all([save(), fail()]);", /detach requires a Promise without checked exceptions/],
+  ];
+  for (const [body, diagnostic] of cases) {
+    const paper = project(t, `
+      class Fail extends Exception {}
+      async function save(): void {}
+      async function fail(): void throws Fail {}
+      async function number(): i32 { return 1; }
+      async function main(): void { ${body} }
+    `);
+    const result = paper("check");
+    assert.equal(result.status, 1, body);
+    assert.match(result.stderr, diagnostic, body);
+  }
+});
+
 test("requires every owned Promise to be consumed on every exit path", t => {
   const cases = [
     ["", 'const task = save(); print("done");'],

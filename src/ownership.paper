@@ -3,7 +3,7 @@ import { markEffect, recordEffectCall, recordEffectAccess, recordDropEffects, me
 import { word, store } from "./platform";
 import { size, resize, state, setState, append } from "./table";
 import { tokenError } from "./lexer";
-import { exclusiveAccess, callableTarget, callableAccessType, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed,
+import { exclusiveAccess, callableTarget, callableAccessType, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed, taskArrayType,
          virtualAccess, virtualAccessMethod, virtualAccessParameter, nextVirtualTarget } from "./symbols";
 
 // The ownership graph is rebuilt for each function after its signature is known.
@@ -65,7 +65,10 @@ function event(kind: i32, subject: i32, token: i32): i32 {
 export function initializeFlow(slot: i32, token: i32): void { event(1, slot, token); }
 export function forgetFlow(slot: i32, token: i32): void { event(2, slot, token); }
 export function useFlow(slot: i32, token: i32): void { event(3, slot, token); }
-export function requireTaskConsumed(slot: i32, token: i32): void { event(15, slot, token); }
+export function requireTaskConsumed(slot: i32, ty: i32, token: i32): void {
+    const row = event(15, slot, token);
+    if (row != 0) store(12, row, 3, ty);
+}
 export function callFlow(callee: i32, context: i32, token: i32): void {
     const row = event(8, callee, token);
     if (row != 0) store(12, row, 3, context);
@@ -294,6 +297,9 @@ function verifySlot(slot: i32, task: bool): void {
                 tokenError(word(12, op, 2), "local may be uninitialized or already moved on this path");
             }
             if (task && kind == 15 && initialized) {
+                if (taskArrayType(word(12, op, 3))) {
+                    tokenError(word(12, op, 2), "task array must be passed to Promise.all, cancelled or transferred on every path");
+                }
                 tokenError(word(12, op, 2), "task must be awaited, detached, cancelled or transferred on every path");
             }
         }

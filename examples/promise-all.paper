@@ -1,0 +1,31 @@
+class InvalidPort extends Exception {
+    port: i32;
+
+    constructor(port: i32) {
+        super("Port out of range");
+        this.port = port;
+    }
+}
+
+async function validate(port: i32, wait: bool): i32 throws InvalidPort {
+    if (wait) await yieldNow();
+    if (port < 1 || port > 65535) throw new InvalidPort(port);
+    return port;
+}
+
+async function main(): void {
+    try {
+        const first = validate(8080, true);
+        const second = validate(443, false);
+        const ports = await Promise.all([move first, move second]);
+        print(ports[0]);
+        print(ports[1]);
+
+        const pending: Promise<i32, InvalidPort>[] = [];
+        pending.push(validate(70000, false));
+        pending.push(validate(8000, true));
+        await Promise.all(move pending);
+    } catch (error: InvalidPort) {
+        print(`Rejected port ${error.port}: ${error.message}`);
+    }
+}

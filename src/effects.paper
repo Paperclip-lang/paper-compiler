@@ -4,7 +4,7 @@ import { word, store, output, startDiagnostic, endDiagnostic } from "./platform"
 import { size } from "./table";
 import { tokenFile, tokenStart, outputToken } from "./lexer";
 import { functionName, functionResult, functionThread, functionAsync, functionLocal, functionPure, libraryName,
-         closureType, callableTarget, nextCallableTarget, firstCapture, nextCapture, captureType, captureMode, exclusiveAccess, managed, promiseType, channelType, threadType, sharedType, aggregateKind,
+         closureType, callableTarget, nextCallableTarget, firstCapture, nextCapture, captureType, captureMode, exclusiveAccess, managed, taskOwner, taskArrayType, channelType, threadType, sharedType, aggregateKind,
          baseClass, ownFieldCount, requiresPureMethod, classDrop, element, length, firstField, fieldType,
          exceptionBase, exceptionSubtype, promiseThrows, nextThrown, thrownType, usedAsPureCallback } from "./symbols";
 import { managerType } from "./domains";
@@ -43,7 +43,7 @@ export function recordDropEffects(fn: i32, ty: i32): void {
     if (socketRecord(ty) || ioRecord(ty)) markEffect(fn, 2);
     if (managed(ty)) markEffect(fn, memoryEffect(2, 2));
     else if (managerType(ty)) markEffect(fn, memoryEffect(2, 3));
-    else if (promiseType(ty)) markEffect(fn, 0);
+    else if (taskOwner(ty)) markEffect(fn, 0);
     else if (channelType(ty)) markEffect(fn, 1);
     else if (threadType(ty)) markEffect(fn, 5);
     else if (sharedType(ty)) markEffect(fn, 4);
@@ -67,7 +67,7 @@ export function recordDropEffects(fn: i32, ty: i32): void {
                 if (captureMode(capture) == 2) recordDropEffects(fn, captureType(capture));
             }
         }
-    } else if (kind == 4 || kind == 5 || kind == 6) {
+    } else if (kind == 4 || kind == 5 || kind == 6 || taskArrayType(ty)) {
         recordDropEffects(fn, element(ty));
         if (kind == 5) {
             for (let row = promiseThrows(ty); row != 0; row = nextThrown(row)) {

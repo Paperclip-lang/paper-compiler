@@ -10,16 +10,18 @@ import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction, discoverLiteral } from "./statements";
-import { firstThrown, callableThrows, promiseThrows } from "./symbols";
+import { firstThrown, callableThrows, promiseThrows, nextThrown, thrownType } from "./symbols";
 import { word, store } from "./platform";
 import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
-import { cursor, seek, currentFile, at, next, accept, need, name, switchKeyword, closingToken } from "./cursor";
+import { cursor, seek, currentFile, at, next, accept, need, name, balanced, switchKeyword, closingToken } from "./cursor";
 import { baseClass, baseDistance, fieldAt, methodReceiver, firstConstructor, constructorClass, firstMethod, nextMethod, matchingMethod, scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
          arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
-         integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType } from "./symbols";
+         integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType, taskOwner, taskArrayType, promiseAssignable, mergePromises } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
 import { objectShape, objectType, firstOverride } from "./symbols";
+import { findGeneric, genericKind, genericFile, genericSignature, genericParameterIndex, genericParameterCount,
+         classTemplate, classTypeArgument, readGenericArguments, specializeFunction, specializeClass, instantiatedParameterType } from "./symbols";
 
 // Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
 // as an item in an argument or aggregate list.
@@ -53,7 +55,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53 || kind == 54;
 }
 
 export function rootOf(node: i32): i32 {
@@ -153,7 +155,11 @@ function contextualJsonParse(value: i32, wanted: i32): i32 {
 }
 
 function callArgument(ty: i32, consumes: bool): i32 {
-    const item = contextualJsonParse(parse(1, ty), ty);
+    return typedArgument(parse(1, ty), ty, consumes);
+}
+
+function typedArgument(value: i32, ty: i32, consumes: bool): i32 {
+    const item = contextualJsonParse(value, ty);
     if (nodeType(item) == ty) return item;
     if (consumes || baseDistance(nodeType(item), ty) < 0) requireType(item, ty);
     return item;
@@ -233,6 +239,11 @@ function requireAsync(token: i32, operation: string): void {
 
 function takeTask(item: i32, token: i32): i32 {
     if (!promiseType(nodeType(item))) tokenError(token, "expected a task handle");
+    return takeTaskOwner(item, token);
+}
+
+function takeTaskOwner(item: i32, token: i32): i32 {
+    if (!taskOwner(nodeType(item))) tokenError(token, "expected a task handle or task array");
     if (nodeKind(item) == 5) return make(21, nodeType(item), token, item, 0);
     requireOwned(item);
     return item;
@@ -295,7 +306,7 @@ function call(token: i32, hint: i32): i32 {
     }
     if (tokenText(token, "cancel")) {
         if (functionThread(state(2)) || ambientDomain() != 0) tokenError(token, "cancel requires the task executor's memory context");
-        const item = takeTask(expression(-1), token);
+        const item = takeTaskOwner(expression(-1), token);
         need(")");
         return make(28, 0, token, item, 0);
     }
@@ -312,18 +323,186 @@ function call(token: i32, hint: i32): i32 {
 
 function namedCall(fn: i32, token: i32, receiver: i32): i32 {
     if (libraryName(fn) != 0 && state(4) == 0) tokenError(token, "foreign call requires an unsafe block");
+    return finishNamedCall(fn, token, argumentsFor(fn, receiver));
+}
+
+function finishNamedCall(fn: i32, token: i32, args: i32): i32 {
     if (functionAsync(fn)) requireAsync(token, "async call requires an async function");
-    const args = argumentsFor(fn, receiver);
     if (functionResult(fn) < 0) inferFunction(fn, token);
     let result = functionResult(fn);
     if (functionAsync(fn)) result = containerType(5, result, firstThrown(fn), token);
     return make(9, result, token, fn, args);
 }
 
+function typePatternEnd(start: i32): i32 {
+    let depth = 0;
+    for (let token = start; tokenKind(token) != 5; token++) {
+        if (depth == 0 && (tokenText(token, ",") || tokenText(token, ")") || tokenText(token, ">") ||
+            tokenText(token, ";") || tokenText(token, "="))) return token;
+        if (tokenText(token, "<") || tokenText(token, "(") || tokenText(token, "[")) depth++;
+        if (tokenText(token, ">") || tokenText(token, ")") || tokenText(token, "]")) depth--;
+    }
+    tokenError(start, "unterminated type pattern");
+    return start;
+}
+
+function inferTypePattern(template: i32, start: i32, end: i32, actual: i32, types: i32[], atToken: i32): void {
+    if (tokenText(end - 1, "]")) {
+        const kind = aggregateKind(actual);
+        if (kind != 2 && kind != 4 && !taskArrayType(actual)) return;
+        let open = end - 2;
+        if (!tokenText(open, "[")) open--;
+        inferTypePattern(template, start, open, element(actual), types, atToken);
+        return;
+    }
+    if (tokenText(start, "(") && closingToken(start, "(", ")") == end - 1) {
+        inferTypePattern(template, start + 1, end - 1, actual, types, atToken);
+        return;
+    }
+    if (tokenText(start, "(") && callable(actual) && !asyncCallable(actual)) {
+        const close = closingToken(start, "(", ")");
+        if (tokenText(close + 1, "=>")) {
+            let part = start + 1;
+            for (let input = callableParameters(actual); input != 0 && part < close; input = callableNext(input)) {
+                if (tokenText(part, "move")) part++;
+                if (tokenText(part + 1, ":")) part += 2;
+                if (tokenText(part, "move")) part++;
+                const stop = typePatternEnd(part);
+                inferTypePattern(template, part, stop, callableInput(input), types, atToken);
+                part = stop + 1;
+            }
+            inferTypePattern(template, close + 2, end, element(actual), types, atToken);
+        }
+        return;
+    }
+    if (start + 1 == end) {
+        const index = genericParameterIndex(template, start);
+        if (index >= 0) {
+            const slot = index as usize;
+            if (types[slot] >= 0 && types[slot] != actual) tokenError(atToken, "conflicting types inferred for a type parameter");
+            types[slot] = actual;
+        }
+        return;
+    }
+    if (!tokenText(start + 1, "<")) return;
+    const owner = findGeneric(genericFile(template), start);
+    if (owner != 0 && owner == classTemplate(actual)) {
+        let index = 0;
+        for (let part = start + 2; part < end - 1;) {
+            const stop = typePatternEnd(part);
+            inferTypePattern(template, part, stop, classTypeArgument(actual, index), types, atToken);
+            part = stop + 1;
+            index++;
+        }
+        return;
+    }
+    if ((tokenText(start, "Promise") && promiseType(actual)) ||
+        (tokenText(start, "Channel") && channelType(actual)) ||
+        (tokenText(start, "Thread") && threadType(actual)) ||
+        (sharedKind(start) != 0 && sharedKind(start) == aggregateKind(actual))) {
+        const stop = typePatternEnd(start + 2);
+        inferTypePattern(template, start + 2, stop, element(actual), types, atToken);
+        if (promiseType(actual) && tokenText(stop, ",") && typePatternEnd(stop + 1) == end - 1) {
+            const error = promiseThrows(actual);
+            if (error != 0 && nextThrown(error) == 0) {
+                inferTypePattern(template, stop + 1, end - 1, thrownType(error), types, atToken);
+            }
+        }
+    }
+}
+
+function inferredArgument(template: i32, start: i32, end: i32, types: i32[]): i32 {
+    let hasParameters = false;
+    let known = true;
+    for (let token = start; token < end; token++) {
+        const index = genericParameterIndex(template, token);
+        if (index < 0) continue;
+        hasParameters = true;
+        if (types[index as usize] < 0) known = false;
+    }
+    let hint = -1;
+    if (known) hint = instantiatedParameterType(template, types, start, hasParameters);
+    const item = parse(1, hint);
+    if (!known) inferTypePattern(template, start, end, nodeType(item), types, nodeToken(item));
+    return item;
+}
+
+function inferredInputs(template: i32, paramStart: i32, types: i32[], values: i32[], token: i32): void {
+    need("(");
+    let param = paramStart;
+    while (!at(")")) {
+        if (tokenText(param, ")")) tokenError(cursor(), "too many function arguments");
+        if (tokenText(param, "move")) param++;
+        param++;
+        if (!tokenText(param, ":")) tokenError(param, "expected a parameter type");
+        param++;
+        if (tokenText(param, "move")) param++;
+        const end = typePatternEnd(param);
+        values.push(inferredArgument(template, param, end, types));
+        param = end;
+        if (!accept(",")) break;
+        if (tokenText(param, ",")) param++;
+    }
+    need(")");
+    if (tokenText(param, ",")) param++;
+    if (!tokenText(param, ")")) tokenError(token, "wrong number of function arguments");
+}
+
+function requireInferredTypes(types: i32[], token: i32): void {
+    for (let i: usize = 0; i < types.length; i++) {
+        if (types[i] < 0) tokenError(token, "cannot infer a type argument; supply it explicitly");
+    }
+}
+
+function unknownTypeArguments(template: i32): i32[] {
+    const types: i32[] = [];
+    for (let i = 0; i < genericParameterCount(template); i++) types.push(-1);
+    return move types;
+}
+
+function checkedGenericInputs(fn: i32, values: i32[], receiver: i32): i32 {
+    let head = receiver;
+    let tail = receiver;
+    let offset = 0;
+    if (receiver != 0) offset = 1;
+    for (let i: usize = 0; i < values.length; i++) {
+        const index = i as i32;
+        const input = parameter(fn, index + offset);
+        const item = typedArgument(values[i], parameterType(input), parameterConsumes(input));
+        requireArgument(item, input);
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+    }
+    return head;
+}
+
+function inferredGenericCall(template: i32, token: i32): i32 {
+    const types = unknownTypeArguments(template);
+    const values: i32[] = [];
+    inferredInputs(template, genericSignature(template) + 1, types, values, token);
+    requireInferredTypes(types, token);
+    const fn = specializeFunction(template, types, token);
+    return finishNamedCall(fn, token, checkedGenericInputs(fn, values, 0));
+}
+
+function genericCall(template: i32, token: i32, hint: i32): i32 {
+    if (!at("<")) {
+        if (!at("(")) tokenError(token, "generic function values require explicit type arguments");
+        return inferredGenericCall(template, token);
+    }
+    const types = readGenericArguments();
+    const fn = specializeFunction(template, types, token);
+    if (accept("(")) return namedCall(fn, token, 0);
+    if (functionResult(fn) < 0) inferFunction(fn, token);
+    return make(42, functionValueType(fn, token, hint), token, fn, 0);
+}
+
 function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     const wanted = aggregateKind(ty);
     const inferItems = isArray && ty < 0;
-    const dynamic = wanted == 4;
+    let taskArray = taskArrayType(ty);
+    const dynamic = wanted == 4 || taskArray;
     if ((isArray && wanted != 2 && !dynamic && !inferItems) || (!isArray && wanted != 1)) {
         tokenError(token, "aggregate literal requires a matching concrete type");
     }
@@ -348,10 +527,22 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
             }
             need(":");
         }
-        const item = expression(itemType);
+        let item = 0;
+        if (taskArray) item = parse(1, itemType);
+        else item = expression(itemType);
         if (inferItems && count == 0) {
             itemType = nodeType(item);
-            if (itemType == 0 || managed(itemType) || handleType(itemType)) tokenError(token, "fixed arrays require copyable elements");
+            taskArray = promiseType(itemType);
+            if (!taskArray && (itemType == 0 || managed(itemType) || handleType(itemType))) {
+                tokenError(token, "fixed arrays require copyable elements");
+            }
+        }
+        if (taskArray) {
+            if (inferItems) itemType = mergePromises(itemType, nodeType(item), nodeToken(item));
+            else if (!promiseAssignable(nodeType(item), itemType)) {
+                tokenError(nodeToken(item), "task does not match the array's result and exception types");
+            }
+            requireOwned(item);
         }
         if (dynamic && managed(itemType)) {
             requireOwned(item);
@@ -367,6 +558,7 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     need(end);
     if (inferItems) {
         if (count == 0) tokenError(token, "cannot infer an empty fixed array");
+        if (taskArray) return make(13, arrayType(itemType, -1, token), token, head, 0);
         return make(13, arrayType(itemType, count, token), token, head, 0);
     }
     if (!dynamic && count != length(ty)) tokenError(token, "aggregate initializer is missing elements");
@@ -1148,11 +1340,20 @@ export function managerInitializer(): i32 {
     return make(23, managerTypeOf(kind), token, budget, exportable);
 }
 
-function construct(token: i32): i32 {
+function construct(token: i32, hint: i32): i32 {
     if (sharedKind(cursor()) != 0) tokenError(token, "declare a synchronization handle with a const constructor initializer");
     if (at("Channel")) tokenError(token, "declare a channel with a const and a new Channel<T>(capacity) initializer");
     if (managerKind(cursor()) >= 0) tokenError(token, "declare a memory manager with an inferred const initializer");
-    const ty = readType(false);
+    const template = findGeneric(currentFile(), cursor());
+    if (genericKind(template) == 2 && tokenText(cursor() + 1, "(")) {
+        next();
+        if (classTemplate(hint) == template) return constructClass(token, hint);
+        return inferredConstruction(template, token);
+    }
+    return constructClass(token, readType(false));
+}
+
+function constructClass(token: i32, ty: i32): i32 {
     if (aggregateKind(ty) != 3) tokenError(token, "new requires a class");
     if (jsonRecord(ty) != 0) tokenError(token, "JSON records cannot be constructed directly");
     if (childRecord(ty)) tokenError(token, "child process values cannot be constructed directly");
@@ -1189,6 +1390,101 @@ function construct(token: i32): i32 {
     }
     need(")");
     if (count != length(ty)) tokenError(token, "class initializer is missing arguments");
+    return make(20, ty, token, head, 0);
+}
+
+// Record the input types from the sole constructor or from positional fields.
+// The specialized class is still checked by the normal member resolver.
+function classInputPatterns(template: i32, fields: i32[], token: i32): i32 {
+    const prior = cursor();
+    seek(genericSignature(template));
+    const inherited = at("extends");
+    while (!at("{")) next();
+    need("{");
+    let constructorInput = 0;
+    while (!accept("}")) {
+        let member = name();
+        let isStatic = false;
+        while (tokenKind(cursor()) == 1 && (tokenText(member, "public") || tokenText(member, "protected") ||
+                tokenText(member, "private") || tokenText(member, "pure") || tokenText(member, "override") || tokenText(member, "static"))) {
+            if (tokenText(member, "static")) isStatic = true;
+            member = name();
+        }
+        if (at("(")) {
+            if (tokenText(member, "constructor")) {
+                if (constructorInput != 0) tokenError(token, "supply type arguments for an overloaded generic constructor");
+                constructorInput = cursor() + 1;
+            }
+            balanced("(", ")");
+            while (!at("{")) {
+                if (at("(")) balanced("(", ")");
+                else {
+                    if (at(";") || at("}") || tokenKind(cursor()) == 5) tokenError(cursor(), "expected a method body");
+                    next();
+                }
+            }
+            balanced("{", "}");
+        } else {
+            need(":");
+            if (!isStatic) fields.push(cursor());
+            seek(typePatternEnd(cursor()));
+            if (accept("=")) {
+                while (!at(";") && !at("}") && tokenKind(cursor()) != 5) {
+                    if (at("(")) balanced("(", ")");
+                    else if (at("[")) balanced("[", "]");
+                    else if (at("{")) balanced("{", "}");
+                    else next();
+                }
+            }
+            need(";");
+        }
+    }
+    seek(prior);
+    if (inherited && constructorInput == 0) tokenError(token, "supply type arguments for an inherited generic constructor");
+    return constructorInput;
+}
+
+function inferredConstruction(template: i32, token: i32): i32 {
+    const fields: i32[] = [];
+    const constructorInput = classInputPatterns(template, fields, token);
+    const types = unknownTypeArguments(template);
+    const values: i32[] = [];
+    if (constructorInput != 0) inferredInputs(template, constructorInput, types, values, token);
+    else {
+        need("(");
+        while (!at(")")) {
+            if (values.length >= fields.length) tokenError(cursor(), "too many class initializer arguments");
+            const start = fields[values.length];
+            values.push(inferredArgument(template, start, typePatternEnd(start), types));
+            if (!accept(",")) break;
+        }
+        need(")");
+        if (values.length != fields.length) tokenError(token, "class initializer is missing arguments");
+    }
+    requireInferredTypes(types, token);
+    const ty = specializeClass(template, types, token);
+    if (constructorInput != 0) {
+        const fn = firstConstructor(ty);
+        requireMethodAccess(fn, token);
+        const receiver = make(20, ty, token, 0, 0);
+        return make(49, ty, token, fn, checkedGenericInputs(fn, values, receiver));
+    }
+    let head = 0;
+    let tail = 0;
+    for (let i: usize = 0; i < values.length; i++) {
+        const field = fieldAt(ty, i as i32);
+        requireFieldAccess(field, token);
+        const item = contextualJsonParse(values[i], fieldType(field));
+        requireType(item, fieldType(field));
+        if (managed(nodeType(item))) {
+            requireOwned(item);
+            requireDomain(item, ambientDomain());
+        }
+        store(9, item, 7, field);
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+    }
     return make(20, ty, token, head, 0);
 }
 
@@ -1378,12 +1674,26 @@ function primary(hint: i32): i32 {
     const kind = tokenKind(token);
     if (switchKeyword(token)) tokenError(token, "expected an expression");
     if (tokenText(token, "super")) return superCall(token);
+    if (tokenText(token, "Promise")) {
+        requireAsync(token, "Promise.all requires an async function");
+        need(".");
+        need("all");
+        need("(");
+        const tasks = expression(-1);
+        need(")");
+        if (!taskArrayType(nodeType(tasks))) tokenError(nodeToken(tasks), "Promise.all requires an owned array of promises");
+        requireOwned(tasks);
+        const promise = element(nodeType(tasks));
+        let result = element(promise);
+        if (result != 0) result = arrayType(result, -1, token);
+        return make(54, containerType(5, result, promiseThrows(promise), token), token, tasks, 0);
+    }
     if (kind == 2 || kind == 3) return atom(token, hint);
     if (kind == 4) {
         return make(4, 14, token, 0, 0);
     }
     if (tokenText(token, "`")) return templateExpression(token, 0);
-    if (tokenText(token, "new")) return construct(token);
+    if (tokenText(token, "new")) return construct(token, hint);
     if (tokenText(token, "await")) {
         requireAsync(token, "await requires an async function");
         tokenError(token, "bind the await result in a separate statement before using it here");
@@ -1472,6 +1782,12 @@ function primary(hint: i32): i32 {
                 return ioCall(op, member, 0);
             }
             if (space != 0) return standardMember(space);
+            const template = findGeneric(currentFile(), token);
+            if (genericKind(template) == 1) return genericCall(template, token, hint);
+            if (genericKind(template) == 2 && at("<")) {
+                seek(token);
+                return staticMember(readType(false));
+            }
             if (at(".")) {
                 const ty = findType(currentFile(), token);
                 if (aggregateKind(ty) == 3) return staticMember(ty);
@@ -1594,6 +1910,12 @@ function argumentCount(open: i32): i32 {
             count++;
             hasItem = false;
             continue;
+        }
+        if (depth == 0 && tokenText(token, "<") && !tokenText(token - 2, ".") &&
+            findLocal(token - 1) == 0 && findGeneric(currentFile(), token - 1) != 0) {
+            const end = closingToken(token, "<", ">");
+            if (end != 0 && (tokenText(end + 1, "(") || tokenText(end + 1, ".") ||
+                tokenText(end + 1, ",") || tokenText(end + 1, ")"))) token = end;
         }
         if (tokenText(token, "(") || tokenText(token, "[") || tokenText(token, "{")) depth++;
         if (tokenText(token, ")") || tokenText(token, "]") || tokenText(token, "}")) depth--;
@@ -1798,7 +2120,7 @@ function prefix(hint: i32): i32 {
         if (ty == 0) tokenError(operator, "cannot transfer void");
         if (scopedClosure(ty)) tokenError(operator, "a scoped closure cannot be moved or copied");
         if (channelType(ty) || sharedType(ty)) tokenError(operator, "shared handles are retained through parameters");
-        if (promiseType(ty) && tokenText(operator, "copy")) tokenError(operator, "cannot copy a task");
+        if (taskOwner(ty) && tokenText(operator, "copy")) tokenError(operator, "cannot copy a task or task array");
         if (threadType(ty) && tokenText(operator, "copy")) tokenError(operator, "cannot copy a thread");
         if (!managed(ty) && !linearHandle(ty)) return value;
         if (tokenText(operator, "copy")) return make(19, ty, operator, value, 0);
@@ -1836,6 +2158,21 @@ function prefix(hint: i32): i32 {
             } else if (aggregateKind(ty) == 9 && (tokenText(member, "load") || tokenText(member, "store") ||
                        tokenText(member, "swap") || tokenText(member, "compareExchange"))) {
                 value = atomicMember(value, member);
+            } else if (taskArrayType(ty)) {
+                if (nodeKind(value) != 5) tokenError(member, "task array operations require a named owning array");
+                if (tokenText(member, "push")) {
+                    need("(");
+                    const item = parse(1, element(ty));
+                    need(")");
+                    if (!promiseAssignable(nodeType(item), element(ty))) {
+                        tokenError(nodeToken(item), "task does not match the array's result and exception types");
+                    }
+                    requireOwned(item);
+                    value = make(22, 0, member, value, item);
+                } else {
+                    if (!tokenText(member, "length")) tokenError(member, "task arrays support push and length");
+                    value = make(12, 11, member, value, 0);
+                }
             } else if (tokenText(member, "push") && aggregateKind(ty) == 4) {
                 rejectStaticCopyWrite(value);
                 need("(");

@@ -1,6 +1,6 @@
 import { word, store, output, outputNumber } from "./platform";
 import { size, append, state } from "./table";
-import { functionAsync, functionName, functionResult, arity, parameter, parameterType, channelType, promiseType, threadType, sharedType, managed } from "./symbols";
+import { functionAsync, functionName, functionResult, arity, parameter, parameterType, channelType, promiseType, taskArrayType, threadType, sharedType, managed } from "./symbols";
 import { firstCapture, nextCapture, lastCapture, previousCapture, captureMode, captureType, captureName } from "./symbols";
 import { exceptionBase, firstThrown, nextThrown, thrownType, promiseThrows } from "./symbols";
 import { exceptionTraces } from "./platform";
@@ -95,6 +95,7 @@ function cleanupMember(kind: i32, id: i32, ty: i32): void {
     }
     if (channelType(ty)) output("P_cleanup_channel(&");
     else if (promiseType(ty)) output("P_cleanup_task(&");
+    else if (taskArrayType(ty)) output("P_cleanup_task_array(&");
     else if (threadType(ty)) output("P_cleanup_thread(&");
     else if (sharedType(ty)) output("P_cleanup_shared(&");
     else {

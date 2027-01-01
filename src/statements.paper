@@ -17,7 +17,8 @@ import { fullExpr, returnExpr, initializeField, assign, slotName, cType, declara
 import { exceptionBase, exceptionSubtype } from "./symbols";
 import { emitThrow } from "./emitter";
 import { detachedTask } from "./expressions";
-import { promiseType, promiseThrows } from "./symbols";
+import { promiseType, promiseThrows, taskOwner, taskArrayType } from "./symbols";
+import { genericArguments, selectGenericArguments, functionGenericArguments } from "./symbols";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -171,6 +172,7 @@ function simple(allowBinding: bool, canAwait: bool): bool {
         statementFlow(3, lhs, value, op);
         endStatement(parent);
     } else {
+        if (taskArrayType(nodeType(lhs))) tokenError(nodeToken(lhs), "task array must be stored, transferred or explicitly cancelled");
         if (promiseType(nodeType(lhs))) {
             if (promiseThrows(nodeType(lhs)) != 0) {
                 tokenError(nodeToken(lhs), "task with checked exceptions must be stored, awaited or explicitly cancelled");
@@ -891,9 +893,10 @@ function statement(): bool {
             result = rightHand(ty, true);
             requireReturnType(nodeType(result), nodeToken(result));
             if (inAsyncBody() && promiseType(nodeType(result))) tokenError(nodeToken(result), "use return await to forward an async result");
+            if (inAsyncBody() && taskArrayType(nodeType(result))) tokenError(nodeToken(result), "async results cannot contain task handles");
             if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
             if (ty < 0) setState(8, nodeType(result));
-            if (managed(nodeType(result)) || promiseType(nodeType(result))) {
+            if (managed(nodeType(result)) || taskOwner(nodeType(result))) {
                 requireOwned(result);
                 requireDomain(result, 0);
             }
@@ -928,8 +931,9 @@ function arrowBody(fn: i32): void {
     const ty = nodeType(result);
     requireReturnType(ty, nodeToken(result));
     if (inAsyncBody() && promiseType(ty)) tokenError(nodeToken(result), "use return await to forward an async result");
+    if (inAsyncBody() && taskArrayType(ty)) tokenError(nodeToken(result), "async results cannot contain task handles");
     setState(8, ty);
-    if (managed(ty) || promiseType(ty)) {
+    if (managed(ty) || taskOwner(ty)) {
         requireOwned(result);
         requireDomain(result, 0);
     }
@@ -951,6 +955,8 @@ function arrowBody(fn: i32): void {
 }
 
 function compileFunction(fn: i32, inferResult: bool): void {
+    const priorTypeArguments = genericArguments();
+    selectGenericArguments(functionGenericArguments(fn));
     const priorDomain = ambientDomain();
     const priorHandler = word(0, 20, 3);
     const priorConstruction = word(0, 20, 5);
@@ -1032,7 +1038,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     if (functionAsync(fn)) endAsyncBody(fn);
     let result = state(8);
     if (result < 0) result = 0;
-    if (functionThread(fn) && (managed(result) || promiseType(result))) tokenError(functionName(fn), "thread results require copyable data");
+    if (functionThread(fn) && (managed(result) || taskOwner(result))) tokenError(functionName(fn), "thread results require copyable data");
     if (inferResult) setFunctionResult(fn, result);
     if (falls && result != 0) tokenError(functionName(fn), "function may end without returning a value");
     if (falls) flowReturn(0);
@@ -1059,6 +1065,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     store(0, 4, 2, priorGuards);
     store(0, 8, 1, priorSwitch);
     store(0, 8, 3, priorUnreachable);
+    selectGenericArguments(priorTypeArguments);
 }
 
 export function inferFunction(fn: i32, token: i32): void {

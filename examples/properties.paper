@@ -1,0 +1,51 @@
+class InvalidPort extends Exception {
+    port: i32;
+
+    constructor(port: i32) {
+        super("Port must be between 1 and 65535");
+        this.port = port;
+    }
+}
+
+class ServerConfig {
+    private storedPort: i32;
+    private storedName: string;
+
+    constructor(port: i32, name: move string) {
+        this.storedPort = port;
+        this.storedName = move name;
+    }
+
+    get port(): i32 {
+        return this.storedPort;
+    }
+
+    set port(value: i32) throws InvalidPort {
+        if (value < 1 || value > 65535) throw new InvalidPort(value);
+        this.storedPort = value;
+    }
+
+    get name(): string {
+        return copy this.storedName;
+    }
+
+    set name(value: move string) {
+        this.storedName = move value;
+    }
+}
+
+function main(): void {
+    const config = new ServerConfig(8080, "Paper");
+    const label = "Paper test server";
+    config.name = move label;
+    print(config.name);
+    try {
+        config.port = config.port + 1;
+        print(config.port);
+        config.port = 70000;
+    } catch (error: InvalidPort) {
+        print(error.port);
+        print(error.message);
+    }
+    print(config.port);
+}

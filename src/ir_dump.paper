@@ -1,6 +1,6 @@
 import { ioRecord } from "./io";
 import { httpRecord, httpFieldName } from "./http";
-import { methodClass, staticMethod, staticInitializer, methodVisibility, fieldVisibility, firstStaticField, nextStaticField, staticFieldName, staticFieldType, staticFieldVisibility, staticFieldInitializer } from "./symbols";
+import { methodClass, staticMethod, staticInitializer, methodVisibility, fieldVisibility, firstStaticField, nextStaticField, staticFieldName, staticFieldType, staticFieldVisibility, staticFieldInitializer, accessorKind } from "./symbols";
 import { networkRecord, networkType, networkTypeName, packetRecord, packetFieldName } from "./net";
 import { childRecord, childFieldName, childStreamRecord } from "./child_process";
 import { fsRecord, fsFieldName } from "./fs";
@@ -338,6 +338,7 @@ function expressionKind(kind: i32): string {
     if (kind == 59) return "object.spread.field";
     if (kind == 60) return "projection.take";
     if (kind == 61) return "object.keys";
+    if (kind == 62) return "property.target";
     return "json";
 }
 
@@ -385,6 +386,7 @@ function expression(node: i32): void {
     if (kind == 5 || kind == 24) optionalId("local", word(9, node, 12));
     else if (kind == 9 || kind == 15 || kind == 16 || kind == 18 || kind == 34 || kind == 39 || kind == 41 || kind == 45) {
         if ((kind == 9 || kind == 34) && a > 0) optionalId("callee", a);
+        if (kind == 9 && a > 0) dumpAccessor(a);
         if (virtualCall(node)) output(",\"virtual\":true");
         nodeList("args", b, false);
     } else if (kind == 42) {
@@ -395,6 +397,10 @@ function expression(node: i32): void {
         optionalId("target", a);
         nodeList("args", b, false);
     } else if (kind == 50) optionalId("field", a);
+    else if (kind == 62) {
+        optionalId("setter", a);
+        optionalId("receiver", b);
+    }
     else if (kind == 49) {
         optionalId("callee", a);
         nodeList("args", b, false);
@@ -639,6 +645,12 @@ function blocks(): void {
     output("]");
 }
 
+function dumpAccessor(fn: i32): void {
+    const kind = accessorKind(fn);
+    if (kind == 1) output(",\"accessor\":\"get\"");
+    else if (kind == 2) output(",\"accessor\":\"set\"");
+}
+
 function signature(fn: i32): void {
     output("{\"id\":");
     outputNumber(fn);
@@ -655,6 +667,7 @@ function signature(fn: i32): void {
         output("\"");
     }
     if (receiver != 0 || staticMethod(fn)) memberVisibility(methodVisibility(fn));
+    dumpAccessor(fn);
     if (staticMethod(fn) || staticInitializer(fn)) output(",\"static\":true");
     output(",\"at\":");
     location(functionName(fn));

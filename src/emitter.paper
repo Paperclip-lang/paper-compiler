@@ -25,6 +25,7 @@ import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, star
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow, requireTaskConsumed } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall, rangeEnd, spreadMode } from "./expressions";
 import { objectType, fieldName } from "./symbols";
+import { accessorKind, requireMethodAccess } from "./symbols";
 import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
 
@@ -1169,6 +1170,8 @@ function cCall(node: i32): void {
     let fn = nodeA(node);
     const args = nodeB(node);
     const virtual = virtualCall(node);
+    const setter = named && fn > 0 && accessorKind(fn) == 2;
+    if (named && fn > 0 && accessorKind(fn) == 1) requireMethodAccess(fn, nodeToken(node));
     const guarded = exceptionBase() != 0 && (named || indirect);
     const errors = firstThrown(fn);
     const fallible = named && errors != 0 && !functionAsync(fn);
@@ -1217,7 +1220,12 @@ function cCall(node: i32): void {
             if (fn > 0 && named) mode = parameter(fn, index);
             if (virtual) mode = -2 * mode - 1;
             if (indirect) mode = -2 * input;
-            if (mode != 0 && exclusiveAccess(mode)) rejectStaticCopyWrite(arg);
+            if (setter && index == 0) {
+                // Keep the receiver valid while evaluating the right-hand side.
+                // The exclusive access begins once the value has been evaluated.
+                rejectStaticCopyWrite(arg);
+                mode = 0;
+            } else if (mode != 0 && exclusiveAccess(mode)) rejectStaticCopyWrite(arg);
             loan = startBorrow(rootOf(arg), nodeToken(arg), mode);
         } else emitExpr(arg);
         store(9, arg, 8, loan);
@@ -1238,6 +1246,7 @@ function cCall(node: i32): void {
     for (let arg = firstArg; arg != 0; arg = nodeNext(arg)) {
         keepFlow(word(9, arg, 8), nodeToken(node));
         keepClosure(arg, nodeToken(node));
+        if (setter && arg == firstArg) writeSlot(rootOf(arg), nodeToken(node));
     }
     if (indirect) {
         keepFlow(calleeLoan, nodeToken(node));
@@ -2221,6 +2230,7 @@ export function emitExpr(node: i32): void {
         output(")");
     }
     else if (kind == 61) emitObjectKeys(node);
+    else if (kind == 62) tokenError(token, "property has no getter");
     else if (kind == 22 && taskArrayType(nodeType(nodeA(node)))) emitTaskPush(node);
     else if (kind == 13 && taskArrayType(ty)) emitTaskArray(node);
     else if (kind == 22) {

@@ -20,6 +20,7 @@ import { baseClass, baseDistance, fieldAt, methodReceiver, firstConstructor, con
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType, taskOwner, taskArrayType, promiseAssignable, mergePromises } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
 import { objectShape, objectType, firstOverride, fieldName } from "./symbols";
+import { accessorKind, propertyAccessor } from "./symbols";
 import { findGeneric, genericKind, genericFile, genericSignature, genericParameterIndex, genericParameterCount,
          classTemplate, classTypeArgument, readGenericArguments, specializeFunction, specializeClass, instantiatedParameterType } from "./symbols";
 
@@ -1592,6 +1593,8 @@ function classInputPatterns(template: i32, fields: i32[], token: i32): i32 {
             if (tokenText(member, "static")) isStatic = true;
             member = name();
         }
+        if ((tokenText(member, "get") || tokenText(member, "set")) &&
+            tokenKind(cursor()) == 1 && tokenText(cursor() + 1, "(")) member = name();
         if (at("(")) {
             if (tokenText(member, "constructor")) {
                 if (constructorInput != 0) tokenError(token, "supply type arguments for an overloaded generic constructor");
@@ -2122,7 +2125,7 @@ function argumentCount(open: i32): i32 {
 function methodNamed(ty: i32, token: i32): bool {
     for (let owner = ty; owner != 0; owner = baseClass(owner)) {
         for (let fn = firstMethod(owner); fn != 0; fn = nextMethod(fn)) {
-            if (sameToken(token, functionName(fn))) return true;
+            if (accessorKind(fn) == 0 && sameToken(token, functionName(fn))) return true;
         }
     }
     return false;
@@ -2165,7 +2168,7 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         else if (implicit == 0) first = firstStaticMethod(owner);
         for (let fn = first; fn != 0; fn = nextMethod(fn)) {
             if (arity(fn) != count + implicit) continue;
-            if (!constructing && (!sameToken(token, functionName(fn)) || matchingMethod(ty, fn) != fn)) continue;
+            if (!constructing && (accessorKind(fn) != 0 || !sameToken(token, functionName(fn)) || matchingMethod(ty, fn) != fn)) continue;
             last++;
             store(28, last, 0, fn);
             store(28, last, 1, 0);
@@ -2287,6 +2290,41 @@ export function callBaseConstructor(ty: i32, owner: i32, token: i32): i32 {
     return methodCall(self, owner, token, true);
 }
 
+function propertyMember(receiver: i32, ty: i32, token: i32): i32 {
+    const getter = propertyAccessor(ty, token, 1);
+    const setter = propertyAccessor(ty, token, 2);
+    if (getter == 0) {
+        if (setter == 0) return 0;
+        return make(62, parameterType(parameter(setter, 1)), token, setter, receiver);
+    }
+    // Keep the setter on the read node so a parenthesized property can still
+    // serve as the target of an assignment without invoking its getter.
+    const node = make(9, functionResult(getter), token, getter, receiver);
+    store(9, node, 14, setter);
+    return node;
+}
+
+export function propertyTarget(node: i32): bool {
+    if (nodeKind(node) == 62) return true;
+    return nodeKind(node) == 9 && nodeA(node) > 0 && accessorKind(nodeA(node)) == 1;
+}
+
+export function assignProperty(target: i32): i32 {
+    const token = nodeToken(target);
+    let setter = word(9, target, 14);
+    if (nodeKind(target) == 62) setter = nodeA(target);
+    if (setter == 0) tokenError(token, "property has no setter");
+    requireMethodAccess(setter, token);
+    const input = parameter(setter, 1);
+    const value = callArgument(parameterType(input), parameterConsumes(input));
+    requireArgument(value, input);
+    const receiver = nodeB(target);
+    store(9, target, 0, 62);
+    store(9, target, 3, setter);
+    store(9, receiver, 6, value);
+    return make(9, 0, token, setter, receiver);
+}
+
 function superCall(token: i32): i32 {
     const fn = state(2);
     const receiver = methodReceiver(fn);
@@ -2299,9 +2337,11 @@ function superCall(token: i32): i32 {
     if (at("(")) tokenError(token, "super(...) is only allowed at the start of a derived constructor");
     need(".");
     const member = name();
-    if (!methodNamed(base, member)) tokenError(member, "unknown base method");
     // The implicit receiver is the first local in a concrete method.
     const self = make(5, receiver, token, state(7) + 1, 0);
+    const property = propertyMember(self, base, member);
+    if (property != 0) return property;
+    if (!methodNamed(base, member)) tokenError(member, "unknown base method");
     return methodCall(self, base, member, false);
 }
 
@@ -2394,6 +2434,8 @@ function prefix(hint: i32): i32 {
                 const kind = aggregateKind(ty);
                 let field = 0;
                 if (kind == 1 || kind == 3) field = findField(ty, member);
+                let property = 0;
+                if (field == 0 && kind == 3) property = propertyMember(value, ty, member);
                 if (field != 0) {
                     requireFieldAccess(field, member);
                     if (fsRecord(ty) && word(7, field, 2) >= 13) {
@@ -2401,6 +2443,8 @@ function prefix(hint: i32): i32 {
                         need(")");
                     }
                     value = make(10, fieldType(field), member, value, field);
+                } else if (property != 0) {
+                    value = property;
                 } else if (at("(") && kind == 3 && methodNamed(ty, member)) {
                     value = methodCall(value, ty, member, false);
                 } else {

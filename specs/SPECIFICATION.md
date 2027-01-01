@@ -270,6 +270,35 @@ Static fields have explicit types. Copyable fields without an initializer start 
 
 Development. A direct mutation through a managed static read is rejected, including array `push`, assignments to nested fields or elements, and calls that require exclusive access to the copied value. Bind the copy to a local, modify it, then replace the static field with the updated owner.
 
+#### Instance properties
+
+A class can declare a computed property by defining a getter, a setter, or both. The getter takes no parameters and requires an explicit non-void result type. The setter takes one typed parameter, can declare it `move`, and returns `void`. The setter may omit `: void`. A getter and setter for the same property have matching result and value types. Each accessor has its own visibility. The first version supports class instance properties.
+
+```ts
+class InvalidPort extends Exception {}
+
+class ServerConfig {
+    private storedPort: i32;
+
+    constructor(port: i32) { this.storedPort = port; }
+
+    get port(): i32 {
+        return this.storedPort;
+    }
+
+    set port(value: i32) throws InvalidPort {
+        if (value < 1 || value > 65535) throw new InvalidPort("invalid port");
+        this.storedPort = value;
+    }
+}
+```
+
+Reading `config.port` calls the getter. A property without a getter cannot be read. Plain assignment evaluates the receiver and right-hand side once, in that order, then calls the setter. The receiver is kept valid while evaluating the value. The setter holds exclusive access during the call, so a right-hand-side read such as `config.port = config.port + 1` is allowed if the read ends before the setter runs. A conflicting borrow that remains live during the setter is a compile-time error. A property without a setter cannot be assigned. Compound assignments and increment or decrement require an explicit read and plain assignment in this version. Bind an awaited result before assigning it to a property.
+
+The accessor body is a method and follows ordinary ownership, memory-domain and effect rules. A managed getter result must be owned. Returning a copy of a backing field uses `return copy this.field`. A setter with a `move` parameter requires an owned argument, such as `config.name = move label`. The parameter is cleaned up by the setter on a checked failure if ownership has not otherwise been transferred. Either accessor can declare `throws`. Reading or assigning the property must catch or declare the corresponding checked exceptions.
+
+Instance accessors use virtual dispatch and can be overridden under the existing method contract rules. `super.name` selects the base accessor directly. An accessor cannot share its name with an instance field or ordinary instance method in the same class hierarchy. A getter and setter are separate accessors for override and visibility checks. Properties have no backing storage of their own and do not participate in field enumeration or decomposition. Use an explicit read to include a property in an Object, as in `{ port: config.port }`. The [properties example](../examples/properties.paper) includes a managed setter and a checked exception.
+
 ## 3. Type system and inference
 
 ### 3.1 Built-in types

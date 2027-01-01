@@ -22,6 +22,7 @@ import { genericArguments, selectGenericArguments, functionGenericArguments } fr
 import { objectType } from "./symbols";
 import { declareHiddenLocal } from "./scope";
 import { ordinaryArray, patternLocal, patternIndex, patternProjection, slicedArray, remainingObject } from "./expressions";
+import { propertyTarget, assignProperty } from "./expressions";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -217,6 +218,16 @@ function simple(allowBinding: bool, canAwait: bool): bool {
     const op = cursor();
     if (at("=") || at("+=") || at("-=") || at("*=") || at("/=") || at("%=") || at("++") || at("--")) {
         next();
+        if (propertyTarget(lhs)) {
+            if (!tokenText(op, "=")) tokenError(op, "property assignment requires plain =");
+            const parent = beginStatement(4, op);
+            const call = assignProperty(lhs);
+            fullExpr(call, true);
+            statementData(call, 0, 0);
+            statementFlow(4, call, 0, op);
+            endStatement(parent);
+            return true;
+        }
         if (nodeKind(lhs) == 46 && nodeA(lhs) == 11) {
             if (!tokenText(op, "=")) tokenError(op, "environment variables require a plain assignment");
             const parent = beginStatement(4, op);

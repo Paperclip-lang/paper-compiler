@@ -456,6 +456,46 @@ uint64_t paper_sequence_push(PaperSequence *sequence, uint64_t stride, const cha
     return sequence->length++;
 }
 
+static void buffer_move(PaperBuffer handle, PaperDomain *home, uint64_t from,
+                        uint64_t to, uint64_t size, const char *at) {
+    if (!size || from == to) return;
+    BufferSlot *slot = range(handle, home, from, size, at);
+    range(handle, home, to, size, at);
+    if (home->manager != PAPER_TIERED) {
+        memmove(slot->data + to, slot->data + from, size);
+        return;
+    }
+
+    unsigned char scratch[512];
+    account(home, sizeof(scratch), at);
+    for (uint64_t copied = 0; copied < size;) {
+        uint64_t count = size - copied < sizeof(scratch) ? size - copied : sizeof(scratch);
+        uint64_t offset = from < to ? size - copied - count : copied;
+        paper_buffer_read(handle, home, from + offset, scratch, count, at);
+        paper_buffer_write(handle, home, to + offset, scratch, count, at);
+        copied += count;
+    }
+    home->resident -= sizeof(scratch);
+}
+
+void paper_sequence_insert(PaperSequence *sequence, uint64_t index, const void *item, uint64_t stride, const char *at) {
+    if (index > sequence->length) fail(at, "array index out of bounds");
+    uint64_t last = paper_sequence_push(sequence, stride, at);
+    uint64_t offset = multiply(index, stride, at);
+    PaperDomain *home = paper_domain_of(sequence);
+    buffer_move(sequence->buffer, home, offset, offset + stride, multiply(last - index, stride, at), at);
+    paper_buffer_write(sequence->buffer, home, offset, item, stride, at);
+}
+
+void paper_sequence_take(PaperSequence *sequence, uint64_t index, void *item, uint64_t stride, const char *at) {
+    if (index >= sequence->length) fail(at, "array index out of bounds");
+    uint64_t offset = multiply(index, stride, at);
+    PaperDomain *home = paper_domain_of(sequence);
+    paper_buffer_read(sequence->buffer, home, offset, item, stride, at);
+    buffer_move(sequence->buffer, home, offset + stride, offset, multiply(sequence->length - index - 1, stride, at), at);
+    sequence->length--;
+}
+
 void paper_sequence_write(PaperSequence *sequence, FILE *stream, const char *at) {
     unsigned char scratch[512];
     PaperDomain *home = paper_domain_of(sequence);

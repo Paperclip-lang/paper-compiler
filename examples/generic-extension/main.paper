@@ -1,0 +1,8 @@
+import extension { count, map } from "./arrays";
+
+function main(): void {
+    const values: i32[] = [1, 2, 3];
+    const doubled = values.map(value => value * 2);
+    print(doubled.count());
+    print(doubled[2]);
+}

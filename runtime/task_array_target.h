@@ -17,6 +17,21 @@ static inline void P_task_array_push(PaperTaskArray *array, Task *task, P_site s
     array->items[array->length++] = task;
 }
 
+static inline void P_task_array_insert(PaperTaskArray *array, uint64_t index, Task *task, P_site site) {
+    uint64_t last = array->length;
+    P_task_array_push(array, task, site);
+    memmove(array->items + index + 1, array->items + index, (last - index) * sizeof(*array->items));
+    array->items[index] = task;
+}
+
+static inline Task *P_task_array_take(PaperTaskArray *array, uint64_t index) {
+    Task *result = array->items[index];
+    array->length--;
+    memmove(array->items + index, array->items + index + 1, (array->length - index) * sizeof(*array->items));
+    array->items[array->length] = NULL;
+    return result;
+}
+
 static inline void P_task_array_drop(PaperTaskArray *array) {
     if (!array) return;
     for (uint64_t i = array->length; i > 0; i--) paper_task_drop(array->items[i - 1]);

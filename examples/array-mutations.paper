@@ -1,0 +1,12 @@
+function main(): void {
+    const values: i32[] = [2, 4];
+    values.unshift(1);
+    values.insert(2, 3);
+    values.push(5);
+
+    print(values.shift());
+    print(values.pop());
+    print(values.removeAt(1));
+    print(values[0]);
+    print(values[1]);
+}

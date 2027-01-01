@@ -1,0 +1,11 @@
+export function count<T>(values: T[]): usize {
+    return values.length;
+}
+
+export function map<T, U>(values: T[], transform: (T) => U): U[] {
+    const result: U[] = [];
+    for (let i: usize = 0; i < values.length; i++) {
+        result.push(transform(values[i]));
+    }
+    return move result;
+}

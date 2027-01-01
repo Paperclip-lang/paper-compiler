@@ -113,6 +113,11 @@ static inline uint64_t P_index(__int128 index, uint64_t size, P_site site) {
     return (uint64_t)index;
 }
 
+static inline uint64_t P_insert_index(__int128 index, uint64_t size, P_site site) {
+    if (index == size) return size;
+    return P_index(index, size, site);
+}
+
 #ifdef P_MEMORY_DOMAINS
 #include "domain_target.h"
 #endif

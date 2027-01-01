@@ -26,6 +26,7 @@ import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExcepti
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall, rangeEnd, spreadMode } from "./expressions";
 import { objectType, fieldName } from "./symbols";
 import { accessorKind, requireMethodAccess } from "./symbols";
+import { arrayMutationKind, arrayMutationValue } from "./expressions";
 import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
 
@@ -342,6 +343,13 @@ function borrowsArgument(node: i32, index: i32, arg: i32): bool {
 
 function collectTemporaries(node: i32): void {
     const kind = nodeKind(node);
+    if (kind == 63) {
+        temporary(nodeA(node));
+        collectTemporaries(nodeA(node));
+        if (nodeB(node) != 0) collectTemporaries(nodeB(node));
+        const item = arrayMutationValue(node);
+        if (item != 0) collectTemporaries(item);
+    }
     if (kind == 23) {
         if (nodeA(node) != 0) collectTemporaries(nodeA(node));
         if (nodeB(node) != 0) collectTemporaries(nodeB(node));
@@ -1748,7 +1756,7 @@ function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
         ((kind == 11 || kind == 12) && managed(nodeType(nodeA(node))))) {
         effectFlow(memoryEffect(1, 2), token);
     }
-    if (kind == 22 || (kind == 41 && nodeA(node) == 5) || (kind == 13 && aggregateKind(ty) == 4 && nodeA(node) != 0)) {
+    if (kind == 22 || kind == 63 || (kind == 41 && nodeA(node) == 5) || (kind == 13 && aggregateKind(ty) == 4 && nodeA(node) != 0)) {
         effectFlow(memoryEffect(2, 2), token);
     }
     if (kind == 23) {
@@ -1887,6 +1895,92 @@ function emitTaskPush(node: i32): void {
     output(",");
     cSite(token);
     output(");})");
+}
+
+function emitArrayMutation(node: i32): void {
+    const base = nodeA(node);
+    const ty = nodeType(base);
+    const inner = element(ty);
+    const token = nodeToken(node);
+    const operation = arrayMutationKind(node);
+    const item = arrayMutationValue(node);
+    const task = taskArrayType(ty);
+    const root = rootOf(base);
+    output("({");
+    cType(ty);
+    output(" ");
+    variable("p_mut_array", node);
+    output("=");
+    emitBorrow(base);
+    output(";");
+    const loan = startBorrow(root, token, 0);
+    output("__int128 p_mut_index=");
+    if (nodeB(node) != 0) emitExpr(nodeB(node));
+    else if (operation == 1) {
+        output("(__int128)");
+        variable("p_mut_array", node);
+        output("->length-1");
+    } else output("0");
+    output(";");
+    if (item != 0 && nodeKind(item) == 19) {
+        output("PaperDomain *");
+        variable("p_mut_home", node);
+        output("=paper_domain_of(");
+        variable("p_mut_array", node);
+        output(");");
+    }
+    if (!task || item != 0) {
+        cType(inner);
+        output(" p_mut_value");
+        if (item != 0) {
+            output("=");
+            emitTo(item, -1, "p_mut_home", node);
+        }
+        output(";");
+    }
+    keepFlow(loan, token);
+    writeSlot(root, token);
+    output("uint64_t p_mut_checked=");
+    if (item == 0) output("P_index(");
+    else output("P_insert_index(");
+    output("p_mut_index,");
+    variable("p_mut_array", node);
+    output("->length,");
+    cSite(token);
+    output(");");
+    if (!task && managed(inner)) {
+        output("paper_domain_require(");
+        if (item == 0) {
+            variable("p_mut_array", node);
+            output(",");
+            emitHome(ambientDomain());
+        } else {
+            output("p_mut_value,paper_domain_of(");
+            variable("p_mut_array", node);
+            output(")");
+        }
+        output(",P_location(");
+        cSite(token);
+        output("));");
+    }
+    if (task) {
+        if (item == 0) output("P_task_array_take(");
+        else output("P_task_array_insert(");
+    } else if (item == 0) output("paper_sequence_take(");
+    else output("paper_sequence_insert(");
+    variable("p_mut_array", node);
+    output(",p_mut_checked");
+    if (!task) {
+        output(",&p_mut_value,sizeof(p_mut_value),P_location(");
+        cSite(token);
+        output(")");
+    } else if (item != 0) {
+        output(",p_mut_value,");
+        cSite(token);
+    }
+    output(");");
+    if (!task && item == 0) output("p_mut_value;");
+    output("})");
 }
 
 function emitTaskAll(node: i32): void {
@@ -2231,6 +2325,7 @@ export function emitExpr(node: i32): void {
     }
     else if (kind == 61) emitObjectKeys(node);
     else if (kind == 62) tokenError(token, "property has no getter");
+    else if (kind == 63) emitArrayMutation(node);
     else if (kind == 22 && taskArrayType(nodeType(nodeA(node)))) emitTaskPush(node);
     else if (kind == 13 && taskArrayType(ty)) emitTaskArray(node);
     else if (kind == 22) {

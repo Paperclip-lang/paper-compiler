@@ -636,6 +636,25 @@ function satisfiesConstraint(ty: i32, bound: i32, visit: i32): bool {
     return false;
 }
 
+function satisfiesGenericBound(template: i32, ty: i32, constraint: i32): bool {
+    const bound = findType(genericFile(template), constraint);
+    if (aggregateKind(bound) != 3 && !interfaceType(bound)) tokenError(constraint, "type constraint requires a class or interface");
+    const visit = word(0, 21, 4) + 1;
+    store(0, 21, 4, visit);
+    return satisfiesConstraint(ty, bound, visit);
+}
+
+export function genericBoundsFit(template: i32, types: i32[]): bool {
+    let index: usize = 0;
+    for (let param = word(36, template, 5); param != 0; param = word(36, param, 0)) {
+        const constraint = word(36, param, 2);
+        const ty = types[index];
+        if (ty >= 0 && constraint != 0 && !satisfiesGenericBound(template, ty, constraint)) return false;
+        index++;
+    }
+    return true;
+}
+
 function bindGenericArguments(template: i32, types: i32[], token: i32): i32 {
     if (types.length != genericParameterCount(template) as usize) tokenError(token, "wrong number of type arguments");
     let first = 0;
@@ -644,12 +663,8 @@ function bindGenericArguments(template: i32, types: i32[], token: i32): i32 {
     for (let param = word(36, template, 5); param != 0; param = word(36, param, 0)) {
         const ty = types[index];
         const constraint = word(36, param, 2);
-        if (constraint != 0 && token != 0) {
-            const bound = findType(genericFile(template), constraint);
-            if (aggregateKind(bound) != 3 && !interfaceType(bound)) tokenError(constraint, "type constraint requires a class or interface");
-            const visit = word(0, 21, 4) + 1;
-            store(0, 21, 4, visit);
-            if (!satisfiesConstraint(ty, bound, visit)) tokenError(token, "type argument does not satisfy its extends constraint");
+        if (constraint != 0 && token != 0 && !satisfiesGenericBound(template, ty, constraint)) {
+            tokenError(token, "type argument does not satisfy its extends constraint");
         }
         const arg = genericRow();
         store(36, arg, 1, word(36, param, 1));
@@ -672,6 +687,20 @@ export function instantiatedParameterType(template: i32, types: i32[], start: i3
     seek(start);
     setFile(genericFile(template));
     const ty = readType(false);
+    selectGenericArguments(priorArgs);
+    seek(priorToken);
+    setFile(priorFile);
+    return ty;
+}
+
+export function instantiatedCallbackHint(template: i32, types: i32[], open: i32, kind: i32, pureCallback: bool): i32 {
+    const priorToken = cursor();
+    const priorFile = currentFile();
+    const priorArgs = genericArguments();
+    selectGenericArguments(bindGenericArguments(template, types, 0));
+    seek(open + 1);
+    setFile(genericFile(template));
+    const ty = readCallableType(open, kind, false, pureCallback, true);
     selectGenericArguments(priorArgs);
     seek(priorToken);
     setFile(priorFile);
@@ -750,16 +779,9 @@ export function findFunction(file: i32, token: i32): i32 {
     return directFunction(word(3, alias, 1), word(3, alias, 2), true);
 }
 
-export function findExtension(file: i32, token: i32, receiver: i32): i32 {
-    let candidate = 0;
-    for (let row = 1; row <= size(3); row++) {
-        const fn = word(3, row, 5);
-        if (fn <= 0 || word(3, row, 0) != file || !sameToken(token, word(3, row, 3))) continue;
-        if (parameterType(parameter(fn, 0)) != receiver) continue;
-        if (candidate != 0 && candidate != fn) tokenError(token, "ambiguous extension method for this receiver type");
-        candidate = fn;
-    }
-    return candidate;
+export function extensionTarget(row: i32, file: i32, token: i32): i32 {
+    if (word(3, row, 0) != file || !sameToken(token, word(3, row, 3))) return 0;
+    return word(3, row, 5);
 }
 
 export function standardNamespace(file: i32, token: i32): i32 {
@@ -1291,8 +1313,15 @@ export function collectModules(): void {
         if (mod < 0) continue;
         const fn = directFunction(mod, imported, true);
         if (word(3, row, 5) != 0) {
-            if (fn == 0 || libraryName(fn) != 0) tokenError(imported, "extension imports require an exported Paper function");
-            store(3, row, 5, fn);
+            if (fn != 0 && libraryName(fn) == 0) store(3, row, 5, fn);
+            else {
+                const template = directGeneric(mod, imported, true);
+                if (genericKind(template) != 1) tokenError(imported, "extension imports require an exported Paper function");
+                if (tokenText(genericSignature(template) + 1, ")")) {
+                    tokenError(imported, "extension functions need a receiver parameter");
+                }
+                store(3, row, 5, -template);
+            }
         } else if (fn == 0 && directType(mod, imported, true) == 0 && directGeneric(mod, imported, true) == 0) {
             tokenError(imported, "symbol is not exported by the imported module");
         }
@@ -1447,7 +1476,7 @@ export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
     return ty;
 }
 
-function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallback: bool): i32 {
+function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallback: bool, inputsOnly: bool): i32 {
     let inputs = 0;
     let tail = 0;
     while (!at(")")) {
@@ -1471,6 +1500,7 @@ function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallbac
     }
     need(")");
     need("=>");
+    if (inputsOnly) return callableType(token, inputs, 0, kind, asynchronous, pureCallback, 0);
     let result = readType(true);
     let errors = 0;
     if (asynchronous && promiseType(result)) {
@@ -1524,7 +1554,7 @@ export function readType(allowVoid: bool): i32 {
     if (at("pure") && tokenText(token + 1, "(")) {
         next();
         need("(");
-        return readCallableType(token, 11, false, true);
+        return readCallableType(token, 11, false, true, false);
     }
     if (at("async") && (tokenText(token + 1, "(") ||
         (tokenText(token + 1, "closure") && tokenText(token + 2, "(")))) {
@@ -1532,18 +1562,18 @@ export function readType(allowVoid: bool): i32 {
         let kind = 11;
         if (accept("closure")) kind = 12;
         need("(");
-        return readCallableType(token, kind, true, false);
+        return readCallableType(token, kind, true, false, false);
     }
     if (tokenText(token + 1, "(") && (at("closure") || at("scoped"))) {
         let kind = 12;
         if (at("scoped")) kind = 13;
         next();
         need("(");
-        return readCallableType(token, kind, false, false);
+        return readCallableType(token, kind, false, false, false);
     }
     if (accept("(")) {
         const close = closingToken(token, "(", ")");
-        if (close != 0 && tokenText(close + 1, "=>")) return readCallableType(token, 11, false, false);
+        if (close != 0 && tokenText(close + 1, "=>")) return readCallableType(token, 11, false, false, false);
         ty = readType(allowVoid);
         need(")");
     } else ty = readNamedType();
@@ -1983,7 +2013,7 @@ export function requireReturnType(ty: i32, token: i32): void {
     if (scopedClosure(ty)) tokenError(token, "a scoped closure cannot escape through a return");
 }
 
-export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool, moveCaptures: bool, asynchronous: bool): i32 {
+export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool, moveCaptures: bool, asynchronous: bool, inferResult: bool): i32 {
     const fn = append(4);
     store(37, fn, 1, genericArguments());
     store(37, fn, 5, word(37, state(2), 5));
@@ -2004,7 +2034,7 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
     }
     readParameters(fn, hint, single);
     let result = -1;
-    if (callable(hint)) result = element(hint);
+    if (callable(hint) && !inferResult) result = element(hint);
     if (!single && accept(":")) {
         if (accept("auto")) result = -1;
         else result = readType(true);
@@ -2086,7 +2116,7 @@ export function validateMemberSignatures(): void {
     }
     for (let row = 1; row <= size(3); row++) {
         const fn = word(3, row, 5);
-        if (fn != 0 && arity(fn) == 0) tokenError(word(3, row, 2), "extension functions need a receiver parameter");
+        if (fn > 0 && arity(fn) == 0) tokenError(word(3, row, 2), "extension functions need a receiver parameter");
     }
 }
 

@@ -383,6 +383,19 @@ function main(): void {
 
 Dynamic `T[]`, strings, maps and slices are library-backed or compiler-known managed abstractions. A dynamic array owns its allocated buffer and any owned elements. Array indexing checks bounds unless the compiler proves the check redundant. Slicing produces a safe, scoped view or an independently owned copy; no view may survive reallocation, destruction or conflicting access. Iteration over mutable collections must not invalidate active views. Strings do not expose mutable bytes unless there is a distinct, checked buffer API. For `string`, `.length` is the number of UTF-8 bytes and `text[i]` reads a bounds-checked byte of type `u8`.
 
+Dynamic arrays provide these length-changing operations. Indexes are zero-based and the remaining elements keep their relative order.
+
+| Method | Operation | Result |
+|---|---|---|
+| `push(value)` | Append a value | `void` |
+| `unshift(value)` | Insert a value at the front | `void` |
+| `insert(index, value)` | Insert before the indexed element. An index equal to `.length` appends the value. | `void` |
+| `pop()` | Remove the last element | `T` |
+| `shift()` | Remove the first element | `T` |
+| `removeAt(index)` | Remove the indexed element | `T` |
+
+Empty removals and invalid indexes are bounds errors with a source-located runtime diagnostic. Fixed arrays have a constant length. A length-changing operation requires exclusive access to the array. Insertions consume managed inputs, so use `move`, `copy`, or an owned temporary. Removals return the element by value and transfer ownership of managed elements into the result. Extraction of a managed element requires the array's memory domain to be active. A named task array also supports these methods. Its removed tasks continue to require explicit consumption. See the [array mutation example](../examples/array-mutations.paper).
+
 - `left + right` concatenates two strings and returns an owned string. `==` and `!=` compare the full byte sequences, including embedded zero bytes. Comparisons do not normalize Unicode.
 - `text.slice(start, end)` and `text[start:end]` copy the half-open byte range into an owned string. The end may be omitted and defaults to `.length`. In bracket syntax, an omitted start defaults to zero. Negative or reversed ranges, endpoints beyond `.length`, and endpoints inside a UTF-8 scalar are errors.
 - `text.trim()` returns an owned string with leading and trailing Unicode White_Space removed.
@@ -656,7 +669,7 @@ function stop(task: move Promise<void, ConfigError>): void {
 
 Both `task: move Promise<T>` and `move task: Promise<T>` declare an owning parameter. A synchronous function can forward a promise as its return value. An async function uses `return await task;` to propagate its result, handling or declaring any checked exception. If a later argument can throw, evaluate it before moving a promise into the call.
 
-A dynamic array of tasks, written `Promise<T>[]` or `Promise<T, E1, E2>[]`, owns every task added to it. An array literal transfers ownership of each element and infers the common result type and the union of checked exceptions. An empty literal requires a type annotation. A named task array supports `.length` and `.push(ownedTask)`. Each added task must have the declared result type and its checked exceptions must be covered by the element's declared exceptions. Task arrays cannot be copied or indexed. On each exit path the array must be passed to `Promise.all`, cancelled as a whole with `cancel(tasks)`, or transferred to another owner.
+A dynamic array of tasks, written `Promise<T>[]` or `Promise<T, E1, E2>[]`, owns every task added to it. An array literal transfers ownership of each element and infers the common result type and the union of checked exceptions. An empty literal requires a type annotation. A named task array supports `.length` and the length-changing methods in §3.4. Each added task must have the declared result type and its checked exceptions must be covered by the element's declared exceptions. A removed task has the array's element type and transfers its ownership obligation to the caller. Task arrays cannot be copied or indexed. On each exit path the array must be passed to `Promise.all`, cancelled as a whole with `cancel(tasks)`, or transferred to another owner.
 
 ```ts
 const first = loadFirst();
@@ -1367,6 +1380,8 @@ Paper source uses the `.paper` extension and Paperclip packages use `paperclip.j
 ### 17.1 Extension methods
 
 A module can expose a method by exporting an ordinary function whose first parameter is the receiver. An explicit `import extension { name as method } from "./library";` makes calls of the form `value.method(args)` available in the importing module. The receiver becomes the first argument of the selected function. Its type must exactly match the first parameter. Argument evaluation, ownership and effect inference follow the ordinary call rules.
+
+An exported generic function may be imported as an extension. The compiler matches the receiver against the first parameter, binds type parameters from the receiver, then infers the remaining parameters from the arguments. For a callback literal, known input types can supply its parameter types while its inferred return type supplies a remaining generic argument. The caller can also specify all type arguments explicitly, as in `values.map<i32, string>(render)`. The specialized first parameter still needs an exact type match. Generic bounds, checked exceptions, and obligations for owning parameters apply as in a named call. As an example, an extension with a `move` receiver can be called as `(move values).take()`. Multiple matching imports with the same method name make the call ambiguous. See the [generic extension example](../examples/generic-extension/main.paper).
 
 Built-in members and declared fields take precedence. Imported extensions can share a method name for different receiver types. A call matching two distinct imported functions is a compile-time error. Extension imports are local to the importing module and do not install any global runtime methods.
 

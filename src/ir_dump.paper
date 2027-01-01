@@ -12,6 +12,7 @@ import { callable, closureType, firstCapture, nextCapture, captureMode, captureT
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr, virtualCall, rangeEnd, spreadMode } from "./expressions";
+import { arrayMutationValue } from "./expressions";
 import { jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerCode } from "./domains";
 import { hasEffect, orderedEffect, outputEffect } from "./effects";
@@ -339,6 +340,7 @@ function expressionKind(kind: i32): string {
     if (kind == 60) return "projection.take";
     if (kind == 61) return "object.keys";
     if (kind == 62) return "property.target";
+    if (kind == 63) return "array.mutation";
     return "json";
 }
 
@@ -400,6 +402,11 @@ function expression(node: i32): void {
     else if (kind == 62) {
         optionalId("setter", a);
         optionalId("receiver", b);
+    }
+    else if (kind == 63) {
+        optionalId("base", a);
+        optionalId("index", b);
+        optionalId("value", arrayMutationValue(node));
     }
     else if (kind == 49) {
         optionalId("callee", a);

@@ -12,17 +12,18 @@ import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, co
 import { inferFunction, discoverLiteral } from "./statements";
 import { firstThrown, callableThrows, promiseThrows, nextThrown, thrownType } from "./symbols";
 import { word, store } from "./platform";
-import { append, state } from "./table";
+import { append, size, state } from "./table";
 import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
 import { cursor, seek, currentFile, at, next, accept, need, name, balanced, switchKeyword, closingToken } from "./cursor";
 import { baseClass, baseDistance, fieldAt, methodReceiver, firstConstructor, constructorClass, firstMethod, nextMethod, matchingMethod, scopedClosure, firstCapture, nextCapture, captureName, captureMode, callable, callableParameters, callableNext, callableInput, callableConsumes, functionValueType, literalFunction, literalEnd, declareLiteral, aggregateKind, element, length, findField, fieldType, firstField, parameter, parameterType,
-         arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
+         arity, findFunction, extensionTarget, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType, taskOwner, taskArrayType, promiseAssignable, mergePromises } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
 import { objectShape, objectType, firstOverride, fieldName } from "./symbols";
 import { accessorKind, propertyAccessor } from "./symbols";
 import { findGeneric, genericKind, genericFile, genericSignature, genericParameterIndex, genericParameterCount,
-         classTemplate, classTypeArgument, readGenericArguments, specializeFunction, specializeClass, instantiatedParameterType } from "./symbols";
+         classTemplate, classTypeArgument, readGenericArguments, specializeFunction, specializeClass, instantiatedParameterType,
+         instantiatedCallbackHint, genericBoundsFit } from "./symbols";
 
 // Expressions are immutable rows in table 9. Columns 6 and 7 describe their use
 // as an item in an argument or aggregate list.
@@ -35,6 +36,8 @@ export function nodeNext(node: i32): i32 { return word(9, node, 6); }
 export function nodeField(node: i32): i32 { return word(9, node, 7); }
 export function rangeEnd(node: i32): i32 { return word(9, node, 11); }
 export function spreadMode(node: i32): i32 { return word(9, node, 14); }
+export function arrayMutationKind(node: i32): i32 { return word(9, node, 14); }
+export function arrayMutationValue(node: i32): i32 { return word(9, node, 11); }
 export function virtualCall(node: i32): bool {
     const fn = nodeA(node);
     return nodeKind(node) == 9 && fn > 0 && firstOverride(fn) != 0 &&
@@ -58,7 +61,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53 || kind == 54 || kind == 55 || kind == 57 || kind == 60 || kind == 61;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53 || kind == 54 || kind == 55 || kind == 57 || kind == 60 || kind == 61 || kind == 63;
 }
 
 export function rootOf(node: i32): i32 {
@@ -350,7 +353,12 @@ function typePatternEnd(start: i32): i32 {
 }
 
 function inferTypePattern(template: i32, start: i32, end: i32, actual: i32, types: i32[], atToken: i32): void {
-    if (tokenText(end - 1, "]")) {
+    if (tokenText(start + 1, "(") &&
+        (tokenText(start, "pure") || tokenText(start, "closure") || tokenText(start, "scoped"))) {
+        inferTypePattern(template, start + 1, end, actual, types, atToken);
+        return;
+    }
+    if (tokenText(end - 1, "]") && !callable(actual)) {
         const kind = aggregateKind(actual);
         if (kind != 2 && kind != 4 && !taskArrayType(actual)) return;
         let open = end - 2;
@@ -382,7 +390,12 @@ function inferTypePattern(template: i32, start: i32, end: i32, actual: i32, type
         const index = genericParameterIndex(template, start);
         if (index >= 0) {
             const slot = index as usize;
-            if (types[slot] >= 0 && types[slot] != actual) tokenError(atToken, "conflicting types inferred for a type parameter");
+            if (types[slot] == -2) return;
+            if (types[slot] >= 0 && types[slot] != actual) {
+                if (atToken != 0) tokenError(atToken, "conflicting types inferred for a type parameter");
+                types[slot] = -2;
+                return;
+            }
             types[slot] = actual;
         }
         return;
@@ -414,20 +427,60 @@ function inferTypePattern(template: i32, start: i32, end: i32, actual: i32, type
     }
 }
 
-function inferredArgument(template: i32, start: i32, end: i32, types: i32[]): i32 {
-    let hasParameters = false;
-    let known = true;
+// Returns -1 for an unresolved pattern, 0 for a concrete type and 1 for
+// a pattern whose type parameters have all been inferred.
+function patternBindings(template: i32, start: i32, end: i32, types: i32[]): i32 {
+    let result = 0;
     for (let token = start; token < end; token++) {
         const index = genericParameterIndex(template, token);
         if (index < 0) continue;
-        hasParameters = true;
-        if (types[index as usize] < 0) known = false;
+        if (types[index as usize] < 0) return -1;
+        result = 1;
     }
+    return result;
+}
+
+function partialCallbackHint(template: i32, start: i32, end: i32, types: i32[]): i32 {
+    let open = start;
+    let kind = 11;
+    const pureCallback = tokenText(start, "pure");
+    if (tokenText(start, "closure")) kind = 12;
+    else if (tokenText(start, "scoped")) kind = 13;
+    if (pureCallback || kind != 11) open++;
+    if (!tokenText(open, "(")) return -1;
+    const close = closingToken(open, "(", ")");
+    if (close == 0 || close + 2 >= end || !tokenText(close + 1, "=>")) return -1;
+    if (patternBindings(template, open + 1, close, types) < 0) return -1;
+    return instantiatedCallbackHint(template, types, open, kind, pureCallback);
+}
+
+function inferredArgument(template: i32, start: i32, end: i32, types: i32[]): i32 {
+    const bindings = patternBindings(template, start, end, types);
     let hint = -1;
-    if (known) hint = instantiatedParameterType(template, types, start, hasParameters);
+    const priorLiteral = word(0, 21, 6);
+    if (bindings >= 0) hint = instantiatedParameterType(template, types, start, bindings == 1);
+    else {
+        let literal = cursor();
+        if (tokenText(literal, "move")) literal++;
+        if (startsFunctionLiteral(literal)) {
+            hint = partialCallbackHint(template, start, end, types);
+            if (hint >= 0) store(0, 21, 6, literal);
+        }
+    }
     const item = parse(1, hint);
-    if (!known) inferTypePattern(template, start, end, nodeType(item), types, nodeToken(item));
+    store(0, 21, 6, priorLiteral);
+    if (bindings < 0) inferTypePattern(template, start, end, nodeType(item), types, nodeToken(item));
     return item;
+}
+
+function parameterTypeStart(input: i32): i32 {
+    let token = input;
+    if (tokenText(token, "move")) token++;
+    token++;
+    if (!tokenText(token, ":")) tokenError(token, "expected a parameter type");
+    token++;
+    if (tokenText(token, "move")) token++;
+    return token;
 }
 
 function inferredInputs(template: i32, paramStart: i32, types: i32[], values: i32[], token: i32): void {
@@ -435,11 +488,7 @@ function inferredInputs(template: i32, paramStart: i32, types: i32[], values: i3
     let param = paramStart;
     while (!at(")")) {
         if (tokenText(param, ")")) tokenError(cursor(), "too many function arguments");
-        if (tokenText(param, "move")) param++;
-        param++;
-        if (!tokenText(param, ":")) tokenError(param, "expected a parameter type");
-        param++;
-        if (tokenText(param, "move")) param++;
+        param = parameterTypeStart(param);
         const end = typePatternEnd(param);
         values.push(inferredArgument(template, param, end, types));
         param = end;
@@ -467,7 +516,10 @@ function checkedGenericInputs(fn: i32, values: i32[], receiver: i32): i32 {
     let head = receiver;
     let tail = receiver;
     let offset = 0;
-    if (receiver != 0) offset = 1;
+    if (receiver != 0) {
+        requireArgument(receiver, parameter(fn, 0));
+        offset = 1;
+    }
     for (let i: usize = 0; i < values.length; i++) {
         const index = i as i32;
         const input = parameter(fn, index + offset);
@@ -499,6 +551,97 @@ function genericCall(template: i32, token: i32, hint: i32): i32 {
     if (accept("(")) return namedCall(fn, token, 0);
     if (functionResult(fn) < 0) inferFunction(fn, token);
     return make(42, functionValueType(fn, token, hint), token, fn, 0);
+}
+
+function extensionArguments(template: i32, receiver: i32, explicit: i32[]): i32[] {
+    let types = unknownTypeArguments(template);
+    if (explicit.length != 0) types = copy explicit;
+    const start = parameterTypeStart(genericSignature(template) + 1);
+    inferTypePattern(template, start, typePatternEnd(start), receiver, types, 0);
+    return move types;
+}
+
+// Skip incompatible array layouts before reading a speculative receiver
+// type. For example, a fixed array specialization can reject a managed
+// element even though the call receiver is a valid dynamic array.
+function extensionReceiverShape(start: i32, end: i32, ty: i32): bool {
+    if (tokenText(start, "(")) {
+        const close = closingToken(start, "(", ")");
+        if (close == end - 1) return extensionReceiverShape(start + 1, end - 1, ty);
+        if (close != 0 && tokenText(close + 1, "=>")) return callable(ty);
+    }
+    if (!tokenText(end - 1, "]")) return true;
+    let open = end - 2;
+    if (tokenText(open, "[")) {
+        if (aggregateKind(ty) != 4 && !taskArrayType(ty)) return false;
+    } else {
+        open--;
+        if (aggregateKind(ty) != 2) return false;
+    }
+    return extensionReceiverShape(start, open, element(ty));
+}
+
+function extensionCall(receiver: i32, token: i32): i32 {
+    let explicit: i32[] = [];
+    if (at("<")) explicit = readGenericArguments();
+    const receiverType = nodeType(receiver);
+    let selected = 0;
+    let genericCandidate = false;
+    let wrongArity = false;
+    let wrongBound = false;
+    for (let row = 1; row <= size(3); row++) {
+        const target = extensionTarget(row, currentFile(), token);
+        if (target == 0 || target == selected) continue;
+        if (target > 0) {
+            if (explicit.length != 0 || parameterType(parameter(target, 0)) != receiverType) continue;
+        } else {
+            genericCandidate = true;
+            const template = -target;
+            if (receiverType == 0) continue;
+            if (explicit.length != 0 && explicit.length != genericParameterCount(template) as usize) {
+                wrongArity = true;
+                continue;
+            }
+            const start = parameterTypeStart(genericSignature(template) + 1);
+            const end = typePatternEnd(start);
+            if (!extensionReceiverShape(start, end, receiverType)) continue;
+            const types = extensionArguments(template, receiverType, explicit);
+            const bindings = patternBindings(template, start, end, types);
+            if (bindings < 0) continue;
+            if (!genericBoundsFit(template, types)) {
+                wrongBound = true;
+                continue;
+            }
+            if (instantiatedParameterType(template, types, start, bindings == 1) != receiverType) continue;
+        }
+        if (selected != 0) tokenError(token, "ambiguous extension method for this receiver type");
+        selected = target;
+    }
+    if (selected == 0) {
+        if (wrongBound) tokenError(token, "type argument does not satisfy its extends constraint");
+        if (wrongArity) tokenError(token, "wrong number of type arguments");
+        if (genericCandidate) tokenError(token, "no generic extension matches this receiver type");
+        return 0;
+    }
+    if (selected > 0) {
+        need("(");
+        return namedCall(selected, token, receiver);
+    }
+    const template = -selected;
+    const types = extensionArguments(template, receiverType, explicit);
+    if (explicit.length != 0) {
+        const fn = specializeFunction(template, types, token);
+        need("(");
+        return namedCall(fn, token, receiver);
+    }
+    const values: i32[] = [];
+    const start = parameterTypeStart(genericSignature(template) + 1);
+    let nextInput = typePatternEnd(start);
+    if (tokenText(nextInput, ",")) nextInput++;
+    inferredInputs(template, nextInput, types, values, token);
+    requireInferredTypes(types, token);
+    const fn = specializeFunction(template, types, token);
+    return finishNamedCall(fn, token, checkedGenericInputs(fn, values, receiver));
 }
 
 function aggregate(token: i32, ty: i32, isArray: bool): i32 {
@@ -1742,7 +1885,7 @@ function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves
     let fn = literalFunction(token);
     if (fn == 0) {
         if (arrow) seek(token);
-        fn = declareLiteral(token, hint, arrow, single, moves, asynchronous);
+        fn = declareLiteral(token, hint, arrow, single, moves, asynchronous, word(0, 21, 6) == token);
         discoverLiteral(fn);
     }
     seek(literalEnd(fn));
@@ -2094,6 +2237,13 @@ function stringMember(receiver: i32, member: i32): i32 {
     return 0;
 }
 
+function genericExtensionNamed(token: i32): bool {
+    for (let row = 1; row <= size(3); row++) {
+        if (extensionTarget(row, currentFile(), token) < 0) return true;
+    }
+    return false;
+}
+
 function argumentCount(open: i32): i32 {
     let count = 0;
     let depth = 0;
@@ -2108,11 +2258,17 @@ function argumentCount(open: i32): i32 {
             hasItem = false;
             continue;
         }
-        if (depth == 0 && tokenText(token, "<") && !tokenText(token - 2, ".") &&
-            findLocal(token - 1) == 0 && findGeneric(currentFile(), token - 1) != 0) {
-            const end = closingToken(token, "<", ">");
-            if (end != 0 && (tokenText(end + 1, "(") || tokenText(end + 1, ".") ||
-                tokenText(end + 1, ",") || tokenText(end + 1, ")"))) token = end;
+        if (depth == 0 && tokenText(token, "<")) {
+            const member = tokenText(token - 2, ".");
+            let generic = false;
+            if (member) generic = genericExtensionNamed(token - 1);
+            else generic = findLocal(token - 1) == 0 && findGeneric(currentFile(), token - 1) != 0;
+            if (generic) {
+                const end = closingToken(token, "<", ">");
+                if (end != 0 && (tokenText(end + 1, "(") || (!member &&
+                    (tokenText(end + 1, ".") || tokenText(end + 1, ",") ||
+                     tokenText(end + 1, ")"))))) token = end;
+            }
         }
         if (tokenText(token, "(") || tokenText(token, "[") || tokenText(token, "{")) depth++;
         if (tokenText(token, ")") || tokenText(token, "]") || tokenText(token, "}")) depth--;
@@ -2280,6 +2436,63 @@ function staticMember(ty: i32): i32 {
     return methodCall(0, ty, token, false);
 }
 
+function arrayMutationOperation(token: i32): i32 {
+    if (tokenText(token, "pop")) return 1;
+    if (tokenText(token, "shift")) return 2;
+    if (tokenText(token, "unshift")) return 3;
+    if (tokenText(token, "insert")) return 4;
+    if (tokenText(token, "removeAt")) return 5;
+    return 0;
+}
+
+function arrayInput(base: i32): i32 {
+    const ty = element(nodeType(base));
+    if (taskArrayType(nodeType(base))) {
+        const item = parse(1, ty);
+        if (!promiseAssignable(nodeType(item), ty)) {
+            tokenError(nodeToken(item), "task does not match the array's result and exception types");
+        }
+        requireOwned(item);
+        return item;
+    }
+    const item = expression(ty);
+    if (managed(ty)) {
+        requireOwned(item);
+        requireDomain(item, localDomain(rootOf(base)));
+    }
+    return item;
+}
+
+function arrayMutation(base: i32, token: i32, operation: i32): i32 {
+    const ty = nodeType(base);
+    if (taskArrayType(ty) && nodeKind(base) != 5) tokenError(token, "task array operations require a named owning array");
+    rejectStaticCopyWrite(base);
+    enableDomains();
+    need("(");
+    let index = 0;
+    if (operation == 4 || operation == 5) {
+        index = expression(-1);
+        if (!integer(nodeType(index))) tokenError(nodeToken(index), "array index must be an integer");
+        if (operation == 4) need(",");
+    }
+    let result = element(ty);
+    let item = 0;
+    if (operation == 3 || operation == 4) {
+        item = arrayInput(base);
+        result = 0;
+    } else if (managed(result)) {
+        const source = localDomain(rootOf(base));
+        if (source >= 0 && source != ambientDomain()) {
+            tokenError(token, "array element ownership crosses memory domains");
+        }
+    }
+    need(")");
+    const node = make(63, result, token, base, index);
+    store(9, node, 11, item);
+    store(9, node, 14, operation);
+    return node;
+}
+
 export function constructorField(ty: i32, field: i32, token: i32): i32 {
     const self = make(5, ty, token, state(7) + 1, 0);
     return make(10, fieldType(field), token, self, field);
@@ -2387,35 +2600,29 @@ function prefix(hint: i32): i32 {
         else if (tokenText(token, "`")) value = templateExpression(token, value);
         else if (tokenText(token, ".")) {
             const member = name();
+            const mutation = arrayMutationOperation(member);
             if (channelType(ty) && (tokenText(member, "close") || tokenText(member, "send") || tokenText(member, "receive"))) {
                 value = channelMember(value, member);
             } else if (aggregateKind(ty) == 9 && (tokenText(member, "load") || tokenText(member, "store") ||
                        tokenText(member, "swap") || tokenText(member, "compareExchange"))) {
                 value = atomicMember(value, member);
-            } else if (taskArrayType(ty)) {
+            } else if (mutation != 0 && (aggregateKind(ty) == 4 || taskArrayType(ty))) {
+                value = arrayMutation(value, member, mutation);
+            } else if (taskArrayType(ty) && (tokenText(member, "push") || tokenText(member, "length"))) {
                 if (nodeKind(value) != 5) tokenError(member, "task array operations require a named owning array");
                 if (tokenText(member, "push")) {
                     need("(");
-                    const item = parse(1, element(ty));
+                    const item = arrayInput(value);
                     need(")");
-                    if (!promiseAssignable(nodeType(item), element(ty))) {
-                        tokenError(nodeToken(item), "task does not match the array's result and exception types");
-                    }
-                    requireOwned(item);
                     value = make(22, 0, member, value, item);
                 } else {
-                    if (!tokenText(member, "length")) tokenError(member, "task arrays support push and length");
                     value = make(12, 11, member, value, 0);
                 }
             } else if (tokenText(member, "push") && aggregateKind(ty) == 4) {
                 rejectStaticCopyWrite(value);
                 need("(");
-                const item = expression(element(ty));
+                const item = arrayInput(value);
                 need(")");
-                if (managed(nodeType(item))) {
-                    requireOwned(item);
-                    requireDomain(item, localDomain(rootOf(value)));
-                }
                 value = make(22, 0, member, value, item);
             } else if (tokenText(member, "length") && (aggregateKind(ty) == 2 || aggregateKind(ty) == 4 || ty == 14)) {
                 value = make(12, 11, member, value, 0);
@@ -2449,8 +2656,15 @@ function prefix(hint: i32): i32 {
                     value = methodCall(value, ty, member, false);
                 } else {
                     let extension = 0;
-                    if (at("(")) extension = findExtension(currentFile(), member, ty);
+                    let called = at("(");
+                    if (at("<")) {
+                        const close = closingToken(cursor(), "<", ">");
+                        called = close != 0 && tokenText(close + 1, "(");
+                    }
+                    if (called) extension = extensionCall(value, member);
                     if (extension == 0) {
+                        if (kind == 2 && mutation != 0) tokenError(member, "array length mutation requires a dynamic array");
+                        if (taskArrayType(ty)) tokenError(member, "unknown task array member");
                         if (ty == 14) tokenError(member, "unknown string member");
                         if (channelType(ty)) tokenError(member, "unknown channel operation");
                         if (sharedType(ty)) tokenError(member, "use a lock block or an atomic operation to access this handle");
@@ -2458,8 +2672,7 @@ function prefix(hint: i32): i32 {
                         if (kind == 1 || kind == 3) tokenError(member, "unknown struct field");
                         tokenError(member, "expected a field");
                     }
-                    need("(");
-                    value = namedCall(extension, member, value);
+                    value = extension;
                 }
             }
         } else {

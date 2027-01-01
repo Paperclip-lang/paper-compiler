@@ -101,7 +101,7 @@ jobs:
         if: matrix.platform == 'linux-x64'
         env:
           PAPER_AR: /usr/bin/ar
-        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/exceptions.test.mjs tests/json.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs
+        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/exceptions.test.mjs tests/json.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs
 
       - name: Upload the portable compiler seed
         if: matrix.platform == 'linux-x64'
@@ -258,7 +258,7 @@ jobs:
         run: |
           node bootstrap.mjs --target "$TARGET" --seed-c "$RUNNER_TEMP/paper-seed/stage2.c"
           node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
-          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs tests/exceptions.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs
+          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs tests/exceptions.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs
       - name: Verify the native archive without Node.js
         env:
           PLATFORM: ${{ matrix.platform }}

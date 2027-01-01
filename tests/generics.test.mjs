@@ -23,6 +23,148 @@ function project(t, main, library) {
   };
 }
 
+test("generic extensions infer receiver and callback types and accept explicit arguments", t => {
+  const paper = project(t, `
+    import { Box } from "./library";
+    import extension { count, boxCount as count, scalarCount as count, map, filter } from "./library";
+    class Relay {
+      pass(items: string[]): string[] { return copy items; }
+    }
+    function main(): void {
+      const values: i32[] = [1, 2, 3];
+      print(values.count());
+      print((7).count());
+      const boxed = new Box(42);
+      print(boxed.count());
+      const doubled = values.map(x => x * 2);
+      print(doubled[2]);
+      const filtered = doubled.filter(x => x > 2);
+      print(filtered.count());
+      const relay = new Relay();
+      const labels = relay.pass(values.map<i32, string>(x => "item"));
+      print(labels[0]);
+      const mapped = labels.map(x => x.length);
+      print(mapped[2]);
+    }
+  `, `
+    export class Box<T> { value: T; }
+    export function count<T>(values: T[]): usize { return values.length; }
+    export function boxCount<T>(box: Box<T>): i32 { return 1; }
+    export function scalarCount(value: i32): i32 { return 1; }
+    export function map<T,U>(values: T[], callback: (T) => U): U[] {
+      const result: U[] = [];
+      for (let i: usize = 0; i < values.length; i++) result.push(callback(values[i]));
+      return move result;
+    }
+    export function filter<T>(values: T[], test: (T) => bool): T[] {
+      const result: T[] = [];
+      for (let i: usize = 0; i < values.length; i++) {
+        if (test(values[i])) result.push(copy values[i]);
+      }
+      return move result;
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "3\n1\n1\n6\n2\nitem\n4\n");
+});
+
+test("generic extensions preserve move receivers, checked errors and effect contracts", t => {
+  const library = `
+    export class Empty extends Exception {}
+    export function take<T>(values: move T[]): T throws Empty {
+      if (values.length == 0) throw new Empty("empty");
+      return values.pop();
+    }
+    export function announce<T>(values: T[]): void { print(values.length); }
+  `;
+  const paper = project(t, `
+    import { Empty } from "./library";
+    import extension { take } from "./library";
+    function main(): void {
+      try {
+        const values: string[] = ["value"];
+        print((move values).take());
+        const empty: i32[] = [];
+        (move empty).take();
+      } catch (error: Empty) { print(error.message); }
+    }
+  `, library);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "value\nempty\n");
+
+  const cases = [
+    ["function main(): void { const values: i32[] = []; values.take(); }", /ownership transfer/],
+    ["function main(): void { const values: i32[] = []; (move values).take(); }", /checked exception Empty/],
+    ["pure function report(values: i32[]): void { values.announce(); } function main(): void {}", /pure.*io/],
+  ];
+  for (const [body, diagnostic] of cases) {
+    const invalid = project(t, `import extension { take, announce } from "./library"; ${body}`, library)("check");
+    assert.equal(invalid.status, 1, body);
+    assert.match(invalid.stderr, diagnostic, body);
+  }
+});
+
+test("generic extension imports check exports, bounds, receiver types and ambiguity", t => {
+  const library = `
+    export class Base {}
+    export class Box<T> { value: T; }
+    export function count<T>(values: T[]): usize { return values.length; }
+    export function second<T>(values: T[]): usize { return values.length; }
+    export function constrained<T extends Base>(item: T): i32 { return 1; }
+    export function noReceiver<T>(): i32 { return 1; }
+    function hidden<T>(item: T): i32 { return 1; }
+  `;
+  const cases = [
+    ["Box", "", /require an exported Paper function/],
+    ["hidden", "", /require an exported Paper function/],
+    ["noReceiver", "", /need a receiver parameter/],
+    ["count", "const values = [1, 2]; values.count();", /no generic extension matches this receiver type/],
+    ["count", "const values: i32[] = []; values.count<i32, string>();", /wrong number of type arguments/],
+    ["count, second as count", "const values: i32[] = []; values.count();", /ambiguous extension method/],
+    ["constrained", "(3).constrained();", /does not satisfy its extends constraint/],
+  ];
+  for (const [entries, body, diagnostic] of cases) {
+    const paper = project(t, `
+      import extension { ${entries} } from "./library";
+      function main(): void { ${body} }
+    `, library);
+    const result = paper("check");
+    assert.equal(result.status, 1, entries);
+    assert.match(result.stderr, diagnostic, entries);
+  }
+  const valid = project(t, `
+    import { Base } from "./library";
+    import extension { constrained } from "./library";
+    class Child extends Base {}
+    function main(): void { print(new Child().constrained()); }
+  `, library)("run");
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(valid.stdout.replaceAll("\r\n", "\n"), "1\n");
+});
+
+test("generic extensions can take ownership of task array receivers", t => {
+  const paper = project(t, `
+    import extension { firstTask } from "./library";
+    async function answer(): i32 { return 42; }
+    async function main(): void {
+      const tasks = [answer(), answer()];
+      const value = await (move tasks).firstTask();
+      print(value);
+    }
+  `, `
+    export function firstTask<T>(tasks: move Promise<T>[]): Promise<T> {
+      const task = tasks.shift();
+      cancel(tasks);
+      return move task;
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "42\n");
+});
+
 test("generic functions and classes specialize scalar and owned class values across imports", t => {
   const paper = project(t, `
     import { Box as Container, box, unbox } from "./library";

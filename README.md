@@ -130,6 +130,8 @@ Named Paper functions and classes support type parameters. Call `box<i32>(42)` t
 
 Array slices use half-open ranges. `[...values[0:3]]` builds an owned array from the first three elements. Use `copy ...values` or `move ...values` to spread managed elements or Object fields. Bind parts with `const [first, ...rest] = values` or `const { label: name, ...details } = move record`. `Object.keys(record)` returns a sorted `string[]` of the fixed field names. See the [decomposition example](examples/decomposition.paper).
 
+Dynamic arrays support `push(value)`, `unshift(value)`, and `insert(index, value)` for insertion. `pop()`, `shift()`, and `removeAt(index)` remove and return the last, first, or indexed element, transferring ownership when needed. Empty removals and invalid indexes produce a runtime bounds diagnostic. [Array mutation example](examples/array-mutations.paper)
+
 ### Strings
 
 Single and double quotes both produce a `string`. Both support escapes such as `\n`, `\x41`, `\u0041` and `\u{1F642}`. A backslash followed by a line break continues a quoted literal on the next line.
@@ -153,6 +155,8 @@ A template tag is a callable value. Its first parameter is a `string[]` containi
 `string` is immutable UTF-8. `.length` counts bytes and indexing returns a `u8`. Use `+` to concatenate, `==` and `!=` for bytewise comparisons, and `slice` or `[start:end]` for checked byte ranges. `trim()` removes surrounding Unicode White_Space. `split(separator)` returns `string[]` and preserves empty fields.
 
 Opt into library methods with `import extension { decorate as wrap } from "./text_tools";`. A call to `text.wrap(prefix)` passes `text` as the first argument of the exported function. Extension methods are resolved from imports in the current module. The [string extension example](examples/string-extension/main.paper) can be run with `./bin/paper run examples/string-extension/main.paper`.
+
+Exported generic functions can also be imported as extensions. For `map<T, U>(values: T[], transform: (T) => U)`, a call such as `values.map(x => x * 2)` infers `T` from the receiver and `U` from the callback. See the [generic extension example](examples/generic-extension/main.paper).
 
 ### Memory domains
 

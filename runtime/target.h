@@ -167,6 +167,13 @@ static inline void P_print_string(P_string value) {
 #endif
 static inline void P_write_byte(uint8_t value) { putchar(value); }
 
+static inline void P_console_flush(int streams, P_site site) {
+    int out = (streams & 1) ? fflush(stdout) : 0;
+    int err = (streams & 2) ? fflush(stderr) : 0;
+    if (out != 0) P_panic(site, "cannot flush stdout");
+    if (err != 0) P_panic(site, "cannot flush stderr");
+}
+
 static inline void P_console_signed(FILE *stream, int64_t value) { fprintf(stream, "%" PRId64, value); }
 static inline void P_console_unsigned(FILE *stream, uint64_t value) { fprintf(stream, "%" PRIu64, value); }
 static inline void P_console_bool(FILE *stream, bool value) { fputs(value ? "true" : "false", stream); }

@@ -1,8 +1,9 @@
 import { openRoot, selectSection, commitOutput, requestedIrStage, muteOutput } from "./platform";
-import { collectModules, resolveSignatures, validateMemberSignatures, validateMethodContracts, entryFunction } from "./symbols";
+import { collectModules, resolveSignatures, validateMemberSignatures, validateMethodContracts, entryFunction, hasCExports } from "./symbols";
 import { compileFunctions, inferSignatures, inferAccess } from "./statements";
 import { inferEffects } from "./effects";
-import { preamble } from "./emitter";
+import { preamble, cExportHeader } from "./emitter";
+import { tokenError, firstToken } from "./lexer";
 import { selectIrStage } from "./ir_records";
 import { startIr, endIr } from "./ir_dump";
 
@@ -15,16 +16,24 @@ function main(): i32 {
     validateMethodContracts();
     inferAccess();
     inferEffects();
-    const entry = entryFunction();
-    const stage = requestedIrStage();
+    const mode = requestedIrStage();
+    let stage = 0;
+    if (mode == 1 || mode == 2) stage = mode;
+    let entry = 0;
+    if (mode == 3 || mode == 4) {
+        if (!hasCExports()) tokenError(firstToken(0), "shared library requires an export c function in its entry module");
+    } else entry = entryFunction(mode != 5 || !hasCExports());
     selectSection(1);
     selectIrStage(stage);
     if (stage != 0) {
         startIr(entry);
         muteOutput(true);
     }
-    compileFunctions();
-    preamble(entry);
+    if (mode == 4) cExportHeader();
+    else {
+        compileFunctions();
+        preamble(entry);
+    }
     if (stage != 0) {
         selectSection(1);
         muteOutput(false);

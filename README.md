@@ -38,7 +38,17 @@ node .\test-windows.mjs ..\paper-lang
 
 The bootstrap builds stage 1 with the reference compiler, runs each successive compiler on the Paper sources, then checks the generated C byte for byte. It publishes the Windows executables and their support library in `build/windows`. The bridge also has a `libpaper-bootstrap.so` filename on Windows so that all generations use the same Paper FFI declarations. Both Windows filenames contain the PE DLL. The source-tree CLI uses Node.js to launch stage 2 and Clang during development and tests. Release packaging builds the native CLI from the [Paperclip runner sources](https://github.com/Paperclip-lang/paperclip-paper/tree/main/runner).
 
-`paper` supports `check`, `run`, `build` and `emit-ir`. Build formats are `native`, `c`, `llvm-ir` and `llvm-bc`. `emit-ir --stage c` shows the directly generated C and `--stage llvm` shows Clang's LLVM IR. On Linux, pass `--target x86_64-w64-windows-gnu` to cross-compile Windows programs with LLVM-MinGW in `PAPER_CLANG`.
+`paper` supports `check`, `run`, `build` and `emit-ir`. Build formats are `native`, `shared`, `c`, `llvm-ir` and `llvm-bc`. `emit-ir --stage c` shows the directly generated C and `--stage llvm` shows Clang's LLVM IR. On Linux, pass `--target x86_64-w64-windows-gnu` to cross-compile Windows programs with LLVM-MinGW in `PAPER_CLANG`.
+
+### C ABI libraries
+
+```sh
+paper build examples/shared-library.paper --emit shared
+```
+
+The command writes `shared-library.h` alongside `shared-library.dll` on Windows, `shared-library.so` on Linux or `shared-library.dylib` on macOS. Use `-o` to choose the library path. Include the generated header from C or C++, or load the library from Paper using `extern function ... from ...`.
+
+Mark each public C symbol with `export c function` in the input module. A shared library can omit `main`. Exported signatures accept numbers and `bool`, plus `void` as a return type. Exported functions are synchronous and must handle any checked exceptions internally.
 
 To verify the Windows bootstrap on Linux, set `PAPER_WINDOWS_RUNNER` to a Wine executable or wrapper with the default `Z:` mapping, then run `node test-windows.mjs ../paper-lang` with LLVM-MinGW in `PAPER_CLANG`. The test runs the Windows compiler, checks Unicode imports and diagnostics, compares HIR/MIR dumps, and executes Windows programs built directly and from bitcode.
 
@@ -258,6 +268,8 @@ Use `import { Math, console, Time, Instant, Duration } from "std";` or import fr
 `Math` provides the constants `PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT1_2` and `SQRT2`. Its functions take and return `f64` and can be called from `pure` functions. The functions are `abs`, `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `floor`, `ceil`, `trunc`, `round`, `min` and `max`. `round` breaks ties toward positive infinity and preserves negative zero. `min` and `max` accept two arguments and propagate NaN.
 
 `console.log` and `console.info` write to stdout. `console.warn` and `console.error` write to stderr. They take zero or more scalar or string arguments and write one line with spaces between arguments. Calls infer the `io` effect. Run the [math and console example](examples/stdlib.paper) with `./bin/paper run examples/stdlib.paper`.
+
+`console.flushStdout()` and `console.flushStderr()` flush the respective standard output buffer. `console.flush()` flushes both. These calls take no arguments, return `void`, infer the `io` effect, and report a source-located runtime error on failure. Flushing hands buffered bytes to the OS without waiting for durable storage.
 
 `Time.now()` samples the monotonic clock and returns an `Instant`. `Time.elapsed(start)` measures from an earlier instant to now. Both have the `time` effect. `Time.between(start, end)` subtracts two instants and can be called from a `pure` function. `Duration.fromNanoseconds`, `fromMilliseconds` and `fromSeconds` take a `u64`. Durations support checked addition and subtraction. `Duration.toNanoseconds` returns an exact `u64`, while `toMilliseconds` and `toSeconds` return `f64`. Run the [timing example](examples/time.paper) with `./bin/paper run examples/time.paper -O2`.
 

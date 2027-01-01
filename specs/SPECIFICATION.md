@@ -793,6 +793,10 @@ Implemented since v0.7.0. In async code, `await stream.readAsync(maxBytes?)` rea
 
 Implemented since v0.4.0. `Time.sleepSync(duration: Duration): void` blocks the calling thread. Use `Duration.fromMilliseconds(ms)` or `Duration.fromNanoseconds(ns)` for the requested unit. In an async function, `await Time.sleep(ms)` takes milliseconds as a `u64` and consumes a cancellable `Promise<void>`. Other runnable tasks can progress during the wait. Zero is valid for both waits. Timer resolution and scheduling can delay resumption.
 
+### 6.12 Standard output buffering
+
+`std:console` and `std` export `console`. The synchronous `console.flushStdout()` and `console.flushStderr()` flush the C runtime buffer for the corresponding standard stream, and `console.flush()` flushes both. All three take no arguments, return `void`, and infer the `io` effect. A failed flush reports a source-located runtime error. Flushing does not close either stream or ensure durable writes to a redirected file.
+
 ## 7. Programmable memory domains
 
 ### 7.1 Domain identity and boundaries
@@ -1386,6 +1390,12 @@ Define a versioned native ABI (e.g. C-compatible vtable for dynamic managers) fo
 ### 16.3 Faults and memory accounting
 
 The runtime/manager reports allocation failure, invalid manager/version, capacity limit, failed import/export, unsupported operation, closed domain and asynchronous I/O failure through defined paths. Use a coherent convention (typed status/result or fatal path for invariant violation) and never return dangling references. For performance observability, optional instrumentation should count allocations/releases, retained bytes, live roots, mapped/pinned bytes, residency by tier, copies/moves, queues, and time/bytes for transport. Instrumentation must not leak sensitive state. Debug builds can add generation, domain and access assertions while optimized builds elide statically redundant checks. Resource limits are not automatically enforced by memory safety; managers and applications must support appropriate limits.
+
+### 16.4 Native C exports
+
+`export c function name(parameters): Result { ... }` marks a module-level function for both Paper imports and the C ABI. `paper build <source> --emit shared` exports the marked functions of the input module under their source names and generates a companion C header. Dependencies are linked as needed and their declarations remain internal to the library. Shared builds require at least one marked function and do not call or require `main`. The library uses the host process. `std:process.argv` is empty because a shared library receives no Paper executable startup arguments.
+
+An exported function is synchronous, non-generic and has an explicit result type. Its parameters and result use the scalar C representations of numeric types and `bool`, with `void` also allowed as the result. Checked exceptions must be handled within the function and cannot cross the ABI. Managed strings, collections and objects cannot cross this boundary. The generated header declares each public symbol and provides C linkage when included from C++.
 
 ## 17. Modules, packages and tooling
 

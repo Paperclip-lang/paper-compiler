@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
+import { nativeTarget, programPath, windowsTarget, winRunner } from "../bin/host.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dir = mkdtempSync(join(root, "build", "paper-process-"));
@@ -100,6 +102,63 @@ test("exit terminates control flow and relays the requested status", () => {
   assert.match(mir.stdout, /"kind":"exit"/);
   const defaultExit = paper('import { process } from "std"; async function main(): void { await yieldNow(); process.exit(); }', "run");
   assert.equal(defaultExit.status, 0, defaultExit.stderr);
+});
+
+test("console flush exposes redirected output before the program exits", async () => {
+  const target = windows ? windowsTarget : nativeTarget;
+  const binary = join(dir, windows ? "flush.exe" : "flush");
+  const built = paper(`
+    import { console } from "std:console";
+    import { fs } from "std:fs";
+    import { Time, Duration } from "std:time";
+    function received(marker: string): bool {
+      for (let attempt = 0; attempt < 500; attempt++) {
+        if (fs.existsSync(marker)) return true;
+        Time.sleepSync(Duration.fromMilliseconds(10));
+      }
+      return false;
+    }
+    function main(): i32 {
+      writeByte(65);
+      console.flushStdout();
+      if (!received("stdout-seen")) return 1;
+      console.error("stderr");
+      console.flushStderr();
+      writeByte(66);
+      console.flush();
+      if (!received("both-seen")) return 2;
+      return 0;
+    }
+  `, "build", "-O2", "-o", binary);
+  assert.equal(built.status, 0, built.stderr);
+  const runner = winRunner(target);
+  const child = spawn(runner ?? binary, runner ? [programPath(binary, target)] : [], { cwd: dir, timeout: 15_000 });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", chunk => {
+    stdout += chunk;
+    if (stdout.includes("A")) writeFileSync(join(dir, "stdout-seen"), "");
+    if (stdout.includes("B")) writeFileSync(join(dir, "both-seen"), "");
+  });
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  const [status] = await once(child, "close");
+  assert.equal(status, 0, stderr);
+  assert.equal(stdout, "AB");
+  assert.match(stderr, /(?:^|\n)stderr\r?\n/);
+});
+
+test("console flush checks its arity and has the io effect", () => {
+  for (const [body, message] of [
+    ["function main(): void { console.flushStdout(1); }", /console flush takes no arguments/],
+    [
+      "pure function flushOutput(): void { console.flush(); } function main(): void {}",
+      /pure function .* has effects: io/,
+    ],
+  ]) {
+    const result = paper('import { console } from "std"; ' + body, "check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+  }
 });
 
 test("process operations diagnose invalid types and NUL bytes", () => {

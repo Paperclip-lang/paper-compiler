@@ -1306,6 +1306,7 @@ function collect(insideWhen: bool, selected: bool, target: i32): void {
             continue;
         }
         const exported = accept("export");
+        const cExport = exported && accept("c");
         const isPure = accept("pure");
         let isAsync = false;
         let isThread = false;
@@ -1316,6 +1317,9 @@ function collect(insideWhen: bool, selected: bool, target: i32): void {
             else { need("local"); isLocal = true; }
         }
         const foreign = accept("extern");
+        if (selected && cExport && (foreign || isAsync || isThread || isLocal || !at("function"))) {
+            tokenError(cursor(), "export c requires a synchronous Paper function");
+        }
         if (!isPure && !isAsync && !isThread && !isLocal && !foreign && (at("struct") || at("class") || at("interface"))) {
             const kind = next();
             const token = name();
@@ -1364,6 +1368,9 @@ function collect(insideWhen: bool, selected: bool, target: i32): void {
             }
             if (!selected) continue;
             checkName(currentFile(), token, false);
+            if (cExport && (generics != 0 || tokenText(token, "main"))) {
+                tokenError(token, "export c cannot export main or a generic function");
+            }
             if (generics != 0) {
                 if (foreign || isThread || tokenText(token, "main")) tokenError(token, "this function cannot declare type parameters");
                 const template = declareGeneric(token, 1, exported, generics, signature, body);
@@ -1379,6 +1386,7 @@ function collect(insideWhen: bool, selected: bool, target: i32): void {
             store(4, row, 0, token);
             store(4, row, 1, currentFile());
             if (exported) store(4, row, 2, 1);
+            if (cExport) store(16, row, 2, 1);
             store(4, row, 3, signature);
             if (isPure) store(4, row, 10, 1);
             if (isThread) {
@@ -2133,6 +2141,7 @@ function readSignatureBody(id: i32): void {
         errors = readThrows();
     }
     if (errors != 0) store(33, id, 0, errors);
+    if (cExportFunction(id)) validateCExport(id);
     if (receiver != 0 && copyHook(receiver) == id && (result != receiver || errors != 0)) {
         tokenError(functionName(id), "clone must return its class type and cannot declare throws");
     }
@@ -2354,7 +2363,30 @@ export function validateMethodContracts(): void {
     }
 }
 
-export function entryFunction(): i32 {
+export function cExportFunction(fn: i32): bool { return word(16, fn, 2) != 0; }
+
+function validateCExport(fn: i32): void {
+    const token = functionName(fn);
+    const result = functionResult(fn);
+    if (result != 0 && result != 1 && !numeric(result)) {
+        tokenError(token, "export c requires an explicit C ABI scalar or void result");
+    }
+    if (firstThrown(fn) != 0) tokenError(token, "export c cannot propagate checked exceptions");
+    for (let i = 0; i < arity(fn); i++) {
+        const param = parameter(fn, i);
+        const ty = parameterType(param);
+        if (ty != 1 && !numeric(ty)) tokenError(parameterName(param), "export c parameters require C ABI scalars");
+    }
+}
+
+export function hasCExports(): bool {
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (functionFile(fn) == 0 && cExportFunction(fn)) return true;
+    }
+    return false;
+}
+
+export function entryFunction(required: bool): i32 {
     for (let id = 1; id <= size(4); id++) {
         if (!anonymousFunction(id) && methodClass(id) == 0 && functionFile(id) == 0 && tokenText(functionName(id), "main")) {
             if (firstThrown(id) != 0) tokenError(functionName(id), "main must catch every exception");
@@ -2365,6 +2397,6 @@ export function entryFunction(): i32 {
             return id;
         }
     }
-    tokenError(firstToken(0), "entry module must define main()");
+    if (required) tokenError(firstToken(0), "entry module must define main()");
     return 0;
 }

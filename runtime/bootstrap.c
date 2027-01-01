@@ -603,6 +603,9 @@ int32_t paper_ir_stage(void) {
     const char *stage = getenv("PAPER_BOOT_IR");
     if (stage && !strcmp(stage, "hir")) return 1;
     if (stage && !strcmp(stage, "mir")) return 2;
+    if (stage && !strcmp(stage, "shared")) return 3;
+    if (stage && !strcmp(stage, "header")) return 4;
+    if (stage && !strcmp(stage, "check")) return 5;
     return 0;
 }
 

@@ -1,0 +1,7 @@
+export c function paper_add(left: i32, right: i32): i32 {
+    return left + right;
+}
+
+export c function paper_version(): u32 {
+    return 1;
+}

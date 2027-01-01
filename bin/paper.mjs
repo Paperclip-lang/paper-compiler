@@ -14,7 +14,7 @@ const usage = [
   "Usage",
   "  paper check <source.paper>",
   "  paper run <source.paper> [-O0|-O2] [-- arguments...]",
-  "  paper build <source.paper> [-O0|-O2] [--emit native|c|llvm-ir|llvm-bc] [-o output] [--target triple]",
+  "  paper build <source.paper> [-O0|-O2] [--emit native|shared|c|llvm-ir|llvm-bc] [-o output] [--target triple]",
   "  paper emit-ir <source.paper> [--stage hir|mir|c|llvm] [-O0|-O2] [--target triple]",
   "  Native link options: --static-ffi library archive, --link-archive archive, --link-lib name",
   "  --no-stack-trace  Return empty exception stack traces",
@@ -64,8 +64,10 @@ function options(args) {
     }
     else throw new Error("unknown option " + flag);
   }
-  if (!["native", "c", "llvm-ir", "llvm-bc"].includes(opts.format)) throw new Error("unsupported format " + opts.format);
-  if (opts.format !== "native" && opts.link.length) throw new Error("native link options require native output");
+  if (!["native", "shared", "c", "llvm-ir", "llvm-bc"].includes(opts.format)) throw new Error("unsupported format " + opts.format);
+  if (opts.format !== "native" && opts.format !== "shared" && opts.link.length) {
+    throw new Error("native link options require native or shared output");
+  }
   if (!["hir", "mir", "c", "llvm"].includes(opts.stage)) throw new Error("unsupported IR stage " + opts.stage);
   return opts;
 }
@@ -95,7 +97,7 @@ function openSslArguments(target) {
     argument === "-lssl" || argument === "-lcrypto" ? "-l:lib" + argument.slice(2) + ".a" : argument);
 }
 
-function runtimeArguments(source, target) {
+function runtimeArguments(source, target, shared = false) {
   const fd = openSync(source, "r");
   let features;
   try {
@@ -122,7 +124,7 @@ function runtimeArguments(source, target) {
     args.push(join(root, "runtime", file));
   }
   const uses = feature => features.has("#define " + feature + " 1");
-  if (target === windowsTarget && uses("P_PROCESS")) args.push("-municode");
+  if (!shared && target === windowsTarget && uses("P_PROCESS")) args.push("-municode");
   if (target !== windowsTarget && uses("P_CHILD_PROCESS") && !uses("P_PROCESS")) {
     args.push(join(root, "runtime", "process.c"));
   }
@@ -171,8 +173,10 @@ function paper(args) {
 
   const work = mkdtempSync(join(build, ".paper."));
   const source = join(work, "program.c");
+  const shared = opts.format === "shared";
   try {
-    const status = compile({ output: source });
+    const stage = shared ? "shared" : opts.command === "check" ? "check" : "";
+    const status = compile({ output: source, stage });
     if (status !== 0) return status;
     if (opts.staticFfi.size) {
       const generated = new Set(readFileSync(source, "utf8").split(/\r?\n/));
@@ -206,8 +210,30 @@ function paper(args) {
       return 0;
     }
 
-    const suffix = { native: nativeSuffix, c: ".c", "llvm-ir": ".ll", "llvm-bc": ".bc" }[opts.format];
+    const librarySuffix = opts.target === windowsTarget ? ".dll" : isDarwin(opts.target) ? ".dylib" : ".so";
+    const suffix = { native: nativeSuffix, shared: librarySuffix, c: ".c", "llvm-ir": ".ll", "llvm-bc": ".bc" }[opts.format];
     const destination = artifactDestination(opts.output ?? resolve(basename(opts.source, ".paper") + suffix));
+    if (shared) {
+      const outputExtension = extname(destination);
+      if (outputExtension.toLowerCase() === ".h") throw new Error("shared library output cannot be a C header");
+      const headerDestination = artifactDestination(destination.slice(0, destination.length - outputExtension.length) + ".h");
+      if (headerDestination === destination) throw new Error("shared library and header require different output paths");
+      const header = join(work, "artifact.h");
+      const headerStatus = compile({ output: header, stage: "header" });
+      if (headerStatus !== 0) return headerStatus;
+      const linkMode = [isDarwin(opts.target) ? "-dynamiclib" : "-shared"];
+      if (opts.target !== windowsTarget) linkMode.push("-fPIC", "-fvisibility=hidden");
+      if (isLinux(opts.target)) linkMode.push("-Wl,-z,defs", "-Xlinker", "-soname", "-Xlinker", basename(destination));
+      if (isDarwin(opts.target)) linkMode.push("-Xlinker", "-install_name", "-Xlinker", "@rpath/" + basename(destination));
+      const library = join(work, "library", basename(destination));
+      mkdirSync(dirname(library));
+      run(clang, [...linkMode, ...cc, ...runtimeArguments(source, opts.target, true), ...opts.link, "-o", library]);
+      publishArtifact(library, destination);
+      publishArtifact(header, headerDestination);
+      console.log(destination);
+      console.log(headerDestination);
+      return 0;
+    }
     const artifact = opts.format === "c" ? source : join(work, "artifact" + suffix);
     if (opts.format === "native") run(clang, [...cc, ...runtimeArguments(source, opts.target), ...opts.link, "-o", artifact]);
     else if (opts.format !== "c") {

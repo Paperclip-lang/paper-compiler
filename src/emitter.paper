@@ -32,6 +32,8 @@ import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, a
 import { owner, localName, dropSlots } from "./scope";
 import { copyHook, hasDestructor, parameterExclusive, callableTarget, nextCallableTarget, errorSetType } from "./symbols";
 import { outputTypeName } from "./diagnostics";
+import { cExportFunction, functionFile } from "./symbols";
+import { firstToken } from "./lexer";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -1336,6 +1338,15 @@ function cCall(node: i32): void {
         keepClosure(nodeA(node), nodeToken(node));
     }
     if (nodeKind(node) == 16) {
+        const streams = nodeA(node);
+        if (streams != 0) {
+            output("P_console_flush(");
+            outputNumber(streams);
+            output(",");
+            cSite(nodeToken(node));
+            output(");})");
+            return;
+        }
         let stream = "stdout";
         const method = nodeToken(node);
         if (tokenText(method, "warn") || tokenText(method, "error")) stream = "stderr";
@@ -3516,6 +3527,52 @@ function jsonExceptionScaffold(): void {
     output(";return error;}\n");
 }
 
+function cExportSignature(fn: i32): void {
+    cType(functionResult(fn));
+    output(" ");
+    outputToken(functionName(fn));
+    output("(");
+    if (arity(fn) == 0) output("void");
+    for (let i = 0; i < arity(fn); i++) {
+        if (i != 0) output(",");
+        cType(parameterType(parameter(fn, i)));
+        output(" ");
+        variable("p_arg", i);
+    }
+    output(")");
+}
+
+export function cExportHeader(): void {
+    output("#pragma once\n#include <stdbool.h>\n#include <stdint.h>\n");
+    output("#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (functionFile(fn) != 0 || !cExportFunction(fn)) continue;
+        cExportSignature(fn);
+        output(";\n");
+    }
+    output("#ifdef __cplusplus\n}\n#endif\n");
+}
+
+function emitCExports(): void {
+    output("#ifdef _WIN32\n#define P_C_EXPORT __declspec(dllexport)\n");
+    output("#else\n#define P_C_EXPORT __attribute__((visibility(\"default\")))\n#endif\n");
+    for (let fn = 1; fn <= size(4); fn++) {
+        if (functionFile(fn) != 0 || !cExportFunction(fn)) continue;
+        output("P_C_EXPORT ");
+        cExportSignature(fn);
+        output("{");
+        if (functionResult(fn) != 0) output("return ");
+        variable("p_fn", fn);
+        output("(");
+        if (domainsEnabled()) output("NULL");
+        for (let i = 0; i < arity(fn); i++) {
+            if (i != 0 || domainsEnabled()) output(",");
+            variable("p_arg", i);
+        }
+        output(");}\n");
+    }
+}
+
 export function preamble(entry: i32): void {
     selectSection(0);
     if (domainsEnabled()) output("#define P_MEMORY_DOMAINS 1\n");
@@ -3551,7 +3608,9 @@ export function preamble(entry: i32): void {
         variable("P_object", exceptionBase());
         output(" P_exception;\n");
     }
-    for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, functionName(entry));
+    let origin = firstToken(0);
+    if (entry != 0) origin = functionName(entry);
+    for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, origin);
     exceptionScaffold();
     jsonExceptionScaffold();
     if (jsonEnabled()) emitJsonShapes();
@@ -3593,6 +3652,10 @@ export function preamble(entry: i32): void {
     }
     for (let fn = 1; fn <= size(4); fn++) {
         if (functionThread(fn)) threadScaffold(fn);
+    }
+    if (entry == 0) {
+        emitCExports();
+        return;
     }
     if (processEnabled()) output("P_PROCESS_MAIN{paper_process_init(argc,argv);");
     else output("int main(void){");

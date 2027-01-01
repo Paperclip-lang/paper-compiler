@@ -88,7 +88,7 @@ test("async exceptions stay in tasks until await, including through anonymous fu
   assert.equal(untraced.stdout, "queued\n17\n\n23\n17\nexpected a JSON string\n");
 });
 
-test("ignored, cancelled and awaited task failures release the exception exactly once", t => {
+test("cancelled and awaited task failures release the exception exactly once", t => {
   const paper = project(t, `
     class DroppedError extends Exception {
       tag: i32;
@@ -101,10 +101,11 @@ test("ignored, cancelled and awaited task failures release the exception exactly
       throw new DroppedError(tag);
     }
     async function main(): void {
-      { const unused = fail(99); }
+      cancel(fail(99));
       {
-        const ignored = fail(1);
+        const completed = fail(1);
         await yieldNow();
+        cancel(completed);
       }
       {
         const cancelled = fail(2);
@@ -125,7 +126,85 @@ test("ignored, cancelled and awaited task failures release the exception exactly
   assert.equal(result.stdout, "11\n1\n12\n2\n13\n20\nfailure\n3\ndone\n");
 });
 
-test("detach drains tasks after main and drops their checked errors and results", t => {
+test("Promise ownership transfers through parameters and return values", t => {
+  const paper = project(t, `
+    class Fail extends Exception {}
+    async function save(): void throws Fail {
+      await yieldNow();
+      throw new Fail("save failed");
+    }
+    async function report(): void { print("reported"); }
+    function forward(task: move Promise<void, Fail>): Promise<void, Fail> {
+      const local = move task;
+      return move local;
+    }
+    function stop(move task: Promise<void, Fail>): void { cancel(task); }
+    function background(task: move Promise<void>): void { detach task; }
+    async function observe(task: move Promise<void, Fail>): void {
+      try { await task; }
+      catch (error: Fail) { print(error.message); }
+    }
+    async function main(): void {
+      const cancelled = save();
+      stop(move cancelled);
+      background(report());
+      const pass: (move Promise<void, Fail>) => Promise<void, Fail> = forward;
+      const pending = save();
+      const result = pass(move pending);
+      await observe(move result);
+      if (true) {
+        const work = report();
+        if (false) cancel(work); else await work;
+      }
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "reported\nsave failed\nreported\n");
+});
+
+test("requires every owned Promise to be consumed on every exit path", t => {
+  const cases = [
+    ["", 'const task = save(); print("done");'],
+    ["function flag(): bool { return true; }", "const task = save(); if (flag()) cancel(task);"],
+    ["function flag(): bool { return true; }", "const task = save(); if (flag()) return; cancel(task);"],
+    ["", "while (true) { const task = save(); break; }"],
+    ["", "while (true) { const task = save(); continue; }"],
+    ["", "let task = save(); task = save(); cancel(task);"],
+    ["function run(task: move Promise<void, Fail>): void {}", "const task = save(); run(move task);"],
+    ['function fail(): void throws Fail { throw new Fail("failed"); }',
+      "try { const task = save(); fail(); cancel(task); } catch (error: Fail) {}"],
+  ];
+  for (const [extra, body] of cases) {
+    const paper = project(t, `
+      class Fail extends Exception {}
+      async function save(): void throws Fail {}
+      ${extra}
+      async function main(): void { ${body} }
+    `);
+    const result = paper("check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /task must be awaited, detached, cancelled or transferred on every path/);
+  }
+});
+
+test("rejects a move argument that a later checked exception could discard", t => {
+  const paper = project(t, `
+    class Fail extends Exception {}
+    async function save(): void {}
+    function number(): i32 throws Fail { throw new Fail("failed"); }
+    function run(task: move Promise<void>, value: i32): void { cancel(task); }
+    async function main(): void {
+      try { run(save(), number()); }
+      catch (error: Fail) {}
+    }
+  `);
+  const result = paper("check");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /a throwing argument would discard a task argument/);
+});
+
+test("detach drains tasks after main and drops their results", t => {
   const paper = project(t, `
     class DroppedError extends Exception {
       drop(): void { print("dropped exception"); }
@@ -147,16 +226,20 @@ test("detach drains tasks after main and drops their checked errors and results"
       await yieldNow();
       throw new DroppedError("failure");
     }
+    async function recover(): void {
+      try { await fail(); }
+      catch (error: DroppedError) { print(error.message); }
+    }
     async function main(): void {
       detach save();
-      const task = fail();
+      const task = recover();
       detach task;
       print("main returned");
     }
   `);
   const result = paper("run", "-O2");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "main returned\nsaved\ndropped result\ndropped exception\nreported\n");
+  assert.equal(result.stdout, "main returned\nsaved\ndropped result\nfailure\ndropped exception\nreported\n");
 });
 
 test("detached tasks are cancelled on executor deadlock", t => {
@@ -187,6 +270,25 @@ test("rejects implicit task discard and checks ownership at detach", t => {
   for (const [body, diagnostic] of cases) {
     const paper = project(t, `
       async function save(): void {}
+      async function main(): void { ${body} }
+    `);
+    const result = paper("check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, diagnostic);
+  }
+});
+
+test("rejects detach for promises with checked exceptions", t => {
+  for (const [body, diagnostic] of [
+    ["detach fail();", /detach requires a Promise without checked exceptions/],
+    ["const task: Promise<void, Bad> = fail(); detach task;", /detach requires a Promise without checked exceptions/],
+    ['const callback = async (): void throws Bad => { throw new Bad("bad"); }; detach callback();',
+      /detach requires a Promise without checked exceptions/],
+    ["fail();", /task with checked exceptions must be stored, awaited or explicitly cancelled/],
+  ]) {
+    const paper = project(t, `
+      class Bad extends Exception {}
+      async function fail(): void throws Bad { throw new Bad("bad"); }
       async function main(): void { ${body} }
     `);
     const result = paper("check");

@@ -513,6 +513,7 @@ function operation(row: i32): void {
     else if (kind == 12) output("cancel.drop");
     else if (kind == 13) output("call.indirect");
     else if (kind == 14) output("call.virtual");
+    else if (kind == 15) output("task.require_consumed");
     else output(statementKind(subject));
     output("\",\"at\":");
     location(word(12, row, 2));
@@ -535,6 +536,7 @@ function operation(row: i32): void {
             if (kind == 5) optionalId("loan", word(12, row, 8));
         }
     } else if (kind == 7) optionalId("value", subject);
+    else if (kind == 15) optionalId("local", subject);
     else if (kind == 8 || kind == 14) optionalId("callee", subject);
     else if (kind == 13) optionalId("value", subject);
     else if (kind == 9) {

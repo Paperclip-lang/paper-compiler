@@ -65,6 +65,7 @@ function event(kind: i32, subject: i32, token: i32): i32 {
 export function initializeFlow(slot: i32, token: i32): void { event(1, slot, token); }
 export function forgetFlow(slot: i32, token: i32): void { event(2, slot, token); }
 export function useFlow(slot: i32, token: i32): void { event(3, slot, token); }
+export function requireTaskConsumed(slot: i32, token: i32): void { event(15, slot, token); }
 export function callFlow(callee: i32, context: i32, token: i32): void {
     const row = event(8, callee, token);
     if (row != 0) store(12, row, 3, context);
@@ -245,10 +246,13 @@ function collectAccess(): void {
 
 // Initialization and loan liveness are independent for each slot or loan.
 // Reusing a boolean fact per block keeps the graph storage linear.
-function verifySlot(slot: i32): void {
+function verifySlot(slot: i32, task: bool): void {
+    // Must-initialized information meets with AND. Outstanding ownership
+    // meets with OR so a task lost on even one incoming path is rejected.
+    let propagated = 0;
+    if (task) propagated = 1;
     for (let block = 1; block <= size(10); block++) {
-        // Must analysis starts at the greatest solution, except for entry.
-        store(10, block, 5, 1);
+        store(10, block, 5, 1 - propagated);
         store(10, block, 6, 0);
         if (!reachable(block)) continue;
         for (let op = word(10, block, 1); op != 0; op = word(12, op, 6)) {
@@ -267,11 +271,12 @@ function verifySlot(slot: i32): void {
         for (let block = 1; block <= size(10); block++) {
             if (!reachable(block)) continue;
             const transfer = word(10, block, 6);
-            if (transfer == 1 || (transfer == 0 && word(10, block, 5) != 0)) continue;
+            const initialized = transfer == 1 || (transfer == 0 && word(10, block, 5) != 0);
+            if (initialized != task) continue;
             for (let edge = 2; edge <= 3; edge++) {
                 const target = word(10, block, edge);
-                if (target != 0 && word(10, target, 5) != 0) {
-                    store(10, target, 5, 0);
+                if (target != 0 && word(10, target, 5) != propagated) {
+                    store(10, target, 5, propagated);
                     changed = true;
                 }
             }
@@ -285,10 +290,22 @@ function verifySlot(slot: i32): void {
             const kind = word(12, op, 0);
             if (kind == 1) initialized = true;
             if (kind == 2) initialized = false;
-            if (kind == 3 && !initialized) {
+            if (!task && kind == 3 && !initialized) {
                 tokenError(word(12, op, 2), "local may be uninitialized or already moved on this path");
             }
+            if (task && kind == 15 && initialized) {
+                tokenError(word(12, op, 2), "task must be awaited, detached, cancelled or transferred on every path");
+            }
         }
+    }
+}
+function verifyTaskOwners(slots: i32): void {
+    for (let slot = 1; slot <= slots; slot++) store(14, slot, 1, 0);
+    for (let op = 1; op <= size(12); op++) {
+        if (word(12, op, 0) == 15) store(14, word(12, op, 1), 1, 1);
+    }
+    for (let slot = 1; slot <= slots; slot++) {
+        if (word(14, slot, 1) != 0) verifySlot(slot, true);
     }
 }
 
@@ -353,7 +370,8 @@ export function finishFlow(collect: bool, slots: i32): void {
         collectAccess();
         return;
     }
-    for (let slot = 1; slot <= slots; slot++) verifySlot(slot);
+    for (let slot = 1; slot <= slots; slot++) verifySlot(slot, false);
+    verifyTaskOwners(slots);
     for (let block = 1; block <= size(10); block++) {
         if (!reachable(block)) continue;
         for (let op = word(10, block, 0); op != 0; op = word(12, op, 7)) {

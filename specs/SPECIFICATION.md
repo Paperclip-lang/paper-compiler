@@ -559,11 +559,25 @@ async function main(): void {
 
 If an exception escapes the async body, the task owns it until consumption. `await` takes the value or raises the stored exception at its own source location. At that site every checked type must be handled or declared, even when the value is discarded. A synchronous exception raised while evaluating an argument to the async call is checked at the argument expression. A propagating task preserves the concrete exception and adds the `await` location to the existing trace. `--no-stack-trace` applies to async frames as well.
 
-A standalone expression that yields a `Promise` is a compile-time error. Bind the promise, await it, cancel it with `cancel(task)`, or explicitly transfer it to the executor with `detach task;` or `detach save();`. `detach` consumes the owner without suspending the caller. The executor continues running detached tasks after `main` returns and discards their results or stored exceptions. On executor failure, such as a deadlock, it cancels pending detached tasks and releases their state.
+A standalone expression that yields a `Promise` is a compile-time error. Bind the promise, await it, or cancel it with `cancel(task)`. Use `detach task;` or `detach save();` to transfer a `Promise<T>` with no checked exceptions to the executor. To run a throwing operation in the background, catch its exceptions inside an async wrapper and detach the wrapper's task. `detach` consumes the owner without suspending the caller. The executor continues running detached tasks after `main` returns and discards their results. On executor failure, such as a deadlock, it cancels pending detached tasks and releases their state.
 
-A promise bound to a local can still be dropped at scope exit. Dropping or cancelling a pending task cancels its work. Dropping or cancelling a finished task destroys its unconsumed result or exception. These operations do not raise a stored exception in the caller. An async `main` must catch every checked exception that reaches it. The restrictions on suspension across active memory selections, locks and live borrows apply inside both `try` and `catch`.
+Every owned promise must be consumed on each path out of its scope. The compiler rejects implicit cancellation at scope exit, including on an exception path, and rejects overwriting a binding that may still own a task. Consuming a task with `await`, `detach` or `cancel` empties its binding. Passing it to an owning parameter or returning it transfers the obligation to the new owner.
 
-The [named async example](../examples/async-exceptions.paper) shows error propagation and stack traces. The [async callback example](../examples/async-exception-callback.paper) shows a completed task whose error is dropped, an error handled at `await` and a detached task.
+```typescript
+function forward(task: move Promise<void, ConfigError>): Promise<void, ConfigError> {
+    return move task;
+}
+
+function stop(task: move Promise<void, ConfigError>): void {
+    cancel(task);
+}
+```
+
+Both `task: move Promise<T>` and `move task: Promise<T>` declare an owning parameter. A synchronous function can forward a promise as its return value. An async function uses `return await task;` to propagate its result, handling or declaring any checked exception. If a later argument can throw, evaluate it before moving a promise into the call.
+
+Cancelling a pending task cancels its work. Cancelling a finished task destroys its unconsumed result or exception without raising it in the caller. Executor-driven cancellation, such as cancelling a parent task, still releases its pending children. An async `main` must catch every checked exception that reaches it. The restrictions on suspension across active memory selections, locks and live borrows apply inside both `try` and `catch`.
+
+The [named async example](../examples/async-exceptions.paper) shows error propagation and stack traces. The [async callback example](../examples/async-exception-callback.paper) shows explicit cancellation, an error handled at `await` and a detached task.
 
 ### 6.3 Filesystem I/O
 

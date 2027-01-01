@@ -1011,7 +1011,7 @@ function addCallableInput(ty: i32, consumes: bool, tail: i32): i32 {
     const row = word(0, 9, 0) + 1;
     store(0, 9, 0, row);
     store(26, row, 0, ty);
-    if (consumes && managed(ty)) store(26, row, 1, 1);
+    if (consumes && (managed(ty) || promiseType(ty))) store(26, row, 1, 1);
     if (tail != 0) store(26, tail, 2, row);
     return row;
 }
@@ -1106,7 +1106,7 @@ export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
     for (let i = 0; i < arity(fn); i++) {
         const param = parameter(fn, i);
         const ty = parameterType(param);
-        if (handleType(ty)) tokenError(token, "function values cannot take handles as parameters");
+        if (handleType(ty) && !promiseType(ty)) tokenError(token, "function values cannot take handles as parameters");
         tail = addCallableInput(ty, parameterConsumes(param), tail);
         if (inputs == 0) inputs = tail;
     }
@@ -1132,11 +1132,16 @@ function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallbac
     let inputs = 0;
     let tail = 0;
     while (!at(")")) {
-        const consumes = accept("move");
+        let consumes = accept("move");
         const start = cursor();
-        if (tokenText(start + 1, ":")) { name(); need(":"); }
+        if (tokenText(start + 1, ":")) {
+            name();
+            need(":");
+            if (!consumes) consumes = accept("move");
+        }
         const ty = readType(false);
-        if (handleType(ty)) tokenError(start, "function values cannot take handles as parameters");
+        if (handleType(ty) && !promiseType(ty)) tokenError(start, "function values cannot take handles as parameters");
+        if (promiseType(ty) && !consumes) tokenError(start, "Promise parameters require move");
         if (consumes && scopedClosure(ty)) tokenError(start, "a scoped closure cannot be moved");
         if (asynchronous && managed(ty) && !consumes) {
             tokenError(start, "async functions cannot capture borrowed parameters; use a move parameter");
@@ -1455,27 +1460,31 @@ function readParameters(id: i32, hint: i32, single: bool): void {
         count++;
     }
     while (!at(")") || single) {
-        const consumes = !single && accept("move");
+        let consumes = !single && accept("move");
         const token = name();
         if (tokenText(token, "this") || tokenText(token, "super")) tokenError(token, "reserved parameter name");
         for (let i = 0; i < count; i++) {
             if (sameToken(token, parameterName(start + i))) tokenError(token, "duplicate parameter");
         }
         let ty = 0;
-        if (!single && accept(":")) ty = readType(false);
+        if (!single && accept(":")) {
+            if (!consumes) consumes = accept("move");
+            ty = readType(false);
+        }
         else if (expected != 0) ty = callableInput(expected);
         else tokenError(token, "expected a parameter type");
         if (libraryName(id) != 0 && ty != 1 && !numeric(ty)) tokenError(token, "extern parameter requires a C ABI scalar");
-        if (linearHandle(ty)) tokenError(token, "linear handles cannot be passed as arguments");
+        if (threadType(ty)) tokenError(token, "linear handles cannot be passed as arguments");
+        if (promiseType(ty) && !consumes) tokenError(token, "Promise parameters require move");
         if (scopedClosure(ty) && (consumes || functionAsync(id))) tokenError(token, "a scoped closure needs a synchronous borrowing parameter");
         if (sharedType(ty) && consumes) tokenError(token, "synchronization parameters share their handle");
-        if (functionThread(id) && (managed(ty) || channelType(ty))) tokenError(token, "thread parameters require copyable data or synchronization handles");
+        if (functionThread(id) && (managed(ty) || channelType(ty) || promiseType(ty))) tokenError(token, "thread parameters require copyable data or synchronization handles");
         if (channelType(ty) && (!functionAsync(id) || consumes)) tokenError(token, "channel parameters require an async function and retain their own endpoint");
         if (functionAsync(id) && managed(ty) && !consumes) tokenError(token, "async functions cannot capture borrowed parameters; use a move parameter");
         const param = append(5);
         store(5, param, 0, token);
         store(5, param, 1, ty);
-        if (consumes && managed(ty)) store(5, param, 2, 1);
+        if (consumes && (managed(ty) || promiseType(ty))) store(5, param, 2, 1);
         expected = callableNext(expected);
         count++;
         if (single || !accept(",")) break;
@@ -1518,7 +1527,7 @@ function readSignature(id: i32): void {
         result = element(result);
     }
     requireReturnType(result, functionName(id));
-    if (functionThread(id) && managed(result)) tokenError(functionName(id), "thread results require copyable data");
+    if (functionThread(id) && (managed(result) || promiseType(result))) tokenError(functionName(id), "thread results require copyable data");
     if (result < 0 && libraryName(id) != 0) tokenError(functionName(id), "extern functions need an explicit return type");
     store(4, id, 4, result);
     if (accept("throws")) {
@@ -1553,7 +1562,7 @@ function readSignature(id: i32): void {
 }
 
 export function requireReturnType(ty: i32, token: i32): void {
-    if (handleType(ty)) tokenError(token, "handles cannot be returned");
+    if (handleType(ty) && !promiseType(ty)) tokenError(token, "handles cannot be returned");
     if (scopedClosure(ty)) tokenError(token, "a scoped closure cannot escape through a return");
 }
 

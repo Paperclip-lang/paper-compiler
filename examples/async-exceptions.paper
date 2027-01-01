@@ -20,12 +20,12 @@ async function loadPort(port: i32): i32 throws InvalidPort {
 
 async function main(): void {
     const valid = loadPort(8080);
-    const invalid = loadPort(70000);
-    print("Both tasks started");
+    print("Started checking the port");
 
     try {
         const port = await valid;
         print(`Listening on port ${port}`);
+        const invalid = loadPort(70000);
         await invalid;
     } catch (error: InvalidPort) {
         print(`Rejected port ${error.port}: ${error.message}`);

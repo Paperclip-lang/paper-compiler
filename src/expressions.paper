@@ -10,7 +10,7 @@ import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction, discoverLiteral } from "./statements";
-import { firstThrown, callableThrows } from "./symbols";
+import { firstThrown, callableThrows, promiseThrows } from "./symbols";
 import { word, store } from "./platform";
 import { append, state } from "./table";
 import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
@@ -239,8 +239,12 @@ function takeTask(item: i32, token: i32): i32 {
 }
 
 export function detachedTask(token: i32): i32 {
-    requireAsync(token, "detach requires an async function");
-    return takeTask(expression(-1), token);
+    if (functionThread(state(2)) || ambientDomain() != 0) tokenError(token, "detach requires the task executor's memory context");
+    const task = takeTask(expression(-1), token);
+    if (promiseThrows(nodeType(task)) != 0) {
+        tokenError(token, "detach requires a Promise without checked exceptions; catch the errors inside the task");
+    }
+    return task;
 }
 
 function spawnCall(token: i32): i32 {
@@ -290,7 +294,7 @@ function call(token: i32, hint: i32): i32 {
         return make(36, 0, token, 0, 0);
     }
     if (tokenText(token, "cancel")) {
-        requireAsync(token, "cancel requires an async function");
+        if (functionThread(state(2)) || ambientDomain() != 0) tokenError(token, "cancel requires the task executor's memory context");
         const item = takeTask(expression(-1), token);
         need(")");
         return make(28, 0, token, item, 0);

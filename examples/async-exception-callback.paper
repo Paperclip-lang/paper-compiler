@@ -8,9 +8,9 @@ async function main(): void {
         };
 
     {
-        const ignored = check("optional source");
+        const optional = check("optional source");
         await yieldNow();
-        // This scope drops the task and its stored exception.
+        cancel(optional);
     }
     print("Continuing after the optional check");
 
@@ -21,6 +21,13 @@ async function main(): void {
         print(`Check failed: ${error.message}`);
     }
 
-    detach check("background source");
+    const background = async (): void => {
+        try {
+            await check("background source");
+        } catch (error: CheckFailed) {
+            print(`Background check failed: ${error.message}`);
+        }
+    };
+    detach background();
     print("Main finished scheduling checks");
 }

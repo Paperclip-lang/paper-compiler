@@ -156,9 +156,13 @@ The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`
 
 An `async function` schedules a task when called from another async function. The caller owns a `Promise<T>` and can bind it, await it, cancel it with `cancel(task)`, or transfer it to the executor with `detach task;`. A standalone call requires `await save();`, `detach save();` or another explicit use of the promise. Detached tasks can finish after `main` returns. An await can stand alone or be the entire initializer, simple local assignment value or return value. The executor runs cooperatively on one OS thread. Use `await yieldNow()` to give other tasks a turn. Live borrows and explicit memory selections cannot cross suspension.
 
-Named and anonymous async functions can declare checked exceptions with `throws`. The resulting `Promise<T, ErrorType>` carries that contract to `await`, where the compiler requires a matching `catch` or `throws`. The call itself can be used without `await`. Cancelling or dropping a task releases its stored exception without raising it in the caller. An async `main` must catch every checked exception.
+Named and anonymous async functions can declare checked exceptions with `throws`. The resulting `Promise<T, ErrorType>` carries that contract to `await`, where the compiler requires a matching `catch` or `throws`. Cancelling a task releases its stored exception without raising it in the caller. An async `main` must catch every checked exception.
 
-Run the [named async example](examples/async-exceptions.paper) to see a task pass a checked exception through two awaits. The [async callback example](examples/async-exception-callback.paper) shows what happens when a completed task is dropped or awaited.
+An owned promise must be awaited, detached, cancelled or transferred on every path out of its scope. Assigning a new task over an outstanding promise is a compile-time error. A `task: move Promise<T>` parameter takes over the obligation, and a synchronous function can pass it back with `return move task;`.
+
+`detach` accepts only `Promise<T>` with no checked exceptions. Catch checked errors inside an async wrapper before detaching its task.
+
+Run the [named async example](examples/async-exceptions.paper) to see a task pass a checked exception through two awaits. The [async callback example](examples/async-exception-callback.paper) shows explicit cancellation, awaiting a checked exception and detachment.
 
 Named async functions can be passed as callbacks. The type `async (i32) => i32` describes a callback whose call produces a `Promise<i32>`. Await it inside an async function with `const value = await callback(42);`. Managed parameters must transfer ownership, as in `async (move job: Job) => void` and `await callback(move job);`.
 

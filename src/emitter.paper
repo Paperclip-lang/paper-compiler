@@ -22,7 +22,7 @@ import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, cont
          functionName, functionResult, arity, parameter, parameterType, libraryName, foreignName,
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
-import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow } from "./ownership";
+import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow, requireTaskConsumed } from "./ownership";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall } from "./expressions";
 import { objectType } from "./symbols";
 import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType } from "./symbols";
@@ -113,6 +113,9 @@ function stageArgumentOwner(node: i32): void {
 
 function dropStagedArguments(token: i32): void {
     for (let item = word(0, 20, 9); item != 0; item = word(9, item, 13)) {
+        if (promiseType(nodeType(item))) {
+            tokenError(token, "a throwing argument would discard a task argument; evaluate it before transferring the task");
+        }
         dropFlow(nodeType(item), 0, token);
     }
 }
@@ -1194,7 +1197,7 @@ function cCall(node: i32): void {
     const stagedBeforeCall = word(0, 20, 9);
     for (let arg = firstArg; arg != 0; arg = nodeNext(arg)) {
         const borrows = borrowsArgument(node, index, arg);
-        const ownsArgument = guarded && !borrows && managed(nodeType(arg));
+        const ownsArgument = guarded && !borrows && (managed(nodeType(arg)) || promiseType(nodeType(arg)));
         cType(nodeType(arg));
         output(" ");
         variable("p_arg", arg);
@@ -1376,9 +1379,11 @@ function cCall(node: i32): void {
             cType(wanted);
             output(")");
         }
-        const take = guarded && !borrowsArgument(node, index, arg) && managed(nodeType(arg)) && !(constructing && index == 0);
+        const isTask = promiseType(nodeType(arg));
+        const take = guarded && !borrowsArgument(node, index, arg) && (managed(nodeType(arg)) || isTask) && !(constructing && index == 0);
         if (take) {
-            variable("P_take", nodeType(arg));
+            if (isTask) output("P_take_task");
+            else variable("P_take", nodeType(arg));
             output("(&");
         }
         variable("p_arg", arg);
@@ -2173,6 +2178,7 @@ function assignPlace(lhs: i32, op: i32, rhs: i32, initializing: bool): void {
         output(");");
     }
     if (promiseType(ty)) {
+        requireTaskConsumed(localId(rootOf(lhs)), op);
         output("paper_task_drop(");
         readDestination(lhs, op);
         output(");");

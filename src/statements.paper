@@ -17,7 +17,7 @@ import { fullExpr, returnExpr, initializeField, assign, slotName, cType, declara
 import { exceptionBase, exceptionSubtype } from "./symbols";
 import { emitThrow } from "./emitter";
 import { detachedTask } from "./expressions";
-import { promiseType } from "./symbols";
+import { promiseType, promiseThrows } from "./symbols";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -75,7 +75,6 @@ function binding(mutable: bool, canAwait: bool): void {
         if (init == 0 || nodeKind(init) != 37) tokenError(token, "declare a synchronization handle with a const constructor initializer");
         owned = true;
     } else if (linearHandle(ty)) {
-        if (!threadType(ty) && !inAsyncBody()) tokenError(token, "task bindings require an async function");
         if (init != 0) requireOwned(init);
         owned = true;
     } else if (managed(ty)) {
@@ -173,6 +172,9 @@ function simple(allowBinding: bool, canAwait: bool): bool {
         endStatement(parent);
     } else {
         if (promiseType(nodeType(lhs))) {
+            if (promiseThrows(nodeType(lhs)) != 0) {
+                tokenError(nodeToken(lhs), "task with checked exceptions must be stored, awaited or explicitly cancelled");
+            }
             tokenError(nodeToken(lhs), "task result must be stored, awaited or explicitly detached");
         }
         const parent = beginStatement(4, nodeToken(lhs));
@@ -888,9 +890,10 @@ function statement(): bool {
             if (ty == 0) tokenError(cursor(), "void function cannot return a value");
             result = rightHand(ty, true);
             requireReturnType(nodeType(result), nodeToken(result));
+            if (inAsyncBody() && promiseType(nodeType(result))) tokenError(nodeToken(result), "use return await to forward an async result");
             if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
             if (ty < 0) setState(8, nodeType(result));
-            if (managed(nodeType(result))) {
+            if (managed(nodeType(result)) || promiseType(nodeType(result))) {
                 requireOwned(result);
                 requireDomain(result, 0);
             }
@@ -924,8 +927,9 @@ function arrowBody(fn: i32): void {
     if (staticInitializer(fn)) need(";");
     const ty = nodeType(result);
     requireReturnType(ty, nodeToken(result));
+    if (inAsyncBody() && promiseType(ty)) tokenError(nodeToken(result), "use return await to forward an async result");
     setState(8, ty);
-    if (managed(ty)) {
+    if (managed(ty) || promiseType(ty)) {
         requireOwned(result);
         requireDomain(result, 0);
     }
@@ -1028,7 +1032,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     if (functionAsync(fn)) endAsyncBody(fn);
     let result = state(8);
     if (result < 0) result = 0;
-    if (functionThread(fn) && managed(result)) tokenError(functionName(fn), "thread results require copyable data");
+    if (functionThread(fn) && (managed(result) || promiseType(result))) tokenError(functionName(fn), "thread results require copyable data");
     if (inferResult) setFunctionResult(fn, result);
     if (falls && result != 0) tokenError(functionName(fn), "function may end without returning a value");
     if (falls) flowReturn(0);

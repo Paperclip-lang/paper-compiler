@@ -373,7 +373,8 @@ export function concurrencyName(token: i32): bool {
 }
 export function asyncName(token: i32): bool {
     return tokenText(token, "Promise") || tokenText(token, "Channel") ||
-        tokenText(token, "cancel") || tokenText(token, "yieldNow") || tokenText(token, "await") || tokenText(token, "async");
+        tokenText(token, "cancel") || tokenText(token, "detach") || tokenText(token, "yieldNow") ||
+        tokenText(token, "await") || tokenText(token, "async");
 }
 export function asyncEnabled(): bool { return word(0, 3, 0) != 0; }
 

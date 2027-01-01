@@ -3,7 +3,7 @@ import { irStage, beginStatement, endStatement, statementData, recordIrLocal, re
 import { emitIrFunction } from "./ir_dump";
 import { inAsyncBody, recordFrameLocal, recordFrameCapture, recordFrameHandler, unwindAsyncLocals, unwindBeforeGuard, cleanupFrameLocal, beginAsyncBody, completeAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
 import { memoryEffect } from "./effects";
-import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain } from "./domains";
+import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain, markNoExport } from "./domains";
 import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText, tokenKind } from "./lexer";
@@ -16,6 +16,8 @@ import { callBaseConstructor, constructorField, assignEnvironment, expression, n
 import { fullExpr, returnExpr, initializeField, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
 import { exceptionBase, exceptionSubtype } from "./symbols";
 import { emitThrow } from "./emitter";
+import { detachedTask } from "./expressions";
+import { promiseType } from "./symbols";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -61,6 +63,10 @@ function binding(mutable: bool, canAwait: bool): void {
     if (scopedClosure(ty) && mutable) tokenError(token, "a scoped closure requires a const binding");
     const row = declareLocal(token, ty, mutable, state(6));
     let owned = managerType(ty);
+    if (owned && nodeKind(init) == 23) {
+        const policy = nodeB(init);
+        if (nodeKind(policy) == 3 && nodeA(policy) == 0) markNoExport(row);
+    }
     let borrowedFrom = 0;
     if (channelType(ty)) {
         if (init == 0 || nodeKind(init) != 29) tokenError(token, "declare a channel with a const and a new Channel<T>(capacity) initializer");
@@ -166,6 +172,9 @@ function simple(allowBinding: bool, canAwait: bool): bool {
         statementFlow(3, lhs, value, op);
         endStatement(parent);
     } else {
+        if (promiseType(nodeType(lhs))) {
+            tokenError(nodeToken(lhs), "task result must be stored, awaited or explicitly detached");
+        }
         const parent = beginStatement(4, nodeToken(lhs));
         fullExpr(lhs, true);
         statementData(lhs, 0, 0);
@@ -767,6 +776,21 @@ function tryStatement(token: i32): bool {
 function statement(): bool {
     if (at("{")) return block(false);
     if (at("try")) return tryStatement(next());
+    if (at("detach")) {
+        const token = next();
+        const parent = beginStatement(24, token);
+        const task = detachedTask(token);
+        need(";");
+        output("paper_task_detach(");
+        fullExpr(task, false);
+        output(");\n");
+        effectFlow(0, token);
+        dropFlow(nodeType(task), 0, token);
+        statementData(task, 0, 0);
+        statementFlow(24, task, 0, token);
+        endStatement(parent);
+        return true;
+    }
     if (at("throw")) {
         const token = next();
         requireExceptionContext(token);

@@ -91,6 +91,8 @@ function main(): void {
 
 `try`, `catch`, `throw` and direct synchronous throwing calls work inside `memory (manager)`. When propagation crosses a domain boundary, it copies the exception into the destination before releasing the source. The copy obeys the domain's export policy. Bind throwing managed array elements before constructing the array. Constructor arguments may throw before the instance is allocated. Native failures and existing runtime traps retain their current behavior. Thread entry points, throwing constructors, synchronous throwing callable values and `finally` are outside the current implementation.
 
+With a literal `false` export flag, a local memory manager requires a catch in the same domain for every possible exception. The runtime checks the export policy when the flag is dynamic.
+
 ## Implemented language
 
 - Relative modules with named exports and import aliases. Functions and calls, recursion with explicit recursive signatures, and return type inference for nonrecursive functions.
@@ -152,7 +154,7 @@ The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`
 
 ### Async functions and typed channels
 
-An `async function` schedules a task when called from another async function. The caller owns a `Promise<T>` and consumes it with `await`, `cancel(task)` or scope exit. Async functions can return `T` or annotate the result as `Promise<T>`. An await can stand alone or be the entire initializer, simple local assignment value or return value. The executor runs cooperatively on one OS thread. Use `await yieldNow()` to give other tasks a turn. Live borrows and explicit memory selections cannot cross suspension.
+An `async function` schedules a task when called from another async function. The caller owns a `Promise<T>` and can bind it, await it, cancel it with `cancel(task)`, or transfer it to the executor with `detach task;`. A standalone call requires `await save();`, `detach save();` or another explicit use of the promise. Detached tasks can finish after `main` returns. An await can stand alone or be the entire initializer, simple local assignment value or return value. The executor runs cooperatively on one OS thread. Use `await yieldNow()` to give other tasks a turn. Live borrows and explicit memory selections cannot cross suspension.
 
 Named and anonymous async functions can declare checked exceptions with `throws`. The resulting `Promise<T, ErrorType>` carries that contract to `await`, where the compiler requires a matching `catch` or `throws`. The call itself can be used without `await`. Cancelling or dropping a task releases its stored exception without raising it in the caller. An async `main` must catch every checked exception.
 

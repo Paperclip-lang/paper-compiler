@@ -238,6 +238,11 @@ function takeTask(item: i32, token: i32): i32 {
     return item;
 }
 
+export function detachedTask(token: i32): i32 {
+    requireAsync(token, "detach requires an async function");
+    return takeTask(expression(-1), token);
+}
+
 function spawnCall(token: i32): i32 {
     if (accept("(")) {
         const node = spawnCall(token);

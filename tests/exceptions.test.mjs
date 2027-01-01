@@ -101,7 +101,7 @@ test("ignored, cancelled and awaited task failures release the exception exactly
       throw new DroppedError(tag);
     }
     async function main(): void {
-      fail(99);
+      { const unused = fail(99); }
       {
         const ignored = fail(1);
         await yieldNow();
@@ -123,6 +123,76 @@ test("ignored, cancelled and awaited task failures release the exception exactly
   const result = paper("run", "-O2");
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "11\n1\n12\n2\n13\n20\nfailure\n3\ndone\n");
+});
+
+test("detach drains tasks after main and drops their checked errors and results", t => {
+  const paper = project(t, `
+    class DroppedError extends Exception {
+      drop(): void { print("dropped exception"); }
+    }
+    class Result {
+      drop(): void { print("dropped result"); }
+    }
+    async function report(): void {
+      await yieldNow();
+      print("reported");
+    }
+    async function save(): Result {
+      await yieldNow();
+      print("saved");
+      detach report();
+      return new Result();
+    }
+    async function fail(): void throws DroppedError {
+      await yieldNow();
+      throw new DroppedError("failure");
+    }
+    async function main(): void {
+      detach save();
+      const task = fail();
+      detach task;
+      print("main returned");
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "main returned\nsaved\ndropped result\ndropped exception\nreported\n");
+});
+
+test("detached tasks are cancelled on executor deadlock", t => {
+  const paper = project(t, `
+    class Resource { drop(): void { print("released"); } }
+    async function blocked(channel: Channel<i32>): void {
+      const owner = new Resource();
+      await channel.receive();
+    }
+    async function main(): void {
+      const channel = new Channel<i32>(1);
+      detach blocked(channel);
+    }
+  `);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /runtime error: async deadlock/);
+  assert.equal(result.stdout, "released\n");
+});
+
+test("rejects implicit task discard and checks ownership at detach", t => {
+  const cases = [
+    ["save();", /task result must be stored, awaited or explicitly detached/],
+    ["(save());", /task result must be stored, awaited or explicitly detached/],
+    ["detach 42;", /expected a task handle/],
+    ["const task = save(); detach task; detach task;", /moved|uninitialized/],
+  ];
+  for (const [body, diagnostic] of cases) {
+    const paper = project(t, `
+      async function save(): void {}
+      async function main(): void { ${body} }
+    `);
+    const result = paper("check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, diagnostic);
+  }
 });
 
 test("await checks declared errors for promises and callable values", t => {
@@ -225,11 +295,49 @@ test("catches inside memory scopes and copies exceptions before closing crossed 
   }
 });
 
-test("crossing a memory domain with an exception respects its export policy", t => {
-  const paper = project(t, `
+test("rejects escaping exceptions from a statically non-exportable domain", t => {
+  const cases = [
+    'throw new Fail("in the arena");',
+    'load();',
+    'JSON.get(JSON.parse("[]").value, "port");',
+  ];
+  for (const body of cases) {
+    const paper = project(t, `
+      import { JSON } from "std:json";
+      class Fail extends Exception {}
+      function load(): void throws Fail { throw new Fail("in the arena"); }
+      function main(): void {
+        const arena = new ArenaMemory((false));
+        try {
+          memory (arena) { ${body} }
+        } catch (error) {
+          print(error.message);
+        }
+      }
+    `);
+    const result = paper("check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /error: exception would leave a non-exportable memory domain; catch it inside that domain/);
+  }
+  const propagated = project(t, `
+    function load(): void throws Exception {
+      const domain = new TieredMemory(65536, false);
+      memory (domain) { throw new Exception("in the domain"); }
+    }
     function main(): void {
+      try { load(); } catch (error) { print(error.message); }
+    }
+  `);
+  const result = propagated("check");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /exception would leave a non-exportable memory domain/);
+});
+
+test("checks exception export at runtime when the manager flag is dynamic", t => {
+  const paper = project(t, `
+    function run(exportable: bool): void {
       try {
-        const arena = new ArenaMemory(false);
+        const arena = new ArenaMemory(exportable);
         memory (arena) {
           throw new Exception("in the arena");
         }
@@ -237,10 +345,14 @@ test("crossing a memory domain with an exception respects its export policy", t 
         print(error.message);
       }
     }
+    function main(): void {
+      run(true);
+      run(false);
+    }
   `);
   const result = paper("run");
   assert.equal(result.status, 1, result.stderr);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "in the arena\n");
   assert.match(result.stderr, /source memory domain forbids export/);
 });
 

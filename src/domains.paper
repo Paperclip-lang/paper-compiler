@@ -1,6 +1,7 @@
 import { word, store } from "./platform";
 import { tokenText, tokenError } from "./lexer";
-import { localType } from "./scope";
+import { localId, localType } from "./scope";
+import { size, state } from "./table";
 
 // Domain 0 is the calling function's ambient domain. A positive domain is a
 // manager's function-local identity, and -1 denotes a domain borrowed at runtime.
@@ -34,6 +35,16 @@ export function counterKind(token: i32): i32 {
 
 export function requireManager(row: i32, token: i32): void {
     if (row == 0 || !managerType(localType(row))) tokenError(token, "expected a local memory manager");
+}
+
+export function markNoExport(row: i32): void { store(8, row, 12, 1); }
+
+export function forbidsExport(domain: i32): bool {
+    if (domain <= 0) return false;
+    for (let row = size(8); row > state(7); row--) {
+        if (localId(row) == domain) return word(8, row, 12) != 0;
+    }
+    return false;
 }
 
 export function setLocalDomain(row: i32, domain: i32): void { store(8, row, 9, domain); }

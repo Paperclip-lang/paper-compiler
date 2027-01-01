@@ -20,4 +20,7 @@ async function main(): void {
     } catch (error: CheckFailed) {
         print(`Check failed: ${error.message}`);
     }
+
+    detach check("background source");
+    print("Main finished scheduling checks");
 }

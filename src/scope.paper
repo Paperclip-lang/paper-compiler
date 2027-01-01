@@ -100,6 +100,7 @@ export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i3
     store(8, row, 9, 0);
     store(8, row, 10, 0);
     store(8, row, 11, 0);
+    store(8, row, 12, 0);
     if (mutable) store(8, row, 2, 1);
     forgetFlow(id, token);
     return row;

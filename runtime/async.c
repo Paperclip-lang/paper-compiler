@@ -7,6 +7,7 @@
 
 struct Task {
     struct Task *previous, *next;
+    struct Task **detached_link, *detached_next;
     void *frame, *result;
     size_t result_size;
     Step step;
@@ -28,6 +29,7 @@ struct Channel {
 };
 
 static Task *first, *last;
+static Task *detached_tasks;
 static size_t queued, generation;
 static const char *closed_receive;
 static PaperExternalDriver *external_driver;
@@ -138,6 +140,10 @@ void paper_task_set_error_slot(Task *task, void **slot, Drop drop_error) {
 void paper_task_drop(Task *task) {
     if (!task) return;
     unlink_task(task);
+    if (task->detached_link) {
+        *task->detached_link = task->detached_next;
+        if (task->detached_next) task->detached_next->detached_link = task->detached_link;
+    }
     if (!task->done) {
         generation++;
         release_driver(task);
@@ -147,6 +153,18 @@ void paper_task_drop(Task *task) {
     else if (task->drop_result) task->drop_result(task->result);
     free(task->frame);
     free(task);
+}
+
+void paper_task_detach(Task *task) {
+    if (task->done) {
+        paper_task_drop(task);
+        return;
+    }
+    task->detached_link = &detached_tasks;
+    task->detached_next = detached_tasks;
+    if (detached_tasks) detached_tasks->detached_link = &task->detached_next;
+    detached_tasks = task;
+    generation++;
 }
 
 int paper_task_take_checked(Task **owner, void *result, void **error) {
@@ -204,7 +222,7 @@ int paper_task_run(Task *root, void *result, const char *site) {
     size_t idle = 0;
     size_t steps = 0;
     // Poll in FIFO order. Retrying a blocked task does not count as progress.
-    while (!root->done && !closed_receive && first) {
+    while ((!root->done || detached_tasks) && !closed_receive && first) {
         if (idle >= queued) {
             if (!wait_for_progress()) break;
             idle = 0;
@@ -220,14 +238,16 @@ int paper_task_run(Task *root, void *result, const char *site) {
         if (status == 1) {
             task->done = 1;
             release_driver(task);
+            if (task->detached_link) paper_task_drop(task);
         }
         else enqueue(task);
         idle = status || generation != before ? 0 : idle + 1;
     }
-    if (!root->done) {
+    if (!root->done || detached_tasks || closed_receive) {
         if (closed_receive) fprintf(stderr, "%s: runtime error: receive on a closed, empty channel\n", closed_receive);
         else fprintf(stderr, "%s: runtime error: async deadlock\n", site);
         paper_task_drop(root);
+        while (detached_tasks) paper_task_drop(detached_tasks);
         return 1;
     }
     paper_task_take(&root, result);

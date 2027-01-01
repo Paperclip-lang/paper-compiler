@@ -13,7 +13,7 @@ import { jsonEnabled, jsonRecord, jsonFieldName, jsonSymbol, jsonCanThrow } from
 import { emitJsonShapes } from "./json_emit";
 import { threadScaffold, emitJoin, emitShared, emitAtomic } from "./sync_emit";
 import { inAsyncBody, emitChannel, awaitResult, asyncDropCallback, asyncScaffold, asyncMain } from "./async_emit";
-import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain } from "./domains";
+import { domainsEnabled, ambientDomain, managerType, managerCode, localDomain, forbidsExport } from "./domains";
 import { word, store, output, outputByte, outputNumber, outputUnsigned, outputPath, selectSection, fileCount,
          exceptionTraces, startDiagnostic, endDiagnostic } from "./platform";
 import { size, state } from "./table";
@@ -162,6 +162,9 @@ export function exceptionSite(token: i32): void {
 function transferException(prefix: string, id: i32, destination: i32, ty: i32, token: i32): void {
     const source = ambientDomain();
     if (source == destination) return;
+    if (forbidsExport(source)) {
+        tokenError(token, "exception would leave a non-exportable memory domain; catch it inside that domain");
+    }
     // Copy before C unwinds the source scope, which may own the manager.
     effectFlow(memoryEffect(0, effectDomain(destination)), token);
     effectFlow(memoryEffect(1, effectDomain(source)), token);

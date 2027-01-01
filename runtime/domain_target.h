@@ -102,5 +102,16 @@ static inline void P_write(P_place place, const void *value, uint64_t size, P_si
 }
 
 #define P_READ(type, place, site) ({ type p_read; P_read(place, &p_read, sizeof(p_read), (site)); p_read; })
+#define P_TAKE_PLACE(type, place, site) ({ \
+    P_place p_place = (place); \
+    type p_value, p_empty = {0}; \
+    P_read(p_place, &p_value, sizeof(p_value), (site)); \
+    P_write(p_place, &p_empty, sizeof(p_empty), (site)); \
+    p_value; \
+})
+
+static inline void P_array_bounds(__int128 first, __int128 end, uint64_t length, P_site site) {
+    if (first < 0 || end < first || end > length) P_panic(site, "invalid array slice range");
+}
 
 #endif

@@ -1,0 +1,23 @@
+function main(): void {
+    const numbers = [1, 2, 3, 4];
+    const prefix = [...numbers[0:3]];
+    const [first, ...later] = prefix;
+    print(first);
+    print(later.length);
+
+    const names: string[] = ["Linux", "Windows"];
+    const snapshot = [copy ...names, "macOS"];
+    const targets = [move ...names];
+    const [primary, ...secondary] = move targets;
+    print(primary);
+    print(secondary[0]);
+    print(snapshot[2]);
+
+    const report = { task: "compile", files: 3, ok: true };
+    const keys = Object.keys(report);
+    print(keys[0]);
+    const summary = { copy ...report, cached: false };
+    const { task: label, ...details } = move summary;
+    print(label);
+    print(details.files);
+}

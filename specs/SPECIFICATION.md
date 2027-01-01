@@ -315,6 +315,8 @@ Generic substitutions preserve ownership, effects, domain relationships, resourc
 
 Implemented since v0.3.0. An object literal such as `{ task: "compile", files: 3, ok: true }` creates an owned Object with fixed field names and inferred types. Field names are identifiers. Initializers evaluate in written order, and Objects with the same field names and types have the same inferred type regardless of field order. An existing managed value used to initialize a field must be transferred with `move` or duplicated with `copy`.
 
+`Object.keys(value)` evaluates a fixed-shape Object once and returns a new `string[]` of its field names, sorted by identifier bytes. This order is independent of literal field order and does not change initializer evaluation order.
+
 When the expected type is `JsonValue`, object and array literals construct JSON directly and can include mixed arrays and JSON `null`. `JSON.stringify` also accepts supported Paper scalars, structs, Objects and arrays and produces compact JSON. Import `JSON` and `JsonValue` from `std:json` or `std`. See the [JSON example](../examples/json.paper) for parsing and serialization.
 
 Development. A context that expects a concrete class can use `JSON.parse(text)` directly. The compiler selects an accessible static overload named `from` with exactly one `JsonValue` parameter and the expected class as its result. The factory receives the successfully parsed value under the normal parameter ownership rules. Its inferred effects and checked exceptions apply at the call site. Invalid JSON throws `JsonError` before the factory runs. The ordinary `JsonParseResult` form reports syntax errors as values.
@@ -404,6 +406,29 @@ A function call can supply all type arguments explicitly or infer them from its 
 `T extends Name` accepts a named class or interface as a bound. The concrete type must be that class, derive from it, or conform nominally to that interface, including inherited conformance. The compiler checks the bound before compiling a new specialization. Functions and class methods are checked for each concrete substitution. Fields and calls retain the ordinary rules for visibility, moves, copies, checked exceptions and effects. An owning parameter of type `T` consumes the argument according to the concrete type. When `T` is a promise, its owner must still await, cancel, detach or transfer it under the usual rules.
 
 Type arguments are specialized at compile time. The compiler reuses the same instantiation for repeated uses of the same declaration with the same concrete arguments. The [generics example](../examples/generics.paper) demonstrates an interface bound.
+
+### 3.7 Array slices, spread and destructuring
+
+`values[start:end]` copies the half-open element range of a fixed or dynamic array into an owned `T[]` in the active memory domain. Omitted endpoints default to zero and the source length. Bounds are checked. Negative endpoints, reversed ranges and endpoints past the source length cause a runtime diagnostic. The source and endpoints are evaluated once, from left to right.
+
+An array literal with spread has a dynamic array result. Its ordinary and spread elements must have one common type. A fixed-shape Object literal can spread other fixed-shape Objects. Field names remain known statically, and duplicate fields are a compile-time error. Spread operands are evaluated once, in source order. The ownership rules are as follows.
+
+- `...value` uses ordinary value copies for copyable elements or fields.
+- `copy ...value` uses the normal copy operation for managed elements or fields. Copies allocate in the active memory domain and enforce domain export rules. Directly spreading a slice can copy its range into the result in one pass.
+- `move ...value` consumes an owning dynamic array or Object and transfers its managed contents. For a fixed array of copyable values it follows ordinary value-copy semantics. The operand of a move spread must be a whole array or Object. The usual memory-domain rules apply to transfers.
+
+```ts
+const numbers = [1, 2, 3, 4];
+const [first, ...rest] = [...numbers[:3]];
+
+const report = { task: "compile", files: 3, ok: true };
+const summary = { copy ...report, cached: false };
+const { task: label, ...details } = move summary;
+```
+
+`const` and `let` accept flat array and Object binding patterns. An Object entry `field: name` renames the local binding, and a final `...name` collects the unselected fields or remaining elements into a new owned value. Array patterns require enough source elements for their positional entries. Unknown Object fields are compile-time errors. Nested patterns, defaults and assignment patterns are reserved for later work.
+
+The right-hand side is evaluated once. An owned source, including `move source`, `copy source` or an owned temporary, transfers selected managed contents into the new bindings. A borrowed source yields ordinary copies of copyable parts and checked borrows of managed parts. Collecting managed contents into a rest binding requires an owned source. Unselected managed contents of an owned source are released with the source. A task array supports whole-array `move ...tasks` into another task array, which assumes the obligation to consume its tasks. Slices and destructuring bindings apply to ordinary arrays. The [decomposition example](../examples/decomposition.paper) shows the implemented forms.
 
 ## 4. Ownership, access and lifetime
 
@@ -519,7 +544,7 @@ function main(): void {
 - If a local manager is constructed with a literal `false` export flag, the compiler rejects a throw or throwing call with any exception path out of that domain. A matching catch in the same domain discharges that path. When the export policy is determined at runtime, the export check runs before the copy and a denial is a runtime error.
 - A synchronous throwing function must be called directly. Constructors, `pure` functions, thread functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause.
 
-Arguments to `new Class(...)` are evaluated left to right before the instance is allocated. If an argument throws, earlier owned arguments are dropped and the exception propagates normally. This applies to explicit constructors and positional class initialization. Object literal fields use the same evaluation and cleanup rules. For a throwing expression that initializes an element of a managed array literal, bind its result before the literal.
+Arguments to `new Class(...)` are evaluated left to right before the instance is allocated. If an argument throws, earlier owned arguments are dropped and the exception propagates normally. This applies to explicit constructors and positional class initialization. Object literal fields and ordinary array literals containing a spread use the same evaluation and cleanup rules. In other managed array literals a throwing element initializer must be evaluated before the literal.
 
 ### 5.2 Exception stack traces
 

@@ -204,7 +204,8 @@ function scanToken(file: i32, start: i32): i32 {
         p = quoted(file, p, c);
     } else if (punctuation(c)) {
         p++;
-        if ((c == 61 && next == 62) || (next == 61 && (c == 33 || c == 37 || c == 42 || c == 43 || c == 45 ||
+        if (c == 46 && next == 46 && sourceByte(file, p + 1) == 46) p += 2;
+        else if ((c == 61 && next == 62) || (next == 61 && (c == 33 || c == 37 || c == 42 || c == 43 || c == 45 ||
                             c == 47 || c == 60 || c == 61 || c == 62)) ||
             (c == next && (c == 38 || c == 43 || c == 45 || c == 124))) {
             p++;

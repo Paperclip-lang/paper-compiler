@@ -23,8 +23,8 @@ import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, cont
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, promiseThrows, taskOwner, taskArrayType, taskArraysEnabled, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow, requireTaskConsumed } from "./ownership";
-import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall } from "./expressions";
-import { objectType } from "./symbols";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall, rangeEnd, spreadMode } from "./expressions";
+import { objectType, fieldName } from "./symbols";
 import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
 
@@ -345,7 +345,12 @@ function collectTemporaries(node: i32): void {
         if (nodeA(node) != 0) collectTemporaries(nodeA(node));
         if (nodeB(node) != 0) collectTemporaries(nodeB(node));
     }
-    if (kind == 6 || kind == 8 || kind == 28 || kind == 54) collectTemporaries(nodeA(node));
+    if (kind == 6 || kind == 8 || kind == 28 || kind == 54 || kind == 58 || kind == 60 || kind == 61) collectTemporaries(nodeA(node));
+    if (kind == 56 || kind == 57) {
+        collectTemporaries(nodeA(node));
+        if (nodeB(node) != 0) collectTemporaries(nodeB(node));
+        if (rangeEnd(node) != 0) collectTemporaries(rangeEnd(node));
+    }
     if (kind == 7) {
         collectTemporaries(nodeA(node));
         collectTemporaries(nodeB(node));
@@ -368,7 +373,7 @@ function collectTemporaries(node: i32): void {
         collectTemporaries(base);
         if (kind == 11 || kind == 22) collectTemporaries(nodeB(node));
     }
-    if (kind == 13 || kind == 20) {
+    if (kind == 13 || kind == 20 || kind == 55) {
         for (let item = nodeA(node); item != 0; item = nodeNext(item)) collectTemporaries(item);
     }
 }
@@ -1724,6 +1729,9 @@ function domainRead(node: i32): void {
 }
 
 function expressionEffect(node: i32, kind: i32, ty: i32, token: i32): void {
+    if (kind == 55 || kind == 57 || kind == 61) effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
+    if (kind == 56 || kind == 57 || kind == 58 || kind == 61) effectFlow(memoryEffect(1, 2), token);
+    if (kind == 60) effectFlow(memoryEffect(2, 2), token);
     if (kind == 4 || kind == 20 || (kind == 13 && aggregateKind(ty) == 4) || ((kind == 39 || kind == 41) && managed(ty))) {
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), token);
     }
@@ -1829,10 +1837,13 @@ function emitTaskArray(node: i32): void {
     cSite(token);
     output(");");
     for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
-        output("P_task_array_push(");
+        const spread = nodeKind(item) == 56;
+        if (spread) output("P_task_array_extend(");
+        else output("P_task_array_push(");
         variable("p_tasks", node);
         output(",");
-        emitExpr(item);
+        if (spread) emitExpr(nodeA(item));
+        else emitExpr(item);
         output(",");
         cSite(nodeToken(item));
         output(");");
@@ -1886,6 +1897,215 @@ function emitTaskAll(node: i32): void {
     else output(",P_async_drop_error,");
     runtimeSite(nodeToken(node));
     output(")");
+}
+
+function spreadInput(node: i32): void {
+    const source = nodeA(node);
+    const ty = nodeType(source);
+    cType(ty);
+    output(" ");
+    variable("p_spread", node);
+    if (ownsExpr(source)) cleanupAttribute(ty);
+    output("=");
+    emitExpr(source);
+    output(";");
+    if (ownsExpr(source)) dropFlow(ty, 0, nodeToken(node));
+}
+
+function spreadDomain(node: i32): void {
+    if (!managed(nodeType(nodeA(node)))) return;
+    if (spreadMode(node) >= 2) output("paper_domain_require(");
+    else output("paper_domain_export(");
+    variable("p_spread", node);
+    output(",");
+    emitHome(ambientDomain());
+    output(",P_location(");
+    cSite(nodeToken(node));
+    output("));");
+}
+
+function sequenceResult(node: i32, count: i32): void {
+    const ty = nodeType(node);
+    cType(ty);
+    output(" ");
+    variable("p_agg", node);
+    cleanupAttribute(ty);
+    output("=paper_sequence_new(");
+    emitHome(ambientDomain());
+    output(",");
+    outputNumber(count);
+    output(",sizeof(");
+    cType(element(ty));
+    output("),P_location(");
+    cSite(nodeToken(node));
+    output("));");
+}
+
+function takeSequenceResult(node: i32): void {
+    variable("P_take", nodeType(node));
+    output("(&");
+    variable("p_agg", node);
+    output(");})");
+}
+
+function sequenceSpan(part: i32, destination: i32): void {
+    const source = nodeA(part);
+    const ty = nodeType(source);
+    const inner = element(ty);
+    const dynamic = aggregateKind(ty) == 4;
+    const mode = spreadMode(part);
+    const token = nodeToken(part);
+    const stagedBeforeSpan = word(0, 20, 9);
+    output("{");
+    spreadInput(part);
+    if (ownsExpr(source)) stageArgumentOwner(source);
+    const loan = startBorrow(rootOf(source), token, 0);
+    output("uint64_t p_length=");
+    if (dynamic) {
+        variable("p_spread", part);
+        output("->length");
+    } else outputNumber(length(ty));
+    output(";__int128 p_first=");
+    if (nodeB(part) == 0) output("0");
+    else emitExpr(nodeB(part));
+    output(";__int128 p_end=");
+    if (rangeEnd(part) != 0) emitExpr(rangeEnd(part));
+    else output("p_length");
+    output(";P_array_bounds(p_first,p_end,p_length,");
+    cSite(token);
+    output(");");
+    keepFlow(loan, token);
+    if (mode == 3) writeSlot(rootOf(source), token);
+    spreadDomain(part);
+    output("for(uint64_t p_i=(uint64_t)p_first;p_i<(uint64_t)p_end;p_i++){");
+    cType(inner);
+    output(" p_cell");
+    if (dynamic) {
+        output(";P_place p_cell_place=P_sequence_place(");
+        variable("p_spread", part);
+        output(",p_i,sizeof(p_cell),false,");
+        cSite(token);
+        output(");P_read(p_cell_place,&p_cell,sizeof(p_cell),");
+        cSite(token);
+        output(");");
+    } else {
+        output("=");
+        variable("p_spread", part);
+        output(".items[p_i];");
+    }
+    if (managed(inner) && mode >= 2) {
+        cType(inner);
+        output(" p_empty={0};P_write(p_cell_place,&p_empty,sizeof(p_empty),");
+        cSite(token);
+        output(");");
+    }
+    variable("P_push", nodeType(destination));
+    output("(");
+    variable("p_agg", destination);
+    output(",");
+    if (managed(inner) && mode < 2) {
+        variable("P_copy", inner);
+        output("(p_cell,");
+        emitHome(ambientDomain());
+        output(",");
+        cSite(token);
+        output(")");
+    } else output("p_cell");
+    output(",");
+    cSite(token);
+    output(");}}");
+    store(0, 20, 9, stagedBeforeSpan);
+}
+
+function emitArrayComposition(node: i32): void {
+    const stagedBeforeArray = word(0, 20, 9);
+    output("({");
+    sequenceResult(node, 0);
+    stageArgumentOwner(node);
+    if (nodeKind(node) == 57) sequenceSpan(node, node);
+    else {
+        for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+            if (nodeKind(item) == 56) {
+                expressionEffect(item, 56, nodeType(item), nodeToken(item));
+                sequenceSpan(item, node);
+                continue;
+            }
+            variable("P_push", nodeType(node));
+            output("(");
+            variable("p_agg", node);
+            output(",");
+            emitExpr(item);
+            output(",");
+            cSite(nodeToken(item));
+            output(");");
+        }
+    }
+    store(0, 20, 9, stagedBeforeArray);
+    takeSequenceResult(node);
+}
+
+function objectSpreadField(node: i32): void {
+    const group = nodeA(node);
+    const ty = nodeType(node);
+    const transfer = managed(ty) && spreadMode(group) >= 2;
+    const copyField = managed(ty) && !transfer;
+    if (transfer) {
+        variable("P_take", ty);
+        output("(&");
+    } else if (copyField) {
+        variable("P_copy", ty);
+        output("(");
+    }
+    variable("p_spread", group);
+    output("->");
+    cClassField(nodeType(group), nodeB(node));
+    if (copyField) {
+        output(",");
+        emitHome(ambientDomain());
+        output(",");
+        cSite(nodeToken(node));
+    }
+    if (transfer || copyField) output(")");
+}
+
+function keyBefore(a: i32, b: i32): bool {
+    const left = tokenEnd(a) - tokenStart(a);
+    const right = tokenEnd(b) - tokenStart(b);
+    for (let i = 0; i < left && i < right; i++) {
+        if (tokenByte(a, i) != tokenByte(b, i)) return tokenByte(a, i) < tokenByte(b, i);
+    }
+    return left < right;
+}
+
+function emitObjectKeys(node: i32): void {
+    const source = nodeA(node);
+    const count = length(nodeType(source));
+    const token = nodeToken(node);
+    output("({");
+    spreadInput(node);
+    sequenceResult(node, count);
+    let previous = 0;
+    for (let i = 0; i < count; i++) {
+        let next = 0;
+        for (let index = 0; index < count; index++) {
+            const key = fieldName(fieldAt(nodeType(source), index));
+            if ((previous == 0 || keyBefore(previous, key)) && (next == 0 || keyBefore(key, next))) next = key;
+        }
+        variable("P_push", nodeType(node));
+        output("(");
+        variable("p_agg", node);
+        output(",P_TEXT(\"");
+        outputToken(next);
+        output("\",");
+        emitHome(ambientDomain());
+        output(",");
+        cSite(token);
+        output("),");
+        cSite(token);
+        output(");");
+        previous = next;
+    }
+    takeSequenceResult(node);
 }
 
 export function emitExpr(node: i32): void {
@@ -1986,6 +2206,21 @@ export function emitExpr(node: i32): void {
         slotName(row);
         output(")");
     } else if (kind == 54) emitTaskAll(node);
+    else if (kind == 55 && taskArrayType(ty)) emitTaskArray(node);
+    else if (kind == 55 || kind == 57) emitArrayComposition(node);
+    else if (kind == 59) objectSpreadField(node);
+    else if (kind == 60) {
+        const place = nodeA(node);
+        writeSlot(rootOf(place), token);
+        output("P_TAKE_PLACE(");
+        cType(ty);
+        output(",");
+        domainPlace(place, false);
+        output(",");
+        cSite(token);
+        output(")");
+    }
+    else if (kind == 61) emitObjectKeys(node);
     else if (kind == 22 && taskArrayType(nodeType(nodeA(node)))) emitTaskPush(node);
     else if (kind == 13 && taskArrayType(ty)) emitTaskArray(node);
     else if (kind == 22) {
@@ -2030,6 +2265,14 @@ export function emitExpr(node: i32): void {
         output("({");
         if (kind == 20) {
             for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+                if (nodeKind(item) == 58) {
+                    expressionEffect(item, 58, nodeType(item), nodeToken(item));
+                    spreadInput(item);
+                    if (ownsExpr(nodeA(item))) stageArgumentOwner(nodeA(item));
+                    if (spreadMode(item) == 3) writeSlot(rootOf(nodeA(item)), nodeToken(item));
+                    spreadDomain(item);
+                    continue;
+                }
                 const ownedField = exceptionBase() != 0 && managed(nodeType(item));
                 cType(nodeType(item));
                 output(" ");
@@ -2075,6 +2318,7 @@ export function emitExpr(node: i32): void {
         } else output("={0};");
         if (aggregate == 3) setClassTag("p_agg", node, ty, ty);
         for (let item = nodeA(node); item != 0; item = nodeNext(item)) {
+            if (nodeKind(item) == 58) continue;
             if (aggregate == 4) {
                 variable("P_push", ty);
                 output("(");

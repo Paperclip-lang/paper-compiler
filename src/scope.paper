@@ -53,7 +53,7 @@ export function findLocal(token: i32): i32 {
     let row = size(8);
     while (row > state(7)) {
         const current = localName(row);
-        if (current == 0 && tokenText(token, "this")) return row;
+        if (current == 0 && !hiddenLocal(row) && tokenText(token, "this")) return row;
         if (current != 0 && sameToken(token, current)) return row;
         row--;
     }
@@ -70,7 +70,7 @@ export function resolveLocal(token: i32): i32 {
     if (floor == 0) return 0;
     for (let outer = state(7); outer >= floor; outer--) {
         const current = localName(outer);
-        if ((current == 0 && tokenText(token, "this")) || (current != 0 && sameToken(token, current))) {
+        if ((current == 0 && !hiddenLocal(outer) && tokenText(token, "this")) || (current != 0 && sameToken(token, current))) {
             const ty = localType(outer);
             if (managerType(ty) || handleType(ty) || scopedClosure(ty) || guardMode(outer) != 0) {
                 tokenError(token, "cannot capture a memory manager, handle, lock guard or scoped closure");
@@ -101,8 +101,17 @@ export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i3
     store(8, row, 10, 0);
     store(8, row, 11, 0);
     store(8, row, 12, 0);
+    store(8, row, 13, 0);
     if (mutable) store(8, row, 2, 1);
     forgetFlow(id, token);
+    return row;
+}
+
+export function hiddenLocal(row: i32): bool { return row > 0 && word(8, row, 13) != 0; }
+
+export function declareHiddenLocal(token: i32, ty: i32, floor: i32): i32 {
+    const row = declareLocal(0, ty, false, floor);
+    store(8, row, 13, token);
     return row;
 }
 

@@ -6,7 +6,7 @@ import { memoryEffect } from "./effects";
 import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain, markNoExport } from "./domains";
 import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
-import { tokenError, tokenText, tokenKind } from "./lexer";
+import { tokenError, tokenText, tokenKind, sameToken } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced } from "./cursor";
 import { contractMethod, scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
@@ -19,6 +19,9 @@ import { emitThrow } from "./emitter";
 import { detachedTask } from "./expressions";
 import { promiseType, promiseThrows, taskOwner, taskArrayType } from "./symbols";
 import { genericArguments, selectGenericArguments, functionGenericArguments } from "./symbols";
+import { objectType } from "./symbols";
+import { declareHiddenLocal } from "./scope";
+import { ordinaryArray, patternLocal, patternIndex, patternProjection, slicedArray, remainingObject } from "./expressions";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -40,6 +43,10 @@ function dropScope(floor: i32): void {
 }
 
 function binding(mutable: bool, canAwait: bool): void {
+    if (at("[") || at("{")) {
+        patternBinding(mutable, canAwait);
+        return;
+    }
     const token = name();
     const parent = beginStatement(2, token);
     let ty = -1;
@@ -60,9 +67,16 @@ function binding(mutable: bool, canAwait: bool): void {
     } else if (!mutable || ty < 0) {
         tokenError(token, "declaration requires an initializer or a typed let");
     }
+    bindValue(token, ty, init, mutable, false);
+    endStatement(parent);
+}
+
+function bindValue(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool): i32 {
     if (ty == 0) tokenError(token, "cannot store a void result");
     if (scopedClosure(ty) && mutable) tokenError(token, "a scoped closure requires a const binding");
-    const row = declareLocal(token, ty, mutable, state(6));
+    let row = 0;
+    if (hidden) row = declareHiddenLocal(token, ty, state(6));
+    else row = declareLocal(token, ty, mutable, state(6));
     let owned = managerType(ty);
     if (owned && nodeKind(init) == 23) {
         const policy = nodeB(init);
@@ -115,7 +129,73 @@ function binding(mutable: bool, canAwait: bool): void {
     recordIrLocal(row);
     statementData(init, localId(row), 0);
     statementFlow(2, localId(row), init, token);
-    endStatement(parent);
+    return row;
+}
+
+function patternBinding(mutable: bool, canAwait: bool): void {
+    const token = next();
+    const array = tokenText(token, "[");
+    let end = "}";
+    if (array) end = "]";
+    const keys: i32[] = [];
+    const names: i32[] = [];
+    let rest = 0;
+    while (!at(end)) {
+        if (accept("...")) {
+            rest = name();
+            break;
+        }
+        const key = name();
+        let bindingName = key;
+        if (!array) {
+            for (let i: usize = 0; i < keys.length; i++) {
+                if (sameToken(keys[i], key)) tokenError(key, "duplicate field in destructuring pattern");
+            }
+            if (accept(":")) bindingName = name();
+        }
+        keys.push(key);
+        names.push(bindingName);
+        if (!accept(",")) break;
+    }
+    need(end);
+    need("=");
+    const initial = rightHand(-1, canAwait);
+    const ty = nodeType(initial);
+    if (array && !ordinaryArray(ty)) tokenError(token, "array destructuring requires an ordinary array");
+    if (!array && !objectType(ty)) tokenError(token, "object destructuring requires a fixed-shape Object");
+    if (array && aggregateKind(ty) == 2 && keys.length > length(ty) as usize) {
+        tokenError(token, "array destructuring pattern is longer than its source");
+    }
+    const initialStatement = beginStatement(2, token);
+    const source = bindValue(token, ty, initial, false, true);
+    endStatement(initialStatement);
+    output(";\n");
+    const take = owner(source);
+    for (let i: usize = 0; i < names.length; i++) {
+        const bindingName = names[i];
+        let item = i as i32;
+        if (!array) {
+            item = findField(ty, keys[i]);
+            if (item == 0) tokenError(keys[i], "unknown field in destructuring pattern");
+        }
+        const parent = beginStatement(2, bindingName);
+        const value = patternProjection(patternLocal(source, token), item, bindingName, array, take);
+        bindValue(bindingName, nodeType(value), value, mutable, false);
+        endStatement(parent);
+        output(";\n");
+    }
+    if (rest != 0) {
+        const parent = beginStatement(2, rest);
+        let mode = 0;
+        if (take) mode = 3;
+        let value = 0;
+        if (array) {
+            if (!take && managed(element(ty))) tokenError(rest, "managed array rest requires copy or move on the source");
+            value = slicedArray(patternLocal(source, token), patternIndex(keys.length as i32, rest), 0, rest, mode);
+        } else value = remainingObject(patternLocal(source, token), keys, rest, mode);
+        bindValue(rest, nodeType(value), value, mutable, false);
+        endStatement(parent);
+    }
 }
 
 function simple(allowBinding: bool, canAwait: bool): bool {

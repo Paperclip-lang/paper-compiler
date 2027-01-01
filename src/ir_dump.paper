@@ -11,7 +11,7 @@ import { callable, closureType, firstCapture, nextCapture, captureMode, captureT
          asyncCallable, callableThrows, promiseThrows, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
-import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr, virtualCall } from "./expressions";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, atomicReplacement, ownsExpr, virtualCall, rangeEnd, spreadMode } from "./expressions";
 import { jsonRecord, jsonFieldName } from "./json";
 import { managerType, managerCode } from "./domains";
 import { hasEffect, orderedEffect, outputEffect } from "./effects";
@@ -331,6 +331,13 @@ function expressionKind(kind: i32): string {
     if (kind == 52) return "bytes";
     if (kind == 53) return "stream";
     if (kind == 54) return "promise.all";
+    if (kind == 55) return "array.compose";
+    if (kind == 56) return "array.spread";
+    if (kind == 57) return "array.slice";
+    if (kind == 58) return "object.spread";
+    if (kind == 59) return "object.spread.field";
+    if (kind == 60) return "projection.take";
+    if (kind == 61) return "object.keys";
     return "json";
 }
 
@@ -404,7 +411,17 @@ function expression(node: i32): void {
         output(",\"async\":");
         jsonBool(a < 0);
         nodeList("args", b, false);
-    } else if (kind == 13 || kind == 20) nodeList("items", a, true);
+    } else if (kind == 13 || kind == 20 || kind == 55) nodeList("items", a, kind != 55);
+    else if (kind == 56 || kind == 57 || kind == 58) {
+        optionalId("source", a);
+        optionalId("start", b);
+        if (kind != 58) optionalId("end", rangeEnd(node));
+        output(",\"mode\":");
+        outputNumber(spreadMode(node));
+    } else if (kind == 59) {
+        optionalId("source", a);
+        optionalId("field", b);
+    }
     else if (kind == 10 || kind == 11 || kind == 12 || kind == 22) {
         optionalId("base", a);
         if (kind == 10) optionalId("field", b);
@@ -430,7 +447,7 @@ function expression(node: i32): void {
         optionalId("value", b);
         optionalId("replacement", atomicReplacement(node));
     } else if (kind == 6 || kind == 8 || kind == 19 || kind == 21 || kind == 27 || kind == 28 ||
-               kind == 29 || kind == 35 || kind == 37 || kind == 54) optionalId("value", a);
+               kind == 29 || kind == 35 || kind == 37 || kind == 54 || kind == 60 || kind == 61) optionalId("value", a);
     else if ((kind == 1 || kind == 2) && a != 0) output(",\"negative\":true");
     else if (kind == 40) {
         output(",\"value\":");
@@ -481,12 +498,15 @@ function dumpLocal(id: i32): void {
     outputNumber(id);
     output(",\"name\":");
     const token = word(22, id, 0);
-    if (token == 0) output("\"this\"");
+    const hidden = word(22, id, 8);
+    if (hidden != 0) output("\"<pattern source>\"");
+    else if (token == 0) output("\"this\"");
     else quotedToken(token);
     output(",\"type\":");
     dumpType(word(22, id, 1));
     output(",\"at\":");
-    location(token);
+    if (hidden != 0) location(hidden);
+    else location(token);
     optionalId("capture", word(22, id, 7));
     output(",\"mutable\":");
     jsonBool(word(22, id, 2) != 0);

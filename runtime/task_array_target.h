@@ -24,6 +24,12 @@ static inline void P_task_array_drop(PaperTaskArray *array) {
     free(array);
 }
 
+static inline void P_task_array_extend(PaperTaskArray *result, PaperTaskArray *input, P_site site) {
+    for (uint64_t i = 0; i < input->length; i++) P_task_array_push(result, input->items[i], site);
+    input->length = 0;
+    P_task_array_drop(input);
+}
+
 static inline PaperTaskArray *P_take_task_array(PaperTaskArray **slot) {
     PaperTaskArray *array = *slot;
     *slot = NULL;

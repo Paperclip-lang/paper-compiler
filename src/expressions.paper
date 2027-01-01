@@ -19,7 +19,7 @@ import { baseClass, baseDistance, fieldAt, methodReceiver, firstConstructor, con
          arity, findFunction, findExtension, functionName, functionResult, libraryName, integer, signedInt, numeric, managed, parameterConsumes,
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType, taskOwner, taskArrayType, promiseAssignable, mergePromises } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
-import { objectShape, objectType, firstOverride } from "./symbols";
+import { objectShape, objectType, firstOverride, fieldName } from "./symbols";
 import { findGeneric, genericKind, genericFile, genericSignature, genericParameterIndex, genericParameterCount,
          classTemplate, classTypeArgument, readGenericArguments, specializeFunction, specializeClass, instantiatedParameterType } from "./symbols";
 
@@ -32,6 +32,8 @@ export function nodeA(node: i32): i32 { return word(9, node, 3); }
 export function nodeB(node: i32): i32 { return word(9, node, 4); }
 export function nodeNext(node: i32): i32 { return word(9, node, 6); }
 export function nodeField(node: i32): i32 { return word(9, node, 7); }
+export function rangeEnd(node: i32): i32 { return word(9, node, 11); }
+export function spreadMode(node: i32): i32 { return word(9, node, 14); }
 export function virtualCall(node: i32): bool {
     const fn = nodeA(node);
     return nodeKind(node) == 9 && fn > 0 && firstOverride(fn) != 0 &&
@@ -55,7 +57,7 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
     const kind = nodeKind(node);
-    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53 || kind == 54;
+    return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53 || kind == 54 || kind == 55 || kind == 57 || kind == 60 || kind == 61;
 }
 
 export function rootOf(node: i32): i32 {
@@ -565,6 +567,183 @@ function aggregate(token: i32, ty: i32, isArray: bool): i32 {
     return make(13, ty, token, head, 0);
 }
 
+function spreadAt(token: i32): bool {
+    let first = token;
+    if (tokenText(token, "copy") || tokenText(token, "move")) first++;
+    return tokenText(first, "...");
+}
+
+function spreadOperator(): i32 {
+    let mode = 0;
+    if (accept("copy")) mode = 1;
+    else if (accept("move")) mode = 2;
+    need("...");
+    return mode;
+}
+
+function spreadSource(token: i32, mode: i32): i32 {
+    let source = expression(-1);
+    if (mode == 2) {
+        if (nodeKind(source) == 57) tokenError(token, "move spread requires a whole array");
+        if (!managed(nodeType(source)) && !linearHandle(nodeType(source))) return source;
+        if (nodeKind(source) == 5 && (managed(nodeType(source)) || taskArrayType(nodeType(source)))) {
+            source = make(21, nodeType(source), token, source, 0);
+        }
+        requireOwned(source);
+        requireDomain(source, ambientDomain());
+    }
+    return source;
+}
+
+function containsSpread(): bool {
+    let depth = 0;
+    for (let token = cursor(); tokenKind(token) != 5; token++) {
+        if (depth == 0 && (tokenText(token, "]") || tokenText(token, ";"))) return false;
+        if (depth == 0 && spreadAt(token)) return true;
+        if (tokenText(token, "[") || tokenText(token, "(") || tokenText(token, "{")) depth++;
+        if (tokenText(token, "]") || tokenText(token, ")") || tokenText(token, "}")) depth--;
+    }
+    return false;
+}
+
+export function ordinaryArray(ty: i32): bool { return aggregateKind(ty) == 2 || aggregateKind(ty) == 4; }
+
+function arraySpread(token: i32, hint: i32): i32 {
+    if (hint >= 0 && aggregateKind(hint) != 4 && !taskArrayType(hint)) {
+        tokenError(token, "array spread requires a dynamic array result");
+    }
+    enableDomains();
+    let itemType = -1;
+    if (hint >= 0) itemType = element(hint);
+    let head = 0;
+    let tail = 0;
+    while (!at("]")) {
+        const origin = cursor();
+        let item = 0;
+        let actual = -1;
+        if (spreadAt(origin)) {
+            const mode = spreadOperator();
+            const source = spreadSource(origin, mode);
+            const sourceType = nodeType(source);
+            if (!ordinaryArray(sourceType) && !taskArrayType(sourceType)) tokenError(origin, "spread requires an array");
+            if (taskArrayType(sourceType) && mode != 2) tokenError(origin, "task arrays require move ...");
+            actual = element(sourceType);
+            if (mode == 0 && managed(actual)) tokenError(origin, "managed elements require copy ... or move ...");
+            let first = 0;
+            let end = 0;
+            let input = source;
+            if (nodeKind(source) == 57) {
+                first = nodeB(source);
+                end = rangeEnd(source);
+                input = nodeA(source);
+            }
+            item = make(56, actual, origin, input, first);
+            store(9, item, 11, end);
+            store(9, item, 14, mode);
+        } else {
+            item = contextualJsonParse(parse(1, itemType), itemType);
+            actual = nodeType(item);
+            if (actual == 0 || (handleType(actual) && !promiseType(actual)) || managerType(actual) || scopedClosure(actual)) {
+                tokenError(origin, "invalid spread array element type");
+            }
+            if (promiseType(actual) || managed(actual)) {
+                requireOwned(item);
+                requireDomain(item, ambientDomain());
+            }
+        }
+        if (itemType < 0) itemType = actual;
+        if (promiseType(itemType) && promiseType(actual)) {
+            if (hint < 0) itemType = mergePromises(itemType, actual, origin);
+            else if (!promiseAssignable(actual, itemType)) tokenError(origin, "task does not match the array's result and exception types");
+        } else if (itemType != actual) tokenError(origin, "array spread has an incompatible element type");
+        if (tail == 0) head = item;
+        else store(9, tail, 6, item);
+        tail = item;
+        if (!accept(",")) break;
+    }
+    need("]");
+    return make(55, arrayType(itemType, -1, token), token, head, 0);
+}
+
+export function slicedArray(source: i32, first: i32, end: i32, token: i32, mode: i32): i32 {
+    enableDomains();
+    const node = make(57, arrayType(element(nodeType(source)), -1, token), token, source, first);
+    store(9, node, 11, end);
+    store(9, node, 14, mode);
+    return node;
+}
+
+function objectEntry(hint: i32, names: i32[], types: i32[], key: i32, ty: i32, token: i32): void {
+    for (let i: usize = 0; i < names.length; i++) {
+        if (sameToken(names[i], key)) tokenError(token, "duplicate field initializer");
+    }
+    if (objectType(hint)) {
+        const field = findField(hint, key);
+        if (field == 0) tokenError(token, "unknown field");
+        if (fieldType(field) != ty) tokenError(token, "spread field has an incompatible type");
+    }
+    names.push(key);
+    types.push(ty);
+}
+
+function objectFields(group: i32, hint: i32, names: i32[], types: i32[], exclude: i32[]): i32 {
+    const sourceType = nodeType(nodeA(group));
+    const token = nodeToken(group);
+    let tail = group;
+    for (let i = 0; i < length(sourceType); i++) {
+        const field = fieldAt(sourceType, i);
+        const key = fieldName(field);
+        let omitted = false;
+        for (let index: usize = 0; index < exclude.length; index++) {
+            if (sameToken(exclude[index], key)) omitted = true;
+        }
+        if (omitted) continue;
+        const ty = fieldType(field);
+        if (managed(ty) && spreadMode(group) == 0) tokenError(token, "managed fields require copy ... or move ...");
+        objectEntry(hint, names, types, key, ty, token);
+        const item = make(59, ty, token, group, field);
+        store(9, tail, 6, item);
+        tail = item;
+    }
+    return tail;
+}
+
+function finishObject(token: i32, hint: i32, names: i32[], types: i32[], head: i32, ordered: bool): i32 {
+    let ty = hint;
+    if (!objectType(hint)) ty = objectShape(token, names, types, ordered);
+    if (length(ty) != names.length as i32) tokenError(token, "aggregate initializer is missing elements");
+    let index: usize = 0;
+    for (let item = head; item != 0; item = nodeNext(item)) {
+        if (nodeKind(item) == 58) continue;
+        store(9, item, 7, findField(ty, names[index]));
+        index++;
+    }
+    return make(20, ty, token, head, 0);
+}
+
+export function remainingObject(source: i32, selected: i32[], token: i32, mode: i32): i32 {
+    enableDomains();
+    const names: i32[] = [];
+    const types: i32[] = [];
+    const group = make(58, nodeType(source), token, source, 0);
+    store(9, group, 14, mode);
+    objectFields(group, -1, names, types, selected);
+    return finishObject(token, -1, names, types, group, false);
+}
+
+export function patternLocal(row: i32, token: i32): i32 { return make(5, localType(row), token, row, 0); }
+export function patternIndex(index: i32, token: i32): i32 { return make(40, 11, token, index, 0); }
+export function patternProjection(base: i32, item: i32, token: i32, isArray: bool, take: bool): i32 {
+    let part = 0;
+    if (isArray) part = make(11, element(nodeType(base)), token, base, patternIndex(item, token));
+    else part = make(10, fieldType(item), token, base, item);
+    if (take && managed(nodeType(part))) {
+        enableDomains();
+        return make(60, nodeType(part), token, part, 0);
+    }
+    return part;
+}
+
 function jsonLiteral(token: i32, value: i32): i32 {
     requireJsonShape(nodeType(value), nodeToken(value));
     return make(39, jsonValueType(), token, 11, value);
@@ -578,11 +757,23 @@ function objectLiteral(token: i32, hint: i32): i32 {
     const types: i32[] = [];
     let head = 0;
     let tail = 0;
+    const omit: i32[] = [];
     while (!at("}")) {
-        const key = name();
-        for (let i: usize = 0; i < names.length; i++) {
-            if (sameToken(names[i], key)) tokenError(key, "duplicate field initializer");
+        if (spreadAt(cursor())) {
+            const origin = cursor();
+            if (json) tokenError(origin, "Object spread requires a fixed-shape Object");
+            const mode = spreadOperator();
+            const source = spreadSource(origin, mode);
+            if (!objectType(nodeType(source))) tokenError(origin, "Object spread requires a fixed-shape Object");
+            const group = make(58, nodeType(source), origin, source, 0);
+            store(9, group, 14, mode);
+            if (tail == 0) head = group;
+            else store(9, tail, 6, group);
+            tail = objectFields(group, hint, names, types, omit);
+            if (!accept(",")) break;
+            continue;
         }
+        const key = name();
         let expected = hint;
         if (known) {
             const field = findField(hint, key);
@@ -605,23 +796,14 @@ function objectLiteral(token: i32, hint: i32): i32 {
             requireOwned(item);
             requireDomain(item, ambientDomain());
         }
-        names.push(key);
-        types.push(ty);
+        objectEntry(hint, names, types, key, ty, key);
         if (tail == 0) head = item;
         else store(9, tail, 6, item);
         tail = item;
         if (!accept(",")) break;
     }
     need("}");
-    let ty = hint;
-    if (!known) ty = objectShape(token, names, types, json);
-    if (known && length(ty) != names.length as i32) tokenError(token, "aggregate initializer is missing elements");
-    let index: usize = 0;
-    for (let item = head; item != 0; item = nodeNext(item)) {
-        store(9, item, 7, findField(ty, names[index]));
-        index++;
-    }
-    const literal = make(20, ty, token, head, 0);
+    const literal = finishObject(token, hint, names, types, head, json);
     if (json) return jsonLiteral(token, literal);
     return literal;
 }
@@ -1719,6 +1901,7 @@ function primary(hint: i32): i32 {
     const json = jsonValueType() != 0 && hint == jsonValueType();
     if (tokenText(token, "[")) {
         if (json) return jsonArray(token, hint);
+        if (containsSpread()) return arraySpread(token, hint);
         return aggregate(token, hint, true);
     }
     if (tokenText(token, "{")) {
@@ -1732,6 +1915,17 @@ function primary(hint: i32): i32 {
         if (at("=>")) return functionLiteral(token, hint, true, true, false, false);
         const row = resolveLocal(token);
         if (row == 0) {
+            if (tokenText(token, "Object") && at(".") && tokenText(cursor() + 1, "keys") &&
+                findType(currentFile(), token) == 0 && findGeneric(currentFile(), token) == 0) {
+                need(".");
+                need("keys");
+                need("(");
+                const source = expression(-1);
+                need(")");
+                if (!objectType(nodeType(source))) tokenError(token, "Object.keys requires a fixed-shape Object");
+                enableDomains();
+                return make(61, arrayType(14, -1, token), token, source, 0);
+            }
             const space = standardNamespace(currentFile(), token);
             if (space >= 900) return ioCall(space - 900, token, 0);
             if (space >= 800) return bytesCall(space - 800, token);
@@ -2226,14 +2420,15 @@ function prefix(hint: i32): i32 {
             }
         } else {
             let index = 0;
-            if (ty == 14 && at(":")) index = make(40, 11, token, 0, 0);
+            if ((ty == 14 || ordinaryArray(ty)) && at(":")) index = make(40, 11, token, 0, 0);
             else index = expression(-1);
             if (!integer(nodeType(index))) tokenError(token, "array index must be an integer");
-            if (ty == 14 && accept(":")) {
+            if ((ty == 14 || ordinaryArray(ty)) && accept(":")) {
                 let end = 0;
                 if (!at("]")) end = stringIndex();
                 need("]");
-                value = stringCall(token, 6, 14, value, index, end);
+                if (ty == 14) value = stringCall(token, 6, 14, value, index, end);
+                else value = slicedArray(value, index, end, token, 1);
                 continue;
             }
             need("]");

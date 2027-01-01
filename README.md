@@ -124,6 +124,10 @@ Use an anonymous `function (x: i32): i32 { return x + 1; }` or an arrow `(x: i32
 
 Named Paper functions and classes support type parameters. Call `box<i32>(42)` to select a specialization explicitly, or use `box(42)` and `new Box(42)` to infer the type from the inputs. A constraint such as `T extends Label` or `T extends Described` requires the argument type to inherit the class or implement the interface. Each specialization uses ordinary Paper ownership and effect checks. See the [generics example](examples/generics.paper).
 
+### Decomposition
+
+Array slices use half-open ranges. `[...values[0:3]]` builds an owned array from the first three elements. Use `copy ...values` or `move ...values` to spread managed elements or Object fields. Bind parts with `const [first, ...rest] = values` or `const { label: name, ...details } = move record`. `Object.keys(record)` returns a sorted `string[]` of the fixed field names. See the [decomposition example](examples/decomposition.paper).
+
 ### Strings
 
 Single and double quotes both produce a `string`. Both support escapes such as `\n`, `\x41`, `\u0041` and `\u{1F642}`. A backslash followed by a line break continues a quoted literal on the next line.

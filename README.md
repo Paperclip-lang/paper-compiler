@@ -130,6 +130,8 @@ Named Paper functions and classes support type parameters. Call `box<i32>(42)` t
 
 Array slices use half-open ranges. `[...values[0:3]]` builds an owned array from the first three elements. Use `copy ...values` or `move ...values` to spread managed elements or Object fields. Bind parts with `const [first, ...rest] = values` or `const { label: name, ...details } = move record`. `Object.keys(record)` returns a sorted `string[]` of the fixed field names. See the [decomposition example](examples/decomposition.paper).
 
+`for (const value of values)` visits array elements, borrowing managed values. `for (const key in source)` visits array indices or sorted Object keys. String iteration follows UTF-8 byte indexing. See the [collection loop example](examples/collection-loops.paper).
+
 Dynamic arrays support `push(value)`, `unshift(value)`, and `insert(index, value)` for insertion. `pop()`, `shift()`, and `removeAt(index)` remove and return the last, first, or indexed element, transferring ownership when needed. Empty removals and invalid indexes produce a runtime bounds diagnostic. [Array mutation example](examples/array-mutations.paper)
 
 ### Strings

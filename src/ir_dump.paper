@@ -6,7 +6,7 @@ import { childRecord, childFieldName, childStreamRecord } from "./child_process"
 import { fsRecord, fsFieldName } from "./fs";
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
 import { size } from "./table";
-import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, outputToken } from "./lexer";
+import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, tokenText, outputToken } from "./lexer";
 import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
          asyncCallable, callableThrows, promiseThrows, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
@@ -441,6 +441,7 @@ function expression(node: i32): void {
         else if (kind == 11) optionalId("index", b);
         else if (kind == 22) optionalId("value", b);
     } else if (kind == 7) {
+        if (tokenText(token, "in") || tokenText(token, "of")) output(",\"op\":\"<\"");
         optionalId("left", a);
         optionalId("right", b);
     } else if (kind == 23) {
@@ -485,7 +486,15 @@ function statement(row: i32): void {
         optionalId("value", b);
         output(",\"op\":");
         quotedToken(word(21, row, 7));
-    } else if (kind >= 5 && kind <= 7) optionalId("test", a);
+    } else if (kind >= 5 && kind <= 7) {
+        optionalId("test", a);
+        const op = word(21, row, 7);
+        if (kind == 7 && op != 0) {
+            output(",\"iteration\":");
+            quotedToken(op);
+            optionalId("index", b);
+        }
+    }
     else if (kind == 12 || kind == 13) {
         optionalId("handle", a);
         optionalId("local", b);

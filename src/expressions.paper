@@ -877,6 +877,22 @@ export function remainingObject(source: i32, selected: i32[], token: i32, mode: 
 
 export function patternLocal(row: i32, token: i32): i32 { return make(5, localType(row), token, row, 0); }
 export function patternIndex(index: i32, token: i32): i32 { return make(40, 11, token, index, 0); }
+export function collectionLength(source: i32, token: i32): i32 { return make(12, 11, token, source, 0); }
+export function iterationTest(index: i32, bound: i32, token: i32): i32 { return make(7, 1, token, index, bound); }
+
+export function collectionItem(source: i32, index: i32, token: i32): i32 {
+    const ty = nodeType(source);
+    if (ty == 14) return make(11, 6, token, source, index);
+    if (!ordinaryArray(ty)) tokenError(token, "cannot index this value");
+    return make(11, element(ty), token, source, index);
+}
+
+export function objectKeys(source: i32, token: i32): i32 {
+    if (!objectType(nodeType(source))) tokenError(token, "Object.keys requires a fixed-shape Object");
+    enableDomains();
+    return make(61, arrayType(14, -1, token), token, source, 0);
+}
+
 export function patternProjection(base: i32, item: i32, token: i32, isArray: bool, take: bool): i32 {
     let part = 0;
     if (isArray) part = make(11, element(nodeType(base)), token, base, patternIndex(item, token));
@@ -2068,9 +2084,7 @@ function primary(hint: i32): i32 {
                 need("(");
                 const source = expression(-1);
                 need(")");
-                if (!objectType(nodeType(source))) tokenError(token, "Object.keys requires a fixed-shape Object");
-                enableDomains();
-                return make(61, arrayType(14, -1, token), token, source, 0);
+                return objectKeys(source, token);
             }
             const space = standardNamespace(currentFile(), token);
             if (space >= 900) return ioCall(space - 900, token, 0);
@@ -2689,12 +2703,7 @@ function prefix(hint: i32): i32 {
                 continue;
             }
             need("]");
-            let itemType = 6;
-            if (ty != 14) {
-                if (aggregateKind(ty) != 2 && aggregateKind(ty) != 4) tokenError(token, "cannot index this value");
-                itemType = element(ty);
-            }
-            value = make(11, itemType, token, value, index);
+            value = collectionItem(value, index, token);
         }
     }
     return value;

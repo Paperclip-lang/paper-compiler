@@ -21,7 +21,8 @@ import { promiseType, promiseThrows, taskOwner, taskArrayType } from "./symbols"
 import { genericArguments, selectGenericArguments, functionGenericArguments } from "./symbols";
 import { objectType } from "./symbols";
 import { declareHiddenLocal } from "./scope";
-import { ordinaryArray, patternLocal, patternIndex, patternProjection, slicedArray, remainingObject } from "./expressions";
+import { ordinaryArray, patternLocal, patternIndex, patternProjection, slicedArray, remainingObject,
+         objectKeys, collectionLength, collectionItem, iterationTest, requireType } from "./expressions";
 import { propertyTarget, assignProperty } from "./expressions";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
@@ -504,7 +505,109 @@ function loopBody(breakTo: i32, continueTo: i32, stepLabel: i32): void {
     store(0, 8, 2, priorContinueFloor);
 }
 
+function iterationHeader(open: i32): bool {
+    if (!tokenText(open + 1, "const") && !tokenText(open + 1, "let")) return false;
+    if (tokenKind(open + 2) != 1) return false;
+    const token = open + 3;
+    if (tokenText(token, ":")) {
+        let depth = 0;
+        // Skip contextual keywords used as type names in classic for headers.
+        for (let part = token + 1; tokenKind(part) != 5; part++) {
+            if (depth == 0 && (tokenText(part, "=") || tokenText(part, ";") || tokenText(part, ")"))) return false;
+            if (part > token + 1 && depth == 0 && !tokenText(part - 1, "=>") &&
+                (tokenText(part, "in") || tokenText(part, "of")) &&
+                !tokenText(part + 1, "=") && !tokenText(part + 1, ";")) return true;
+            if (tokenText(part, "<") || tokenText(part, "(") || tokenText(part, "[")) depth++;
+            if (tokenText(part, ">") || tokenText(part, ")") || tokenText(part, "]")) depth--;
+        }
+        return false;
+    }
+    return tokenText(token, "in") || tokenText(token, "of");
+}
+
+function iterationLocal(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool): i32 {
+    const parent = beginStatement(2, token);
+    const row = bindValue(token, ty, init, mutable, hidden);
+    endStatement(parent);
+    output(";\n");
+    return row;
+}
+
+function collectionLoop(token: i32): void {
+    const parent = beginStatement(7, token);
+    const locals = size(8);
+    const oldFloor = state(6);
+    setState(6, locals);
+    need("(");
+    const mutable = tokenText(next(), "let");
+    const binding = name();
+    let annotation = -1;
+    if (accept(":") && !accept("auto")) annotation = readType(false);
+    const op = next();
+    const keys = tokenText(op, "in");
+    let source = rightHand(-1, inAsyncBody());
+    need(")");
+    const ty = nodeType(source);
+    const object = keys && objectType(ty);
+    if (!object && !ordinaryArray(ty) && ty != 14) {
+        if (keys) tokenError(op, "for in requires an array, string or fixed-shape Object");
+        tokenError(op, "for of requires an array or string");
+    }
+    output("{\n");
+    // Stage the iterable before creating the binding. For index iteration
+    // only the initial length is needed, so no array loan survives the header.
+    if (keys && awaited(source)) {
+        const row = iterationLocal(token, ty, source, false, true);
+        source = patternLocal(row, token);
+    }
+    if (object) source = objectKeys(source, op);
+    const items = !keys || object;
+    let collection = 0;
+    let bound = 0;
+    if (items) {
+        const row = iterationLocal(token, nodeType(source), source, false, true);
+        collection = patternLocal(row, token);
+        bound = collectionLength(collection, op);
+    } else {
+        const row = iterationLocal(token, 11, collectionLength(source, op), false, true);
+        bound = patternLocal(row, token);
+    }
+    const index = iterationLocal(token, 11, patternIndex(0, token), false, true);
+    const test = iterationTest(patternLocal(index, op), bound, op);
+    const testBlock = flowBlock();
+    const bodyBlock = flowBlock();
+    const endBlock = flowBlock();
+    flowJump(testBlock);
+    selectFlow(testBlock);
+    output("for(;");
+    fullExpr(test, false);
+    output(";++");
+    slotName(index);
+    output("){\n");
+    statementData(test, localId(index), op);
+    flowCondition(test);
+    flowBranch(bodyBlock, endBlock);
+    selectFlow(bodyBlock);
+    let value = patternLocal(index, binding);
+    if (items) value = collectionItem(collection, value, binding);
+    requireType(value, annotation);
+    iterationLocal(binding, nodeType(value), value, mutable, false);
+    loopBody(endBlock, testBlock, 0);
+    flowJump(testBlock);
+    selectFlow(endBlock);
+    output("}\n");
+    dropScope(locals);
+    output("}\n");
+    resize(8, locals);
+    setState(6, oldFloor);
+    endStatement(parent);
+}
+
 function forLoop(token: i32): void {
+    if (iterationHeader(cursor())) {
+        collectionLoop(token);
+        return;
+    }
     const parent = beginStatement(7, token);
     const locals = size(8);
     const oldFloor = state(6);

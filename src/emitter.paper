@@ -1534,7 +1534,8 @@ function binary(node: i32): void {
         output(")");
     } else {
         variable("p_left", node);
-        cOperator(op);
+        if (tokenText(op, "in") || tokenText(op, "of")) output("<");
+        else cOperator(op);
         variable("p_right", node);
     }
     output(";})");

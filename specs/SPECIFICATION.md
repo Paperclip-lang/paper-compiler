@@ -402,6 +402,18 @@ Empty removals and invalid indexes are bounds errors with a source-located runti
 - `text.split(separator)` returns an owned `string[]`. A nonempty separator matches literal UTF-8 bytes from left to right with nonoverlapping matches. Empty fields are preserved, including at the ends. An empty separator splits by Unicode scalar value and gives an empty array for empty input.
 - Operands and receivers are borrowed. New strings and split arrays are allocated in the active domain. Producing text in another domain requires permission to export the source text. Comparisons and reading a split separator only borrow their inputs.
 
+#### Collection iteration
+
+The forms `for (const item of collection)` and `for (const key in collection)` evaluate the collection expression once before the first iteration. Use `const` or `let` with a single identifier and an optional type annotation. The binding is local to the loop body. `break` exits the loop and `continue` advances to the next item.
+
+| Collection | `for … of` | `for … in` |
+|---|---|---|
+| Fixed or dynamic array of ordinary values | Elements in index order | Zero-based `usize` indices |
+| `string` | UTF-8 bytes as `u8` | Zero-based byte offsets as `usize` |
+| Fixed-shape `Object` | — | Sorted keys as `string`, in the same order as `Object.keys` |
+
+Array and string index iteration snapshots the length at entry. Later changes to an array's length do not change the emitted index range. Value iteration keeps the source available across iterations. A copyable element is bound by value, and a managed element is borrowed read-only. Use `copy item` to retain an independent managed value. The ordinary borrow checker applies to source mutation and suspension. An owned temporary used for value iteration is dropped when control leaves the loop. See the [collection loop example](../examples/collection-loops.paper).
+
 ### 3.5 Quoted strings and templates
 
 Implemented since v0.5.0. Single and double quotes both produce a `string` and use the same escape rules. The other quote can appear unescaped. Escapes include `\n`, `\x41`, `\u0041` and `\u{1F642}`. A backslash followed by a line break continues a quoted literal without adding a newline. Legacy octal and decimal escapes are rejected.

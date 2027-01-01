@@ -1,0 +1,17 @@
+function main(): void {
+    const values: i32[] = [10, 20, 30];
+    for (const index in values) {
+        print(`values[${index}] = ${values[index]}`);
+    }
+
+    let total = 0;
+    for (const value of values) {
+        total += value;
+    }
+    print(total);
+
+    const settings = { port: 8080, host: "localhost" };
+    for (const key in settings) {
+        print(key);
+    }
+}

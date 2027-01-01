@@ -1,0 +1,123 @@
+name: Verify Paper 0.12.0 on Apple Silicon
+
+on:
+  push:
+    branches: [ci/verify-paper-0120-apple]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: Build macos-arm64
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - target: arm64-apple-darwin
+            platform: macos-arm64
+    defaults:
+      run:
+        shell: bash
+        working-directory: paper-compiler
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 00aa949bc1e0a0699be9caea3a8c252aeb4ba30b
+          path: paper-compiler
+          persist-credentials: false
+      - name: Check out the native runner
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/paperclip-paper
+          ref: 5fe489d2e9a1c2ab7ee1dc2adc70351e9ed82cde
+          path: paperclip-paper
+          sparse-checkout: runner
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap-c
+          github-token: ${{ github.token }}
+          run-id: 53174919129
+          path: ${{ runner.temp }}/paper-seed
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 libssl-dev pkg-config
+          echo "PAPER_CLANG=/usr/bin/clang-18" >> "$GITHUB_ENV"
+      - name: Locate macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          prefix="$(brew --prefix openssl@3)"
+          test -f "$prefix/lib/libssl.a"
+          echo "PAPER_CLANG=$(xcrun --find clang)" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          echo "PAPER_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
+      - name: Bootstrap and package the native compiler
+        env:
+          TARGET: ${{ matrix.target }}
+          PAPER_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+        run: |
+          node bootstrap.mjs --target "$TARGET" --seed-c "$RUNNER_TEMP/paper-seed/stage2.c"
+          node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
+          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs tests/exceptions.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs tests/checked-callbacks.test.mjs tests/classes.test.mjs
+      - name: Verify the native archive without Node.js
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir "$RUNNER_TEMP/paper-install" "$RUNNER_TEMP/no-node"
+          printf '%s\n' '#!/bin/sh' 'exit 99' > "$RUNNER_TEMP/no-node/node"
+          chmod +x "$RUNNER_TEMP/no-node/node"
+          ln -s node "$RUNNER_TEMP/no-node/nodejs"
+          export PATH="$RUNNER_TEMP/no-node:$PATH"
+          tar -xzf "build/release/paper-$PLATFORM.tar.gz" -C "$RUNNER_TEMP/paper-install"
+          install="$RUNNER_TEMP/paper-install/paper-$PLATFORM"
+          test -z "$(find "$install" -type f -name '*.mjs' -print -quit)"
+          printf '%s\n' 'function main(): void { print("native Paper"); }' > "$RUNNER_TEMP/hello.paper"
+          test "$("$install/bin/paper" --version)" = "Paper $(cat "$install/VERSION")"
+          "$install/bin/paper" check "$RUNNER_TEMP/hello.paper"
+          test "$("$install/bin/paper" run "$RUNNER_TEMP/hello.paper")" = 'native Paper'
+          "$install/bin/paper" run "$install/examples/exceptions.paper" | grep -F '  at validatePort ('
+          test "$("$install/bin/paper" run "$install/examples/exceptions.paper" --no-stack-trace)" = 'server.json (port 70000): Port must be between 1 and 65535'
+          "$install/bin/paper" build "$install/examples/network/http-client.paper" -o "$RUNNER_TEMP/http-client"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper-${{ matrix.platform }}
+          path: paper-compiler/build/release/paper-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - name: Check out Paperclip
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/paperclip
+          ref: c1d8ffed9909da357aac92044e343bef7f7605af
+          path: paperclip
+          persist-credentials: false
+      - name: Check out the Paperclip CLI dependency
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/utils-cli
+          ref: cdfcb3b0fc21441921a1c0e6df025dccb06deea1
+          path: paperclip/paper_modules/@utils/cli
+          persist-credentials: false
+      - name: Build Paperclip for first-time installation
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir "$RUNNER_TEMP/paperclip-package"
+          cli="$RUNNER_TEMP/paperclip-package/paperclip"
+          "$RUNNER_TEMP/paper-install/paper-$PLATFORM/bin/paper" build ../paperclip/src/main.paper -O2 -o "$cli"
+          "$cli" --help
+          cp ../paperclip/LICENSE "$RUNNER_TEMP/paperclip-package/"
+          tar -czf "build/release/paperclip-$PLATFORM.tar.gz" -C "$RUNNER_TEMP/paperclip-package" paperclip LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paperclip-${{ matrix.platform }}
+          path: paper-compiler/build/release/paperclip-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error

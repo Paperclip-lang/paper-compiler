@@ -703,7 +703,7 @@ test("rejects escaping, uncovered, and wrongly typed exceptions", t => {
     [prefix + "function main(): void { try { fail(); } catch (e: i32) {} }", /catch requires an Exception/],
     [prefix + "function ignored(): void { fail(); } function main(): void {}", /must be caught or declared/],
     [prefix + "function a(): void throws i32 { fail(); } function main(): void {}", /throws requires an Exception/],
-    [prefix + "function main(): void { const call = fail; }", /must be called directly/],
+    [prefix + "function main(): void { const call = fail; call(); }", /must be caught or declared/],
   ]) {
     const result = project(t, source)("check");
     assert.equal(result.status, 1, result.stderr);

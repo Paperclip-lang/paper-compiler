@@ -63,6 +63,8 @@ Run [`examples/exceptions.paper`](examples/exceptions.paper) to see a custom exc
 
 Synchronous Paper functions can use `try`, `catch` and `throw`. A function lists exceptions it can propagate after its result type, such as `throws ConfigException, NetworkException`. Every checked exception must match an enclosing catch or the function's `throws` declaration. The entry function must catch all exceptions. A catch with no type annotation catches `Exception` and its subclasses.
 
+Synchronous callbacks can carry checked exceptions. A generic parameter used in `scoped (T) => U throws E` and the enclosing function's `throws E` forwards the callback's checked errors to the call site. Copying a class with `drop()` requires its own read-only `clone()` method returning an owned instance of that class.
+
 ```typescript
 class ConfigException extends Exception {
     path: string;
@@ -158,6 +160,8 @@ A template tag is a callable value. Its first parameter is a `string[]` containi
 
 Opt into library methods with `import extension { decorate as wrap } from "./text_tools";`. A call to `text.wrap(prefix)` passes `text` as the first argument of the exported function. Extension methods are resolved from imports in the current module. The [string extension example](examples/string-extension/main.paper) can be run with `./bin/paper run examples/string-extension/main.paper`.
 
+Use `import extension * from "./text_tools";` to import all eligible extension methods from a module under their exported names. The wildcard also works with generic extensions and keeps the imports local to the current module.
+
 Exported generic functions can also be imported as extensions. For `map<T, U>(values: T[], transform: (T) => U)`, a call such as `values.map(x => x * 2)` infers `T` from the receiver and `U` from the callback. See the [generic extension example](examples/generic-extension/main.paper).
 
 ### Memory domains
@@ -166,7 +170,7 @@ Bind `new HeapMemory()`, `new ArenaMemory()`, `new OpaqueMemory()` or `new Tiere
 
 Owned values stay within one domain. Each manager instance has its own identity. The compiler rejects cross-domain ownership transfers when it knows both domains, and the runtime checks transfers into borrowed objects. Deep `copy` uses the destination's domain, including field and array assignments and calls to `push`. `return copy` uses the caller's domain. Borrows and scalar reads can cross domains.
 
-The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`, `memoryEvictions`, `memoryReadBytes`, `memoryWriteBytes` and `memoryBudget`. Run the reference example with `./bin/paper run ../paper-lang/examples/domains.paper -O2`. Native builds link the memory runtime automatically. For manual LLVM bitcode linking, use `clang domains.bc runtime/memory.c -lm -o domains`. For generated C, also include `-I runtime`. The [memory ABI](runtime/memory.h) and implementation are vendored from `paper-lang` at `28c398f`.
+The counters are `memoryResident`, `memoryPeak`, `memoryLogical`, `memoryFaults`, `memoryEvictions`, `memoryReadBytes`, `memoryWriteBytes` and `memoryBudget`. Run the [memory domain example](examples/domains.paper) with `./bin/paper run examples/domains.paper -O2`. Native builds link the memory runtime automatically. For manual LLVM bitcode linking, use `clang domains.bc runtime/memory.c -lm -o domains`. For generated C, also include `-I runtime`. The [memory ABI](runtime/memory.h) and implementation are vendored from `paper-lang` at `28c398f`.
 
 ### Async functions and typed channels
 

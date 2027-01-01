@@ -10,7 +10,7 @@ import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
 import { inferFunction, discoverLiteral } from "./statements";
-import { firstThrown, callableThrows, promiseThrows, nextThrown, thrownType } from "./symbols";
+import { firstThrown, callableThrows, promiseThrows, nextThrown, thrownType, inferredErrorArgument } from "./symbols";
 import { word, store } from "./platform";
 import { append, size, state } from "./table";
 import { tokenKind, tokenText, tokenError, sameToken } from "./lexer";
@@ -382,7 +382,13 @@ function inferTypePattern(template: i32, start: i32, end: i32, actual: i32, type
                 inferTypePattern(template, part, stop, callableInput(input), types, atToken);
                 part = stop + 1;
             }
-            inferTypePattern(template, close + 2, end, element(actual), types, atToken);
+            let resultEnd = end;
+            if (tokenText(end - 2, "throws")) {
+                resultEnd = end - 2;
+                const errorType = inferredErrorArgument(callableThrows(actual), end - 1);
+                inferTypePattern(template, end - 1, end, errorType, types, atToken);
+            }
+            inferTypePattern(template, close + 2, resultEnd, element(actual), types, atToken);
         }
         return;
     }
@@ -458,17 +464,22 @@ function inferredArgument(template: i32, start: i32, end: i32, types: i32[]): i3
     const bindings = patternBindings(template, start, end, types);
     let hint = -1;
     const priorLiteral = word(0, 21, 6);
+    const priorInference = word(0, 21, 7);
     if (bindings >= 0) hint = instantiatedParameterType(template, types, start, bindings == 1);
     else {
         let literal = cursor();
         if (tokenText(literal, "move")) literal++;
         if (startsFunctionLiteral(literal)) {
             hint = partialCallbackHint(template, start, end, types);
-            if (hint >= 0) store(0, 21, 6, literal);
+            if (hint >= 0) {
+                store(0, 21, 6, literal);
+                if (tokenText(end - 2, "throws")) store(0, 21, 7, literal);
+            }
         }
     }
     const item = parse(1, hint);
     store(0, 21, 6, priorLiteral);
+    store(0, 21, 7, priorInference);
     if (bindings < 0) inferTypePattern(template, start, end, nodeType(item), types, nodeToken(item));
     return item;
 }
@@ -1901,7 +1912,8 @@ function functionLiteral(token: i32, hint: i32, arrow: bool, single: bool, moves
     let fn = literalFunction(token);
     if (fn == 0) {
         if (arrow) seek(token);
-        fn = declareLiteral(token, hint, arrow, single, moves, asynchronous, word(0, 21, 6) == token);
+        fn = declareLiteral(token, hint, arrow, single, moves, asynchronous,
+                            word(0, 21, 6) == token, word(0, 21, 7) == token);
         discoverLiteral(fn);
     }
     seek(literalEnd(fn));

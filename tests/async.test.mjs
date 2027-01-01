@@ -32,7 +32,10 @@ function source(name, text) {
 }
 
 const job = `
-class Job { id: i32; drop(): void { print(this.id); } }
+class Job {
+  id: i32;
+  drop(): void { print(this.id); }
+}
 `;
 
 test("bounded FIFO transfers owned messages and preserves async frames at both optimization levels", () => {
@@ -187,7 +190,7 @@ test("resumes through loop branches, keeps frame scopes, and permits borrows end
 });
 
 test("copies managed payloads, drains retained endpoints, and checks runtime capacities", () => {
-  const path = source("typed-channel", job + `
+  const body = `
     async function send(ch: Channel<Job>, move value: Job): Promise<bool> {
       const first = await ch.send(copy value);
       const second = await ch.send(move value);
@@ -203,12 +206,14 @@ test("copies managed payloads, drains retained endpoints, and checks runtime cap
       if (ok) return 0;
       return 2;
     }
-  `);
+  `;
+  const path = source("typed-channel", job.replace("  id: i32;", "  id: i32; clone(): Job { return new Job(this.id); }") + body);
+  const referencePath = source("typed-channel-reference", job + body);
   for (const opt of ["-O0", "-O2"]) {
     const actual = paper("run", path, opt);
     assert.equal(actual.status, 0, actual.stderr);
     assert.equal(actual.stdout, "7\n7\n7\n7\n");
-    const expected = original("run", path, opt);
+    const expected = original("run", referencePath, opt);
     assert.equal(expected.status, 0, expected.stderr);
     assert.equal(actual.stdout, expected.stdout);
   }

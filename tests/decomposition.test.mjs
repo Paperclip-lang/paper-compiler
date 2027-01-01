@@ -142,7 +142,11 @@ test("move spread transfers task array obligations to the combined array", t => 
 test("decomposition cleans up on a checked failure and supports owned async bindings", t => {
   const paper = project(t, `
     class Fail extends Exception {}
-    class Resource { id: i32; drop(): void { print(this.id); } }
+    class Resource {
+      id: i32;
+      clone(): Resource { return new Resource(this.id); }
+      drop(): void { print(this.id); }
+    }
     function fail(): i32 throws Fail { throw new Fail("range"); }
     function source(): Resource[] { return [new Resource(10), new Resource(11)]; }
     async function fetch(): string[] { return ["owned", "value"]; }

@@ -164,12 +164,16 @@ test("matches reference effects on ownership, memory domains, channels and JSON 
       print(JSON.stringify(parsed.value));
     }
   `);
-  const examples = ["ownership", "domains", "pipeline"].map(name => join(reference, "examples", name + ".paper"));
-  for (const path of [...examples, totalJson]) {
+  const examples = ["ownership", "domains", "pipeline"].map(name => {
+    const expected = join(reference, "examples", name + ".paper");
+    const actual = name === "pipeline" ? expected : join(root, "examples", name + ".paper");
+    return [actual, expected];
+  });
+  for (const [path, original] of [...examples, [totalJson, totalJson]]) {
     const actual = dump(path, "mir");
-    const expected = dump(path, "mir", true);
-    for (const fn of actual.functions) {
-      assert.deepEqual(fn.effects, expected.functions.find(row => row.name === fn.name).effects, path + "/" + fn.name);
+    const expected = dump(original, "mir", true);
+    for (const fn of expected.functions) {
+      assert.deepEqual(actual.functions.find(row => row.name === fn.name).effects, fn.effects, path + "/" + fn.name);
     }
   }
 });

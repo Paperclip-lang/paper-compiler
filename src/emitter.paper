@@ -27,8 +27,10 @@ import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsE
 import { objectType, fieldName } from "./symbols";
 import { accessorKind, requireMethodAccess } from "./symbols";
 import { arrayMutationKind, arrayMutationValue } from "./expressions";
-import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType } from "./symbols";
+import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType,
+         callableThrows, inferThrows, addInferredThrow } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
+import { copyHook, hasDestructor, parameterExclusive, callableTarget, nextCallableTarget, errorSetType } from "./symbols";
 
 export function cType(ty: i32): void {
     if (ty == 0) output("void");
@@ -132,6 +134,10 @@ function catches(handler: i32, ty: i32): bool {
 
 export function checkThrow(ty: i32, token: i32): void {
     if (catches(word(0, 20, 3), ty) || allowsThrow(state(2), ty)) return;
+    if (inferThrows(state(2))) {
+        addInferredThrow(state(2), ty);
+        return;
+    }
     startDiagnostic(tokenFile(token), tokenStart(token));
     output("checked exception ");
     outputToken(aggregateName(ty));
@@ -174,6 +180,7 @@ function transferException(prefix: string, id: i32, destination: i32, ty: i32, t
     // Copy before C unwinds the source scope, which may own the manager.
     effectFlow(memoryEffect(0, effectDomain(destination)), token);
     effectFlow(memoryEffect(1, effectDomain(source)), token);
+    checkCopy(ty, effectDomain(destination), token);
     dropFlow(ty, 0, token);
     output("P_exception *p_exported=");
     variable("P_copy", exceptionBase());
@@ -410,9 +417,60 @@ function emitHome(domain: i32): void {
     }
 }
 
+function copyAccess(ty: i32, context: i32, token: i32, required: bool, visited: i32[], variants: i32[]): void {
+    if (!managed(ty)) return;
+    if (required) {
+        for (let i: usize = 0; i < visited.length; i++) {
+            if (visited[i] == ty) return;
+        }
+        visited.push(ty);
+    } else {
+        for (let i: usize = 0; i < variants.length; i++) {
+            if (variants[i] == ty) return;
+        }
+        variants.push(ty);
+    }
+    const kind = aggregateKind(ty);
+    if (kind == 3) {
+        if (exceptionSubtype(ty, exceptionBase())) {
+            for (let child = 15; child <= size(6) + 14; child++) {
+                if (baseClass(child) == ty) copyAccess(child, context, token, false, visited, variants);
+            }
+        }
+        const hook = copyHook(ty);
+        if (hook != 0) {
+            if (parameterExclusive(parameter(hook, 0))) {
+                if (required) tokenError(token, "clone must only borrow its source");
+                return;
+            }
+            callFlow(hook, context, token);
+            return;
+        }
+        if (hasDestructor(ty)) {
+            if (required) tokenError(token, "cannot copy a class with drop without its own public clone(): Class");
+            return;
+        }
+        for (let i = 0; i < length(ty); i++) copyAccess(fieldType(fieldAt(ty, i)), context, token, required, visited, variants);
+    } else if (kind == 4) copyAccess(element(ty), context, token, required, visited, variants);
+    else if (closureType(ty)) {
+        for (let fn = callableTarget(ty); fn != 0; fn = nextCallableTarget(ty, fn)) {
+            for (let capture = firstCapture(fn); capture != 0; capture = nextCapture(capture)) {
+                if (captureMode(capture) == 2) copyAccess(captureType(capture), context, token, false, visited, variants);
+            }
+        }
+    }
+}
+
+export function checkCopy(ty: i32, context: i32, token: i32): void {
+    const visited: i32[] = [];
+    const variants: i32[] = [];
+    copyAccess(ty, context, token, true, visited, variants);
+}
+
 function emitCopy(node: i32, domain: i32, home: string, id: i32): void {
     let context = effectDomain(domain);
     if (domain < 0) context = 2;
+    checkCopy(nodeType(node), context, nodeToken(node));
     effectFlow(memoryEffect(0, context), nodeToken(node));
     effectFlow(memoryEffect(1, 2), nodeToken(node));
     variable("P_copy", nodeType(node));
@@ -1181,8 +1239,17 @@ function cCall(node: i32): void {
     const setter = named && fn > 0 && accessorKind(fn) == 2;
     if (named && fn > 0 && accessorKind(fn) == 1) requireMethodAccess(fn, nodeToken(node));
     const guarded = exceptionBase() != 0 && (named || indirect);
-    const errors = firstThrown(fn);
-    const fallible = named && errors != 0 && !functionAsync(fn);
+    let errors = 0;
+    let fallible = false;
+    if (named) {
+        errors = firstThrown(fn);
+        fallible = errors != 0 && !functionAsync(fn);
+    }
+    if (indirect) {
+        const calleeType = nodeType(fn);
+        errors = callableThrows(calleeType);
+        fallible = errors != 0 && !asyncCallable(calleeType);
+    }
     if (fallible) {
         const token = nodeToken(node);
         checkThrowingContext(token);
@@ -1382,7 +1449,7 @@ function cCall(node: i32): void {
     output("(");
     if (closureType(signature)) {
         variable("p_callee", node);
-        if (args != 0 || domainsEnabled()) output(",");
+        if (args != 0 || domainsEnabled() || fallible) output(",");
     }
     if (spawns) {
         runtimeSite(nodeToken(node));
@@ -1608,6 +1675,7 @@ function staticSlot(node: i32): void {
 function readStatic(node: i32): void {
     const ty = nodeType(node);
     if (managed(ty)) {
+        checkCopy(ty, effectDomain(ambientDomain()), nodeToken(node));
         effectFlow(memoryEffect(0, effectDomain(ambientDomain())), nodeToken(node));
         effectFlow(memoryEffect(1, 2), nodeToken(node));
         variable("P_copy", ty);
@@ -2059,6 +2127,7 @@ function sequenceSpan(part: i32, destination: i32): void {
     const dynamic = aggregateKind(ty) == 4;
     const mode = spreadMode(part);
     const token = nodeToken(part);
+    if (mode < 2) checkCopy(inner, effectDomain(ambientDomain()), token);
     const stagedBeforeSpan = word(0, 20, 9);
     output("{");
     spreadInput(part);
@@ -2157,6 +2226,7 @@ function objectSpreadField(node: i32): void {
         variable("P_take", ty);
         output("(&");
     } else if (copyField) {
+        checkCopy(ty, effectDomain(ambientDomain()), nodeToken(node));
         variable("P_copy", ty);
         output("(");
     }
@@ -2700,6 +2770,7 @@ function alignSize(bytes: i64, alignment: i64): i64 {
 }
 
 function emitAggregate(ty: i32, origin: i32): void {
+    if (errorSetType(ty)) return;
     if (ty <= 14 || temporal(ty) || handleType(ty) || interfaceType(ty)) return;
     const row = ty - 14;
     const status = word(6, row, 7);
@@ -2791,6 +2862,7 @@ function emitAggregate(ty: i32, origin: i32): void {
         const result = element(ty);
         const first = callableParameters(ty);
         const asynchronous = asyncCallable(ty);
+        const fallible = !asynchronous && callableThrows(ty) != 0;
         if (!asynchronous) emitAggregate(result, token);
         for (let param = first; param != 0; param = callableNext(param)) {
             emitAggregate(callableInput(param), token);
@@ -2808,10 +2880,14 @@ function emitAggregate(ty: i32, origin: i32): void {
         if (domainsEnabled()) {
             if (closure) output(",");
             output("PaperDomain *");
-        } else if (first == 0 && !closure) output("void");
+        } else if (first == 0 && !closure && !fallible) output("void");
         for (let param = first; param != 0; param = callableNext(param)) {
             if (param != first || domainsEnabled() || closure) output(",");
             cType(callableInput(param));
+        }
+        if (fallible) {
+            if (first != 0 || domainsEnabled() || closure) output(",");
+            output("P_exception **");
         }
         output(");");
         if (closure) {
@@ -3073,6 +3149,19 @@ function ownershipBodies(ty: i32): void {
     output("{if(!value)return NULL;");
     exceptionOwnership(ty, true);
     if (domainsEnabled()) output("const char *site=P_location(at);paper_domain_export(value,home,site);");
+    const hook = copyHook(ty);
+    if (hook != 0 || (aggregateKind(ty) == 3 && hasDestructor(ty))) {
+        if (hook != 0 && !parameterExclusive(parameter(hook, 0))) {
+            output("return ");
+            variable("p_fn", hook);
+            output("(");
+            if (domainsEnabled()) output("home,");
+            output("value);}\n");
+        } else if (hook != 0) output("P_panic(at,\"clone must only borrow its source\");}\n");
+        else output("P_panic(at,\"cannot copy a class with drop without its own clone\");}\n");
+        takeAndCleanup(ty);
+        return;
+    }
     cType(ty);
     if (domainsEnabled() && dynamic) {
         output(" result=paper_sequence_new(home,value->length,sizeof(");
@@ -3195,11 +3284,12 @@ function namedDeclaration(fn: i32, name: string): void {
     variable(name, fn);
     output("(");
     const closure = functionClosure(fn);
+    const fallible = !functionAsync(fn) && firstThrown(fn) != 0;
     if (closure) output("void *p_env");
     if (domainsEnabled()) {
         if (closure) output(",");
         output("PaperDomain *p_home");
-    } else if (arity(fn) == 0 && !closure) output("void");
+    } else if (arity(fn) == 0 && !closure && !fallible) output("void");
     for (let i = 0; i < arity(fn); i++) {
         if (i != 0 || domainsEnabled() || closure) output(",");
         const param = parameter(fn, i);
@@ -3208,7 +3298,10 @@ function namedDeclaration(fn: i32, name: string): void {
         if (parameterConsumes(param) && !functionAsync(fn)) variable("p_in", i + 1);
         else variable("p_l", i + 1);
     }
-    if (!functionAsync(fn) && firstThrown(fn) != 0) output(",P_exception **p_error");
+    if (fallible) {
+        if (arity(fn) != 0 || domainsEnabled() || closure) output(",");
+        output("P_exception **p_error");
+    }
     output(")");
 }
 
@@ -3383,9 +3476,7 @@ function emitStaticFields(): void {
 function exceptionScaffold(): void {
     const base = exceptionBase();
     if (base == 0) return;
-    output("typedef struct ");
-    variable("P_object", base);
-    output(" P_exception;\n#define P_EXCEPTION_TRACE_FIELD ");
+    output("#define P_EXCEPTION_TRACE_FIELD ");
     exceptionField(1);
     output("\n#include \"exception_target.h\"\nstatic bool P_exception_is(int actual,int target){while(actual){if(actual==target)return true;switch(actual){");
     for (let ty = 15; ty <= size(6) + 14; ty++) {
@@ -3446,6 +3537,11 @@ export function preamble(entry: i32): void {
         output("[]=");
         outputPath(file);
         output(";\n");
+    }
+    if (exceptionBase() != 0) {
+        output("typedef struct ");
+        variable("P_object", exceptionBase());
+        output(" P_exception;\n");
     }
     for (let ty = 15; ty <= size(6) + 14; ty++) emitAggregate(ty, functionName(entry));
     exceptionScaffold();

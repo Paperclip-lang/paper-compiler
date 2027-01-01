@@ -249,7 +249,11 @@ test("anonymous async functions support contextual parameters, await and owned a
 
 test("async closure tasks keep independent captures through completion and cancellation", () => {
   const source = `
-    class Job { id: i32; drop(): void { print(this.id + 100); } }
+    class Job {
+      id: i32;
+      clone(): Job { return new Job(this.id); }
+      drop(): void { print(this.id + 100); }
+    }
 
     function make(move job: Job): async closure (i32) => i32 {
       let factor: i32 = 10;
@@ -341,7 +345,11 @@ test("callback access summaries propagate through a wrapper", () => {
 
 test("closures return snapshots and move-owned environments, and support nested capture", () => {
   const source = `
-    class Item { n: i32; drop(): void { print(this.n); } }
+    class Item {
+      n: i32;
+      clone(): Item { return new Item(this.n); }
+      drop(): void { print(this.n); }
+    }
     function make(initial: i32): closure () => i32 {
       let n = initial;
       const snapshot = () => n;

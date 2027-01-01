@@ -1,4 +1,4 @@
-import extension { count, map } from "./arrays";
+import extension * from "./arrays";
 
 function main(): void {
     const values: i32[] = [1, 2, 3];

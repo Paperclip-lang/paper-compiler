@@ -284,6 +284,18 @@ export function firstMethod(ty: i32): i32 { return word(29, ty, 1); }
 export function nextMethod(fn: i32): i32 { return word(31, fn, 0); }
 export function accessorKind(fn: i32): i32 { return word(31, fn, 11); }
 
+export function copyHook(ty: i32): i32 {
+    if (aggregateKind(ty) != 3) return 0;
+    return word(29, ty, 11);
+}
+
+export function hasDestructor(ty: i32): bool {
+    for (let parent = ty; parent != 0; parent = baseClass(parent)) {
+        if (classDrop(parent) != 0) return true;
+    }
+    return false;
+}
+
 export function propertyAccessor(ty: i32, token: i32, kind: i32): i32 {
     for (let owner = ty; owner != 0; owner = baseClass(owner)) {
         for (let fn = firstMethod(owner); fn != 0; fn = nextMethod(fn)) {
@@ -607,7 +619,11 @@ export function readGenericArguments(): i32[] {
     need("<");
     const types: i32[] = [];
     while (true) {
-        types.push(readType(true));
+        const substituted = substitutedType(cursor());
+        if (errorSetType(substituted)) {
+            next();
+            types.push(substituted);
+        } else types.push(readType(true));
         if (!accept(",")) break;
     }
     need(">");
@@ -780,8 +796,22 @@ export function findFunction(file: i32, token: i32): i32 {
 }
 
 export function extensionTarget(row: i32, file: i32, token: i32): i32 {
-    if (word(3, row, 0) != file || !sameToken(token, word(3, row, 3))) return 0;
-    return word(3, row, 5);
+    const extension = word(3, row, 5);
+    if (extension == 0 || word(3, row, 0) != file) return 0;
+    const alias = word(3, row, 3);
+    if (alias != 0) {
+        if (sameToken(token, alias)) return extension;
+        return 0;
+    }
+
+    // A wildcard binds extension methods only. Ordinary imports keep using
+    // their explicit aliases, and receiver matching is handled at each call.
+    const moduleFile = word(3, row, 1);
+    const fn = directFunction(moduleFile, token, true);
+    if (fn != 0 && libraryName(fn) == 0 && !functionThread(fn) && arity(fn) != 0) return fn;
+    const template = directGeneric(moduleFile, token, true);
+    if (genericKind(template) == 1 && !tokenText(genericSignature(template) + 1, ")")) return -template;
+    return 0;
 }
 
 export function standardNamespace(file: i32, token: i32): i32 {
@@ -830,15 +860,56 @@ function sameThrows(left: i32, right: i32): bool {
 
 function readThrows(): i32 {
     let first = 0;
+    let substitutions = false;
     while (true) {
         const token = cursor();
-        const ty = readType(false);
-        if (!exceptionSubtype(ty, exceptionBase())) tokenError(token, "throws requires an Exception type");
-        if (coversThrown(first, ty)) tokenError(token, "redundant exception in throws");
-        first = prependThrown(first, ty);
+        if (substitutedType(token) >= 0) substitutions = true;
+        first = readThrownType(first, token, substitutions);
         if (!accept(",")) break;
     }
     return first;
+}
+
+export function errorSetType(ty: i32): bool { return aggregateKind(ty) == 16; }
+
+export function inferredErrorArgument(errors: i32, token: i32): i32 {
+    if (errors == 0) return 0;
+    if (nextThrown(errors) == 0) return thrownType(errors);
+    for (let ty = 15; ty <= size(6) + 14; ty++) {
+        if (errorSetType(ty) && sameThrows(callableThrows(ty), errors)) return ty;
+    }
+    const row = append(6);
+    store(6, row, 0, 16);
+    store(6, row, 1, token);
+    store(6, row, 15, errors);
+    return row + 14;
+}
+
+function readThrownType(first: i32, token: i32, substitutions: bool): i32 {
+    const substituted = substitutedType(token);
+    if (errorSetType(substituted)) {
+        next();
+        let merged = first;
+        for (let row = callableThrows(substituted); row != 0; row = nextThrown(row)) {
+            const ty = thrownType(row);
+            if (!coversThrown(merged, ty)) merged = prependThrown(merged, ty);
+        }
+        return merged;
+    }
+    const ty = readType(true);
+    if (ty == 0 && substituted == 0) return first;
+    if (!exceptionSubtype(ty, exceptionBase())) tokenError(token, "throws requires an Exception type");
+    if (coversThrown(first, ty)) {
+        if (substitutions) return first;
+        tokenError(token, "redundant exception in throws");
+    }
+    return prependThrown(first, ty);
+}
+
+export function inferThrows(fn: i32): bool { return word(25, fn, 9) != 0; }
+
+export function addInferredThrow(fn: i32, ty: i32): void {
+    store(33, fn, 0, prependThrown(firstThrown(fn), ty));
 }
 
 function prependThrown(first: i32, ty: i32): i32 {
@@ -910,9 +981,7 @@ function checkName(file: i32, token: i32, allowImport: bool): void {
         (!allowImport && importAlias(file, token) != 0)) tokenError(token, "duplicate or reserved declaration");
 }
 
-function readImport(selected: bool): void {
-    const begin = size(3) + 1;
-    const extensionImport = accept("extension");
+function readNamedImports(selected: bool, extensionImport: bool): void {
     need("{");
     while (!at("}")) {
         const imported = name();
@@ -935,6 +1004,21 @@ function readImport(selected: bool): void {
         if (!accept(",")) break;
     }
     need("}");
+}
+
+function readImport(selected: bool): void {
+    const begin = size(3) + 1;
+    const extensionImport = accept("extension");
+    if (extensionImport && at("*")) {
+        const all = next();
+        if (selected) {
+            const row = append(3);
+            store(3, row, 0, currentFile());
+            store(3, row, 2, all);
+            store(3, row, 3, 0);
+            store(3, row, 5, -1);
+        }
+    } else readNamedImports(selected, extensionImport);
     need("from");
     const path = cursor();
     if (tokenKind(path) != 4) tokenError(path, "expected a relative module path string");
@@ -1310,7 +1394,7 @@ export function collectModules(): void {
     for (let row = 1; row <= size(3); row++) {
         const imported = word(3, row, 2);
         const mod = word(3, row, 1);
-        if (mod < 0) continue;
+        if (mod < 0 || tokenText(imported, "*")) continue;
         const fn = directFunction(mod, imported, true);
         if (word(3, row, 5) != 0) {
             if (fn != 0 && libraryName(fn) == 0) store(3, row, 5, fn);
@@ -1436,7 +1520,6 @@ export function exclusiveAccess(mode: i32): bool {
 }
 
 export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
-    if (firstThrown(fn) != 0 && !functionAsync(fn)) tokenError(token, "throwing functions must be called directly");
     const pureCallback = pureCallable(hint);
     let cacheColumn = 2;
     let nextColumn = 3;
@@ -1468,7 +1551,9 @@ export function functionValueType(fn: i32, token: i32, hint: i32): i32 {
         }
         if (scopedClosure(hint) && !transfers) kind = 13;
     }
-    if (pureCallback && (kind != 11 || functionAsync(fn))) tokenError(token, "pure callback requires a synchronous function without captures");
+    if (pureCallback && (kind != 11 || functionAsync(fn) || firstThrown(fn) != 0)) {
+        tokenError(token, "pure callback requires a synchronous function without captures or checked exceptions");
+    }
     const ty = callableType(token, inputs, functionResult(fn), kind, functionAsync(fn), pureCallback, firstThrown(fn));
     store(25, fn, cacheColumn, ty);
     store(25, fn, nextColumn, callableTarget(ty));
@@ -1507,6 +1592,13 @@ function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallbac
         errors = promiseThrows(result);
         result = element(result);
     }
+    if (!asynchronous && accept("throws")) {
+        if (pureCallback) tokenError(token, "pure callback cannot declare throws");
+        if (accept("(")) {
+            errors = readThrows();
+            need(")");
+        } else errors = readThrownType(0, cursor(), false);
+    }
     if (asynchronous && taskOwner(result)) tokenError(token, "async results cannot contain task handles");
     requireReturnType(result, token);
     return callableType(token, inputs, result, kind, asynchronous, pureCallback, errors);
@@ -1515,6 +1607,7 @@ function readCallableType(token: i32, kind: i32, asynchronous: bool, pureCallbac
 function readNamedType(): i32 {
     const token = name();
     const substitution = substitutedType(token);
+    if (errorSetType(substitution)) tokenError(token, "inferred exception sets can only be used with throws or forwarded as generic arguments");
     if (substitution >= 0) return substitution;
     let ty = builtin(token);
     let kind = sharedKind(token);
@@ -1693,6 +1786,11 @@ function readMethod(ty: i32, token: i32, pureMethod: bool, overriding: bool, isS
         return;
     }
     const isConstructor = tokenText(token, "constructor");
+    const isClone = aggregateKind(ty) == 3 && propertyKind == 0 && !isStatic && visibility == 0 &&
+        tokenText(token, "clone") && tokenText(cursor() + 1, ")");
+    if (isClone && (copyHook(ty) != 0 || overriding)) {
+        tokenError(token, "clone is a class-specific copy hook and cannot be overridden or duplicated");
+    }
     if (isConstructor && (interfaceType(ty) || pureMethod || overriding || isStatic)) {
         tokenError(token, "constructor requires a class and cannot use static, pure or override");
     }
@@ -1710,6 +1808,8 @@ function readMethod(ty: i32, token: i32, pureMethod: bool, overriding: bool, isS
         store(31, fn, 0, firstConstructor(ty));
         store(31, fn, 3, 1);
         store(29, ty, 5, fn);
+    } else if (isClone) {
+        store(29, ty, 11, fn);
     } else if (isStatic) {
         store(31, fn, 0, firstStaticMethod(ty));
         store(29, ty, 6, fn);
@@ -1986,6 +2086,9 @@ function readSignatureBody(id: i32): void {
         errors = readThrows();
     }
     if (errors != 0) store(33, id, 0, errors);
+    if (receiver != 0 && copyHook(receiver) == id && (result != receiver || errors != 0)) {
+        tokenError(functionName(id), "clone must return its class type and cannot declare throws");
+    }
     if (contractMethod(id)) {
         if (result < 0) tokenError(functionName(id), "interface methods require an explicit return type");
         need(";");
@@ -2013,7 +2116,7 @@ export function requireReturnType(ty: i32, token: i32): void {
     if (scopedClosure(ty)) tokenError(token, "a scoped closure cannot escape through a return");
 }
 
-export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool, moveCaptures: bool, asynchronous: bool, inferResult: bool): i32 {
+export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool, moveCaptures: bool, asynchronous: bool, inferResult: bool, inferErrors: bool): i32 {
     const fn = append(4);
     store(37, fn, 1, genericArguments());
     store(37, fn, 5, word(37, state(2), 5));
@@ -2045,10 +2148,13 @@ export function declareLiteral(token: i32, hint: i32, arrow: bool, single: bool,
         errors = promiseThrows(result);
         result = element(result);
     }
-    if (asynchronous && accept("throws")) {
+    if (accept("throws")) {
         if (errors != 0) tokenError(cursor(), "declare async errors in either Promise or throws");
         errors = readThrows();
-    } else if (asynchronous && !annotatedPromise && callable(hint)) errors = callableThrows(hint);
+    } else if (!annotatedPromise && callable(hint)) {
+        errors = callableThrows(hint);
+        if (inferErrors) store(25, fn, 9, 1);
+    }
     if (errors != 0) store(33, fn, 0, errors);
     if (asynchronous && taskOwner(result)) tokenError(token, "async results cannot contain task handles");
     requireReturnType(result, token);
@@ -2075,7 +2181,7 @@ export function resolveSignatures(): void {
 export function validateMemberSignatures(): void {
     for (let fn = 1; fn <= size(4); fn++) {
         const receiver = methodClass(fn);
-        if (receiver == 0 || classDrop(receiver) == fn || staticInitializer(fn) || anonymousFunction(fn)) continue;
+        if (receiver == 0 || classDrop(receiver) == fn || copyHook(receiver) == fn || staticInitializer(fn) || anonymousFunction(fn)) continue;
         if (functionConstructor(fn)) {
             for (let other = nextMethod(fn); other != 0; other = nextMethod(other)) {
                 if (sameMethodInputs(fn, other)) tokenError(functionName(fn), "duplicate constructor signature");

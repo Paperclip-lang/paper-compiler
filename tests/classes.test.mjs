@@ -186,12 +186,14 @@ test("construction, copying, and destruction set the active virtual receiver", (
     class Base {
       constructor() { print(this.read()); }
       read(): i32 { return 1; }
+      clone(): Base { return new Base(); }
       drop(): void { print(this.read()); }
     }
     class Derived extends Base {
       text: string;
       constructor() { super(); this.text = "four"; }
       override read(): i32 { return this.text.length as i32; }
+      clone(): Derived { return new Derived(); }
       drop(): void { print(this.read()); }
     }
     function read(value: Base): void { print(value.read()); }
@@ -203,7 +205,7 @@ test("construction, copying, and destruction set the active virtual receiver", (
     }
   `, "run", "-O2");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "1\n4\n4\n4\n1\n4\n1\n");
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "1\n4\n1\n4\n4\n1\n4\n1\n");
 });
 
 test("virtual calls include override effects, exclusive access, and checked exceptions", () => {
@@ -339,6 +341,7 @@ test("methods overload by argument count and type, with base methods and super",
       set(value: i64): void { this.width = value; }
       size(value: u64): u64 { return value; }
       size(value: bool): u64 { return 0; }
+      clone(): Child { return new Child(copy this.label, this.n, this.width); }
       drop(): void { print(this.width); }
     }
     function main(): void {
@@ -375,6 +378,31 @@ test("methods overload by argument count and type, with base methods and super",
     const derived = ir.structs.find(item => item.type.name === "Child");
     assert.ok(derived.base);
     assert.deepEqual(derived.fields.map(field => field.name), ["label", "n", "width"]);
+  }
+});
+
+test("copy requires a read-only clone for classes with a destructor", () => {
+  const cases = [
+    ["const value = new Tag(1); copy value;", /cannot copy a class with drop/],
+    ["const values: Tag[] = [new Tag(1)]; copy values;", /cannot copy a class with drop/],
+    ["const values: Tag[] = [new Tag(1)]; const part = values[:];", /cannot copy a class with drop/],
+    ["const config = { value: new Tag(1) }; const clone = { copy ...config };", /cannot copy a class with drop/],
+    ["const value = new Sub(1, 2); copy value;", /cannot copy a class with drop/],
+    ["const value = new Bad(1); copy value;", /clone must only borrow its source/],
+  ];
+  for (const [body, diagnostic] of cases) {
+    const result = paper("checked-resource-copy", `
+      class Tag { id: i32; drop(): void {} }
+      class Sub extends Tag { flags: i32; }
+      class Bad {
+        id: i32;
+        drop(): void {}
+        clone(): Bad { this.id++; return new Bad(this.id); }
+      }
+      function main(): void { ${body} }
+    `, "check");
+    assert.equal(result.status, 1, body);
+    assert.match(result.stderr, diagnostic, body);
   }
 });
 
@@ -618,6 +646,7 @@ test("managed static reads copy into the active domain and replacement preserves
     class Box {
       value: i32;
       set(n: i32): void { this.value = n; }
+      clone(): Box { return new Box(this.value); }
       drop(): void { print(this.value); }
     }
     class Registry {

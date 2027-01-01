@@ -69,6 +69,70 @@ test("generic extensions infer receiver and callback types and accept explicit a
   assert.equal(result.stdout.replaceAll("\r\n", "\n"), "3\n1\n1\n6\n2\nitem\n4\n");
 });
 
+test("wildcard extensions import eligible exports and deduplicate explicit imports", t => {
+  const library = `
+    export class Box<T> { value: T; }
+    export function count<T>(values: T[]): usize { return values.length; }
+    export function add(value: i32, amount: i32): i32 { return value + amount; }
+    export function fallback<T, U>(values: T[], value: U): U { return copy value; }
+    export function trim(value: string): string { return "extension"; }
+    export function marker(): i32 { return 7; }
+    export function empty<T>(): i32 { return 0; }
+    export function alternate<T>(values: T[]): usize { return 0; }
+    function hidden(value: i32): i32 { return value; }
+  `;
+  const paper = project(t, `
+    import { Box } from "./library";
+    import extension * from "./library";
+    import extension { count, add, add as plus } from "./library";
+    class Relay { pass(value: usize): usize { return value; } }
+    function main(): void {
+      const box = new Box(4);
+      const values: i32[] = [box.value, 5];
+      print(values.count());
+      print(box.value.add(2));
+      print(box.value.plus(3));
+      print(new Relay().pass(values.fallback<i32, usize>(2)));
+      print(" b ".trim());
+    }
+  `, library);
+  const result = paper("run", "-O2");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.replaceAll("\r\n", "\n"), "2\n6\n7\n2\nb\n");
+
+  const cases = [
+    ["", "(1).hidden();", /expected a field/],
+    ["", "(1).marker();", /expected a field/],
+    ["", "(1).empty<i32>();", /expected a field/],
+    ["", "const value: i32[] = []; count(value);", /unknown function/],
+    ["", "const box = new Box(1);", /unknown or unsupported type/],
+    ['import extension { alternate as count } from "./library";',
+      "const value: i32[] = []; value.count();", /ambiguous extension method/],
+  ];
+  for (const [imports, body, diagnostic] of cases) {
+    const invalid = project(t, `
+      import extension * from "./library";
+      ${imports}
+      function main(): void { ${body} }
+    `, library)("check");
+    assert.equal(invalid.status, 1, body);
+    assert.match(invalid.stderr, diagnostic, body);
+  }
+});
+
+test("wildcard extensions do not leak into imported modules", t => {
+  const result = project(t, `
+    import extension * from "./library";
+    import { outside } from "./library";
+    function main(): void { outside(); }
+  `, `
+    export function decorate(value: string): string { return value + "!"; }
+    export function outside(): void { print("a".decorate()); }
+  `)("check");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /library\.paper:\d+:\d+: error: unknown string member/);
+});
+
 test("generic extensions preserve move receivers, checked errors and effect contracts", t => {
   const library = `
     export class Empty extends Exception {}
@@ -168,7 +232,11 @@ test("generic extensions can take ownership of task array receivers", t => {
 test("generic functions and classes specialize scalar and owned class values across imports", t => {
   const paper = project(t, `
     import { Box as Container, box, unbox } from "./library";
-    class Item { label: string; drop(): void { print(this.label); } }
+    class Item {
+      label: string;
+      clone(): Item { return new Item(copy this.label); }
+      drop(): void { print(this.label); }
+    }
     class Outer<T> { a: i32; boxed: Container<T>; z: i32; }
     function sum(first: i32, item: Outer<bool>, last: i32): i32 {
       if (item.boxed.get()) return first + item.a + item.z + last;

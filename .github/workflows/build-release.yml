@@ -13,6 +13,7 @@ permissions:
 env:
   LLVM_MINGW_VERSION: '20261215'
   NATIVE_RUNNER_REF: 5fe489d2e9a1c2ab7ee1dc2adc70351e9ed82cde
+  ARRAYS_PACKAGE_REF: ca509b9a857a80e87b917e51efa128d5df4623d3
 
 jobs:
   build:
@@ -101,7 +102,7 @@ jobs:
         if: matrix.platform == 'linux-x64'
         env:
           PAPER_AR: /usr/bin/ar
-        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/exceptions.test.mjs tests/json.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs
+        run: node --test tests/functions.test.mjs tests/static-ffi.test.mjs tests/exceptions.test.mjs tests/json.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs tests/checked-callbacks.test.mjs tests/classes.test.mjs
 
       - name: Upload the portable compiler seed
         if: matrix.platform == 'linux-x64'
@@ -132,6 +133,21 @@ jobs:
           "$install/bin/paper" run "$install/examples/exceptions.paper" | grep -F '  at validatePort ('
           test "$("$install/bin/paper" run "$install/examples/exceptions.paper" --no-stack-trace)" = 'server.json (port 70000): Port must be between 1 and 65535'
           "$install/bin/paper" build "$install/examples/network/http-client.paper" -o "$RUNNER_TEMP/http-client"
+
+      - name: Check out the array extensions
+        if: matrix.platform == 'linux-x64'
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/utils-arrays
+          ref: ${{ env.ARRAYS_PACKAGE_REF }}
+          path: utils-arrays
+          persist-credentials: false
+      - name: Test the array extensions with the Linux archive
+        if: matrix.platform == 'linux-x64'
+        working-directory: utils-arrays
+        env:
+          PAPER_COMPILER: ${{ runner.temp }}/paper-install/paper-linux-x64/bin/paper
+        run: node --test
 
       - uses: actions/upload-artifact@v4
         with:
@@ -194,6 +210,26 @@ jobs:
           }
           & $paper build (Join-Path $install 'examples/network/http-client.paper') -o (Join-Path $env:RUNNER_TEMP 'http-client.exe')
           exit $LASTEXITCODE
+
+      - name: Check out the array extensions
+        uses: actions/checkout@v4
+        with:
+          repository: Paperclip-lang/utils-arrays
+          ref: ${{ env.ARRAYS_PACKAGE_REF }}
+          path: utils-arrays
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test the array extensions with the Windows archive
+        shell: pwsh
+        working-directory: utils-arrays
+        env:
+          PAPER_COMPILER: ${{ runner.temp }}/paper-install/paper-windows-x64/bin/paper.exe
+        run: |
+          $toolchain = "llvm-mingw-${env:LLVM_MINGW_VERSION}-ucrt-x86_64"
+          $env:PAPER_CLANG = Join-Path $env:RUNNER_TEMP "$toolchain/bin/clang.exe"
+          node --test
 
   build-native:
     name: Build ${{ matrix.platform }}
@@ -258,7 +294,7 @@ jobs:
         run: |
           node bootstrap.mjs --target "$TARGET" --seed-c "$RUNNER_TEMP/paper-seed/stage2.c"
           node scripts/package-release.mjs "$TARGET" ../paperclip-paper/runner/main.paper
-          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs tests/exceptions.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs
+          node --test tests/modules.test.mjs tests/process.test.mjs tests/time.test.mjs tests/synchronization.test.mjs tests/child-process.test.mjs tests/io.test.mjs tests/exceptions.test.mjs tests/generics.test.mjs tests/decomposition.test.mjs tests/properties.test.mjs tests/array-mutations.test.mjs tests/collection-loops.test.mjs tests/checked-callbacks.test.mjs tests/classes.test.mjs
       - name: Verify the native archive without Node.js
         env:
           PLATFORM: ${{ matrix.platform }}

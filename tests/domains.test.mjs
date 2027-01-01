@@ -31,21 +31,22 @@ function file(name, text) {
 
 test("ambient allocation and targeted copy preserve domains across nested scopes and calls", () => {
   const expected = "100\narena document\n1\narena document\n4\n0\n0\narena document\n";
+  const example = join(root, "examples/domains.paper");
   for (const opt of ["-O0", "-O2"]) {
-    const run = paper("run", join(reference, "examples/domains.paper"), opt);
+    const run = paper("run", example, opt);
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout, expected);
   }
 
   const bitcode = join(dir, "domains.bc");
-  const assembled = paper("build", join(reference, "examples/domains.paper"), "--emit", "llvm-bc", "-o", bitcode);
+  const assembled = paper("build", example, "--emit", "llvm-bc", "-o", bitcode);
   assert.equal(assembled.status, 0, assembled.stderr);
   const executable = join(dir, "bitcode" + executableSuffix);
   const linked = invoke(process.env.PAPER_CLANG ?? "clang", [bitcode, "runtime/memory.c", "-o", executable]);
   assert.equal(linked.status, 0, linked.stderr);
   assert.equal(invoke(executable, []).stdout, expected);
 
-  const ir = paper("emit-ir", join(reference, "examples/domains.paper"), "--stage", "llvm");
+  const ir = paper("emit-ir", example, "--stage", "llvm");
   assert.equal(ir.status, 0, ir.stderr);
   assert.match(ir.stdout, /call ptr @paper_buffer_direct/);
 });

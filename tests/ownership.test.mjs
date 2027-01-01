@@ -28,7 +28,10 @@ function paper(...args) {
 }
 
 const definitions = `
-class Ticket { id: i32; drop(): void { print(this.id); } }
+class Ticket {
+  id: i32;
+  drop(): void { print(this.id); }
+}
 class Box { ticket: Ticket; }
 function update(item: Ticket): void { item.id = 99; }
 function forward(item: Ticket): void { update(item); }
@@ -36,6 +39,7 @@ function read(item: Ticket): i32 { return item.id; }
 function peek(item: Ticket): i32 { return read(item); }
 function consume(move item: Ticket): void {}
 `;
+const cloneable = definitions.replace("  id: i32;", "  id: i32; clone(): Ticket { return new Ticket(this.id); }");
 
 test("matches the reference ownership example and deterministic cleanup at both optimization levels", () => {
   const scopes = source("scopes", definitions + `
@@ -61,9 +65,9 @@ test("matches the reference ownership example and deterministic cleanup at both 
       const last = new Ticket(400);
       return;
     }`);
-  for (const file of [join(reference, "examples/ownership.paper"), scopes]) {
+  for (const [file, original] of [[join(root, "examples/ownership.paper"), join(reference, "examples/ownership.paper")], [scopes, scopes]]) {
     for (const opt of ["-O0", "-O2"]) {
-      const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", file, opt]);
+      const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", original, opt]);
       const actual = paper("run", file, opt);
       assert.equal(expected.status, 0, expected.stderr);
       assert.equal(actual.status, 0, actual.stderr);
@@ -73,7 +77,7 @@ test("matches the reference ownership example and deterministic cleanup at both 
 });
 
 test("copies nested owner arrays and strings, grows arrays and observes readonly aliases", () => {
-  const file = source("arrays", definitions + `
+  const file = source("arrays", cloneable + `
     function main(): void {
       const rows: Ticket[][] = [[new Ticket(1)]];
       const replica = copy rows;
@@ -137,9 +141,9 @@ test("rejects escaping aliases, use after move and conflicting or repeated acces
   assert.match(paper("check", escaped).stderr, /ownership transfer requires/);
 });
 
-function compareRun(file) {
+function compareRun(file, original = file) {
   for (const opt of ["-O0", "-O2"]) {
-    const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", file, opt]);
+    const expected = invoke(process.execPath, [join(reference, "dist/cli.js"), "run", original, opt]);
     const actual = paper("run", file, opt);
     assert.equal(expected.status, 0, expected.stderr);
     assert.equal(actual.status, expected.status, actual.stderr);
@@ -148,7 +152,7 @@ function compareRun(file) {
 }
 
 test("last-use loans distinguish branches, reborrows, and right-hand-side reads", () => {
-  const file = source("last-use", definitions + `
+  const body = `
     function branch(flag: bool): void {
       const current = new Ticket(4);
       const view = current;
@@ -178,8 +182,8 @@ test("last-use loans distinguish branches, reborrows, and right-hand-side reads"
       discardRows(move rows);
     }
     function discardRows(move rows: Ticket[]): void {}
-  `);
-  compareRun(file);
+  `;
+  compareRun(source("last-use", cloneable + body), source("last-use-reference", definitions + body));
 });
 
 test("loop back edges, step expressions and exits merge move and initialization facts", () => {

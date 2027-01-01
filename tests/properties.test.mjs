@@ -68,7 +68,11 @@ test("properties evaluate their receiver and value once and propagate checked er
 test("managed properties obey ownership and release failed setter inputs", t => {
   const paper = project(t, `
     class Fail extends Exception {}
-    class Resource { id: i32; drop(): void { print(this.id); } }
+    class Resource {
+      id: i32;
+      clone(): Resource { return new Resource(this.id); }
+      drop(): void { print(this.id); }
+    }
     class Slot {
       private stored: Resource;
       constructor(value: move Resource) { this.stored = move value; }

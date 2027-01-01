@@ -7,6 +7,7 @@ import { fsRecord, fsFieldName } from "./fs";
 import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutput } from "./platform";
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, tokenText, outputToken } from "./lexer";
+import { errorSetType } from "./symbols";
 import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
          asyncCallable, callableThrows, promiseThrows, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, instantType, durationType, aggregateKind, aggregateName,
@@ -114,6 +115,9 @@ function dumpType(ty: i32): void {
     if (managerType(ty)) {
         output("manager\",\"manager\":");
         outputNumber(managerCode(ty));
+    } else if (errorSetType(ty)) {
+        output("exceptionSet\"");
+        dumpThrows(callableThrows(ty));
     } else if (kind == 0) {
         if (integer(ty) || ty == 12 || ty == 13) {
             if (integer(ty)) output("int");

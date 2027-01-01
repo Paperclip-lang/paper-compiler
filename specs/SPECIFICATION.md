@@ -507,6 +507,8 @@ The initial rule for an ordinary declaration `const b = a` when `a` is a non-cop
 
 `copy` creates an independent value for trivially copyable types and duplicates the owned graph of exclusive managed objects in the destination domain. Copies follow the applicable export and import policies. A resource type can forbid copying or specify how its owners share the resource.
 
+Copying a class with a `drop` method, including an inherited one, requires its own public synchronous `clone(): ClassName` method. The method borrows the source read-only, declares no checked exceptions, and returns a new owner in the destination domain. The copy operation invokes the method after checking the source's export policy. The method implements any resource duplication the type needs. Arrays, Object fields, and closure captures that are copied use the same rule for their managed values. Array slices and copy spreads check the element type. For opaque closure captures and dynamically typed exceptions, the runtime also checks the concrete type before copying a resource.
+
 `TcpListener`, `TcpSocket`, `UdpSocket`, `ChildProcess` and `Stream` are shared resource types with reference-counted native state. An explicit `copy` retains another owner of that state, sharing the original native descriptor or endpoint. Dropping an owner releases its reference, and the final release performs the resource's cleanup. See [child processes](#66-child-processes), [sockets](#67-tcp-udp-and-dns) and [streams](#610-streams-and-pipes) for the effects of close, shutdown and wait operations.
 
 ### 4.3 Inferred access and function contracts
@@ -596,7 +598,15 @@ function main(): void {
 - `throw` consumes an owned exception. Throw a fresh object with `throw new Type(...);` or transfer a named owner with `throw move error;`. The catch binding owns the exception, including its concrete class, subclass fields and existing trace. Crossing a scope on an exceptional path destroys live local owners and releases guards as on other scope exits.
 - Checked exception constructs and direct synchronous throwing calls work in synchronous and async functions, including inside `memory (manager)`. Within one domain the exception is transferred by ownership. If propagation reaches a handler in another domain or leaves a function's selected domain, the exception is deep-copied to the handler's domain or the function's incoming domain before the source is destroyed. This copy obeys the source domain's export policy. Catch inside the selected domain to handle an exception without exporting it.
 - If a local manager is constructed with a literal `false` export flag, the compiler rejects a throw or throwing call with any exception path out of that domain. A matching catch in the same domain discharges that path. When the export policy is determined at runtime, the export check runs before the copy and a denial is a runtime error.
-- A synchronous throwing function must be called directly. Constructors, `pure` functions, thread functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause.
+- Synchronous callable types can declare a checked exception as in `scoped (string) => i32 throws ConfigError` or a list as in `() => i32 throws (ConfigError, IOError)`. Calls through values check the callable's declared errors. Constructors, `pure` functions and callbacks, thread functions, interface methods and foreign declarations cannot declare `throws`. There is no `finally` clause.
+
+A generic function can forward the checked errors of a callback. In the example below, `E` is inferred from the callback. A callback that can raise multiple types supplies the full set, while a nonthrowing callback supplies the empty set. When supplying individual type arguments explicitly, use `void` for the empty set. An inline callback can infer its escaping exceptions in this generic context. A catch inside the callback handles errors before they become part of the call contract.
+
+```typescript
+function apply<T, U, E>(value: T, f: scoped (T) => U throws E): U throws E {
+    return f(value);
+}
+```
 
 Arguments to `new Class(...)` are evaluated left to right before the instance is allocated. If an argument throws, earlier owned arguments are dropped and the exception propagates normally. This applies to explicit constructors and positional class initialization. Object literal fields and ordinary array literals containing a spread use the same evaluation and cleanup rules. In other managed array literals a throwing element initializer must be evaluated before the literal.
 
@@ -1392,6 +1402,8 @@ Paper source uses the `.paper` extension and Paperclip packages use `paperclip.j
 ### 17.1 Extension methods
 
 A module can expose a method by exporting an ordinary function whose first parameter is the receiver. An explicit `import extension { name as method } from "./library";` makes calls of the form `value.method(args)` available in the importing module. The receiver becomes the first argument of the selected function. Its type must exactly match the first parameter. Argument evaluation, ownership and effect inference follow the ordinary call rules.
+
+`import extension * from "./library";` makes the module's exported Paper functions that have a receiver available as extensions under their original names. This includes generic functions. The wildcard does not introduce ordinary bindings or include private functions, foreign declarations, thread functions, or functions without parameters. The same symbol imported under the same extension name more than once counts as one candidate.
 
 An exported generic function may be imported as an extension. The compiler matches the receiver against the first parameter, binds type parameters from the receiver, then infers the remaining parameters from the arguments. For a callback literal, known input types can supply its parameter types while its inferred return type supplies a remaining generic argument. The caller can also specify all type arguments explicitly, as in `values.map<i32, string>(render)`. The specialized first parameter still needs an exact type match. Generic bounds, checked exceptions, and obligations for owning parameters apply as in a named call. As an example, an extension with a `move` receiver can be called as `(move values).take()`. Multiple matching imports with the same method name make the call ambiguous. See the [generic extension example](../examples/generic-extension/main.paper).
 

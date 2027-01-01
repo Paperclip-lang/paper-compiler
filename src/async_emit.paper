@@ -9,7 +9,7 @@ import { localId, localType, readSlot, cancelScope } from "./scope";
 import { suspendFlow, effectFlow, cancelDropFlow, flowBlock, selectFlow, flowExceptionBranch } from "./ownership";
 import { memoryEffect } from "./effects";
 import { nodeKind, nodeType, nodeToken, nodeA, nodeB } from "./expressions";
-import { cType, variable, slotName, fullExpr, declaration, runtimeSite, cSite, checkThrow, exceptionSite, routeException } from "./emitter";
+import { cType, variable, slotName, fullExpr, declaration, runtimeSite, cSite, checkThrow, exceptionSite, routeException, checkCopy } from "./emitter";
 
 export function inAsyncBody(): bool { return functionAsync(state(2)); }
 
@@ -36,6 +36,7 @@ export function recordFrameHandler(handler: i32): void {
 export function recordFrameCapture(capture: i32): void {
     const ty = captureType(capture);
     const owned = captureMode(capture) == 2;
+    if (owned) checkCopy(ty, 0, captureName(capture));
     frameMember(3, capture, ty, owned);
     if (owned) {
         const token = captureName(capture);

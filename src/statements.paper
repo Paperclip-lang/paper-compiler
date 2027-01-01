@@ -548,8 +548,8 @@ function collectionLoop(token: i32): void {
     let source = rightHand(-1, inAsyncBody());
     need(")");
     const ty = nodeType(source);
-    const object = keys && objectType(ty);
-    if (!object && !ordinaryArray(ty) && ty != 14) {
+    const keysFromObject = keys && objectType(ty);
+    if (!keysFromObject && !ordinaryArray(ty) && ty != 14) {
         if (keys) tokenError(op, "for in requires an array, string or fixed-shape Object");
         tokenError(op, "for of requires an array or string");
     }
@@ -560,8 +560,8 @@ function collectionLoop(token: i32): void {
         const row = iterationLocal(token, ty, source, false, true);
         source = patternLocal(row, token);
     }
-    if (object) source = objectKeys(source, op);
-    const items = !keys || object;
+    if (keysFromObject) source = objectKeys(source, op);
+    const items = !keys || keysFromObject;
     let collection = 0;
     let bound = 0;
     if (items) {

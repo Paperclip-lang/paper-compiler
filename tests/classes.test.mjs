@@ -23,6 +23,58 @@ function paper(name, source, command, ...flags) {
 const borrowedReceiverExample = readFileSync(join(root, "examples", "borrowed-receiver.paper"), "utf8");
 const sliderClass = borrowedReceiverExample.split("function main(): void")[0];
 
+test("cascades evaluate a receiver once and call its methods in order", () => {
+  const source = `
+    class Gauge {
+        value: i32;
+        add(n: i32): void { this.value += n; print(this.value); }
+    }
+    function make(): Gauge { print(1); return new Gauge(0); }
+    function with(n: i32): void { print(n); }
+    function main(): void {
+        with (make()) {
+            .add(2);
+            .add(3);
+        }
+        const gauge = new Gauge(0);
+        with (gauge) {
+            .add(10);
+            .add(20);
+        }
+        print(gauge.value);
+        with(7);
+    }
+  `;
+  const run = paper("cascade", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "1\n2\n5\n10\n30\n30\n7\n");
+  const hir = paper("cascade", source, "emit-ir", "--stage", "hir");
+  assert.equal(hir.status, 0, hir.stderr);
+  assert.match(hir.stdout, /"kind":"cascade"/);
+});
+
+test("cascade entries cannot access the owner through a competing alias or discard tasks", () => {
+  const cases = [
+    ["const g = new Gauge(0); with (g) { .add(g.value); }", /conflicting access/],
+    ["const g = new Gauge(0); const task = delay(); with (g) { .later(move task); }", /a cascade cannot discard a task/],
+    ["with (42) { .add(1); }", /a cascade requires a class instance/],
+  ];
+  for (const [index, [body, diagnostic]] of cases.entries()) {
+    const source = `
+      class Gauge {
+        value: i32;
+        add(n: i32): void { this.value += n; }
+        later(move task: Promise<void>): Promise<void> { return move task; }
+      }
+      async function delay(): void {}
+      async function main(): void { ${body} }
+    `;
+    const run = paper("cascade-reject-" + index, source, "check");
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, diagnostic);
+  }
+});
+
 test("returning a receiver borrow configures the original owner through a chain", () => {
   for (const opt of ["-O0", "-O2"]) {
     const run = paper("borrowed-receiver", borrowedReceiverExample, "run", opt);

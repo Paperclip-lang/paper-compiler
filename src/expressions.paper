@@ -2505,6 +2505,13 @@ function staticMember(ty: i32): i32 {
     return methodCall(0, ty, token, false);
 }
 
+export function cascadeCall(row: i32): i32 {
+    const member = name();
+    const ty = localType(row);
+    if (!at("(") || !methodNamed(ty, member)) tokenError(member, "a cascade entry must call an instance method");
+    return methodCall(patternLocal(row, member), ty, member, false);
+}
+
 function arrayMutationOperation(token: i32): i32 {
     if (tokenText(token, "pop")) return 1;
     if (tokenText(token, "shift")) return 2;

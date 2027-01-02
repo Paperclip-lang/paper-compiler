@@ -270,6 +270,7 @@ function statementKind(kind: i32): string {
     if (kind == 22) return "catch";
     if (kind == 23) return "throw";
     if (kind == 24) return "detach";
+    if (kind == 25) return "cascade";
     return "default";
 }
 

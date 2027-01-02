@@ -221,6 +221,17 @@ Returning that binding makes the method result an exclusive borrow of its receiv
 
 A call can use the borrowed result directly as the receiver of the next call or bind it to a `const` local. The receiver's owner remains at the call site and can be used again after the last use of the borrowed result. A result from a temporary receiver can only be used within the same full expression. A borrowed result cannot be transferred as an owned value. An exception raised by the method yields no borrowed result.
 
+A cascade statement evaluates a class receiver once and performs instance calls on it in order:
+
+```paper
+with (slider) {
+    .setMin(0.0);
+    .setMax(100.0);
+}
+```
+
+Each entry must be an instance method call and ends with a semicolon. Results are discarded under normal ownership rules, and task results cannot be discarded. The block holds exclusive access to an existing receiver until its last use. A temporary receiver remains owned by the block. If an entry throws, subsequent entries are skipped and the usual scope cleanup applies.
+
 ```typescript
 interface Resettable {
     reset(): void;

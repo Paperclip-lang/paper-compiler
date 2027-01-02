@@ -120,6 +120,8 @@ Ownership is checked on a control-flow graph. A backward analysis keeps borrows 
 
 Use `const that = borrow this;` and `return that;` in an instance method to return exclusive access to its receiver. The caller retains ownership and can chain another setter on the result. See [the slider example](examples/borrowed-receiver.paper).
 
+A `with (object) { .method(); .anotherMethod(); }` cascade evaluates its receiver once and calls each listed method in order. It also works with `void` setters.
+
 Classes support methods with a borrowing `this`, overload resolution by argument count and types, and single-class inheritance with `extends`. The compiler selects the overload statically. An overridable instance method then dispatches to the implementation for the active receiver class, including through a borrowed base parameter. A `super` call selects the base implementation directly. Interfaces declare method requirements for classes to inherit through `extends` or `implements`. [Class methods, inheritance and interfaces](specs/SPECIFICATION.md#27-class-methods-inheritance-and-interfaces)
 
 Class instances can expose computed properties with `get name(): T` and `set name(value: T)`. Reading a property calls its getter. Plain assignment evaluates the receiver and value once, then calls the setter with exclusive access to the receiver. Accessors support checked `throws` and preserve the usual ownership rules, including `move` parameters on setters. See the [properties example](examples/properties.paper).

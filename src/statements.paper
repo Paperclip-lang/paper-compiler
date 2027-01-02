@@ -25,7 +25,7 @@ import { objectType } from "./symbols";
 import { declareHiddenLocal } from "./scope";
 import { ordinaryArray, patternLocal, patternIndex, patternProjection, slicedArray, remainingObject,
          objectKeys, collectionLength, collectionItem, iterationTest, requireType } from "./expressions";
-import { propertyTarget, assignProperty } from "./expressions";
+import { propertyTarget, assignProperty, cascadeCall } from "./expressions";
 import { receiverBorrowCall } from "./expressions";
 import { accessorKind, receiverReturnState, setReceiverReturnState, recordReturnOwnership, returnsReceiverBorrow } from "./symbols";
 
@@ -80,18 +80,18 @@ function binding(mutable: bool, canAwait: bool): void {
     } else if (!mutable || ty < 0) {
         tokenError(token, "declaration requires an initializer or a typed let");
     }
-    bindValueWithBorrow(token, ty, init, mutable, false, borrowReceiver);
+    bindValueWithBorrow(token, ty, init, mutable, false, borrowReceiver, false);
     endStatement(parent);
 }
 
 function bindValue(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool): i32 {
-    return bindValueWithBorrow(token, ty, init, mutable, hidden, false);
+    return bindValueWithBorrow(token, ty, init, mutable, hidden, false, false);
 }
 
-function bindValueWithBorrow(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool, borrowReceiver: bool): i32 {
+function bindValueWithBorrow(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool, borrowReceiver: bool, cascade: bool): i32 {
     if (ty == 0) tokenError(token, "cannot store a void result");
     if (scopedClosure(ty) && mutable) tokenError(token, "a scoped closure requires a const binding");
-    const exclusive = borrowReceiver || receiverBorrowCall(init);
+    const exclusive = borrowReceiver || cascade || receiverBorrowCall(init);
     if (exclusive && mutable) tokenError(token, "an exclusive borrow requires a const binding");
     let row = 0;
     if (hidden) row = declareHiddenLocal(token, ty, state(6));
@@ -436,6 +436,45 @@ function blockFrom(top: bool, floor: i32): bool {
 }
 
 function block(top: bool): bool { return blockFrom(top, size(8)); }
+
+function startsCascade(): bool {
+    if (!at("with") || !tokenText(cursor() + 1, "(")) return false;
+    const close = closingToken(cursor() + 1, "(", ")");
+    return close != 0 && tokenText(close + 1, "{");
+}
+
+function cascadeStatement(token: i32): bool {
+    const parent = beginStatement(25, token);
+    const floor = size(8);
+    need("(");
+    const receiver = expression(-1);
+    const ty = nodeType(receiver);
+    if (aggregateKind(ty) != 3) tokenError(nodeToken(receiver), "a cascade requires a class instance");
+    need(")");
+    need("{");
+    output("{\n");
+    const binding = beginStatement(2, token);
+    const row = bindValueWithBorrow(token, ty, receiver, false, true, false, true);
+    output(";\n");
+    endStatement(binding);
+    while (!accept("}")) {
+        const dot = need(".");
+        const child = beginStatement(4, dot);
+        const call = cascadeCall(row);
+        if (taskOwner(nodeType(call))) tokenError(dot, "a cascade cannot discard a task");
+        need(";");
+        fullExpr(call, true);
+        output(";\n");
+        statementData(call, 0, 0);
+        statementFlow(4, call, 0, dot);
+        endStatement(child);
+    }
+    dropScope(floor);
+    resize(8, floor);
+    output("}\n");
+    endStatement(parent);
+    return true;
+}
 
 function lockStatement(token: i32): bool {
     const parent = beginStatement(13, token);
@@ -993,6 +1032,7 @@ function tryStatement(token: i32): bool {
 
 function statement(): bool {
     if (at("{")) return block(false);
+    if (startsCascade()) return cascadeStatement(next());
     if (at("try")) return tryStatement(next());
     if (at("detach")) {
         const token = next();

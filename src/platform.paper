@@ -116,6 +116,11 @@ export function muteOutput(muted: bool): void {
 
 extern function nativeIrStage(): i32 from "./libpaper-bootstrap.so" as "paper_ir_stage";
 extern function nativeJsonPath(file: i32): void from "./libpaper-bootstrap.so" as "paper_write_json_path";
+extern function nativeBoogieLocation(file: i32, line: i32, column: i32): void from "./libpaper-bootstrap.so" as "paper_write_boogie_location";
+
+export function outputBoogieLocation(file: i32, line: i32, column: i32): void {
+    unsafe { nativeBoogieLocation(file, line, column); }
+}
 extern function nativeCompilationTarget(): i32 from "./libpaper-bootstrap.so" as "paper_compilation_target";
 
 export function compilationTarget(): i32 {

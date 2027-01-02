@@ -1,6 +1,7 @@
 import { staticInitializer, requireFieldAccess, functionConstructor, constructorClass, baseClass, methodReceiver, ownFieldCount, firstField, fieldAt, length, findField, fieldType, declaringClass } from "./symbols";
 import { irStage, beginStatement, endStatement, statementData, recordIrLocal, recordIrCapture, resetIrRecords } from "./ir_records";
 import { emitIrFunction } from "./ir_dump";
+import { emitBoogieFunction } from "./boogie_emit";
 import { inAsyncBody, recordFrameLocal, recordFrameCapture, recordFrameHandler, unwindAsyncLocals, unwindBeforeGuard, cleanupFrameLocal, beginAsyncBody, completeAsyncBody, endAsyncBody, emitAwait } from "./async_emit";
 import { memoryEffect } from "./effects";
 import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain, markNoExport } from "./domains";
@@ -1241,7 +1242,8 @@ function compileFunction(fn: i32, inferResult: bool): void {
     if (falls && result != 0) tokenError(functionName(fn), "function may end without returning a value");
     if (falls) flowReturn(0);
     finishFlow(state(10) != 0, state(5));
-    if (irStage() != 0) emitIrFunction(fn, state(5), nodes);
+    if (irStage() == 3) emitBoogieFunction(fn, state(5), nodes);
+    else if (irStage() != 0) emitIrFunction(fn, state(5), nodes);
     resize(8, locals);
     resize(9, nodes);
     seek(priorToken);

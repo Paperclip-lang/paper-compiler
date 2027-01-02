@@ -131,7 +131,7 @@ export function suspendFlow(node: i32, token: i32): void {
 }
 
 export function statementFlow(kind: i32, first: i32, second: i32, token: i32): void {
-    if (irStage() != 2) return;
+    if (irStage() < 2) return;
     const row = event(11, kind, token);
     if (row != 0) {
         store(12, row, 3, first);

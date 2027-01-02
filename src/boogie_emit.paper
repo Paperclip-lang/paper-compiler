@@ -1,0 +1,301 @@
+import { word, store, output, outputByte, outputNumber, outputUnsigned, outputBoogieLocation, muteOutput } from "./platform";
+import { size } from "./table";
+import { tokenError, tokenText, outputToken, tokenFile, tokenLine, tokenColumn, tokenStart, tokenEnd, tokenByte, firstToken } from "./lexer";
+import { nodeKind, nodeType, nodeA, nodeB, nodeToken } from "./expressions";
+import { functionName, functionResult, functionAsync, functionThread, functionLocal, firstThrown,
+         firstCapture, arity, integer, signedInt, integerLimit, magnitude } from "./symbols";
+
+export function startBoogie(): void {
+    store(0, 7, 3, 0);
+    output("// Generated from Paper MIR. Verify with: boogie /printModel:1 file.bpl\n");
+    output("function paper_abs(x: int): int { if x < 0 then -x else x }\n");
+    output("function paper_div(x: int, y: int): int {\n");
+    output("  if (x < 0) == (y < 0) then paper_abs(x) div paper_abs(y) else -(paper_abs(x) div paper_abs(y))\n");
+    output("}\n");
+}
+
+export function endBoogie(): void {
+    if (word(0, 7, 3) == 0) tokenError(firstToken(0), "Boogie emission requires at least one function body");
+}
+
+function outputTokenLocation(token: i32): void {
+    outputBoogieLocation(tokenFile(token), tokenLine(token), tokenColumn(token));
+}
+
+function name(prefix: string, id: i32): void {
+    output(prefix);
+    outputNumber(id);
+    if (prefix == "v") {
+        const token = word(22, id, 0);
+        const length = tokenEnd(token) - tokenStart(token);
+        output("_");
+        for (let i = 0; i < length; i++) {
+            const byte = tokenByte(token, i);
+            if ((byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)) outputByte(byte);
+            else output("_");
+        }
+    }
+}
+
+function scalar(ty: i32, token: i32): void {
+    if (ty != 1 && !integer(ty)) tokenError(token, "Boogie emission supports only integer and bool values");
+    if (ty == 1) output("bool");
+    else output("int");
+}
+
+function lower(ty: i32): void {
+    if (signedInt(ty)) {
+        output("-");
+        outputUnsigned(integerLimit(ty, true));
+    } else output("0");
+}
+
+function range(ty: i32, prefix: string, id: i32): void {
+    lower(ty);
+    output(" <= ");
+    name(prefix, id);
+    output(" && ");
+    name(prefix, id);
+    output(" <= ");
+    outputUnsigned(integerLimit(ty, false));
+}
+
+function assertion(token: i32, reason: string): void {
+    output("  assume {:captureState \"");
+    outputTokenLocation(token);
+    output("\"} true;\n  assert {:msg \"");
+    outputTokenLocation(token);
+    output(": ");
+    output(reason);
+    output("\"} ");
+}
+
+function overflow(ty: i32, token: i32, prefix: string, id: i32): void {
+    assertion(token, "integer overflow");
+    range(ty, prefix, id);
+    output(";\n");
+}
+
+function divideChecks(ty: i32, token: i32, left: i32, right: i32): void {
+    assertion(token, "integer division by zero");
+    name("e", right);
+    output(" != 0;\n");
+    if (signedInt(ty)) {
+        assertion(token, "integer overflow");
+        output("!(");
+        name("e", left);
+        output(" == ");
+        lower(ty);
+        output(" && ");
+        name("e", right);
+        output(" == -1);\n");
+    }
+}
+
+function arithmetic(token: i32): bool {
+    return tokenText(token, "+") || tokenText(token, "-") || tokenText(token, "*") ||
+           tokenText(token, "/") || tokenText(token, "%");
+}
+
+function comparison(token: i32): bool {
+    return tokenText(token, "==") || tokenText(token, "!=") || tokenText(token, "===") ||
+           tokenText(token, "!==") || tokenText(token, "<") ||
+           tokenText(token, "<=") || tokenText(token, ">") || tokenText(token, ">=");
+}
+
+function expression(node: i32): void {
+    const token = nodeToken(node);
+    const kind = nodeKind(node);
+    const ty = nodeType(node);
+    const left = nodeA(node);
+    const right = nodeB(node);
+    if (kind == 6) {
+        if (!(tokenText(token, "!") && ty == 1) && !(tokenText(token, "-") && integer(ty))) {
+            tokenError(token, "unsupported unary operator for Boogie emission");
+        }
+        expression(left);
+    } else if (kind == 7) {
+        if (!comparison(token) && !(arithmetic(token) && integer(ty))) {
+            tokenError(token, "unsupported binary operator for Boogie emission");
+        }
+        expression(left);
+        expression(right);
+        if (tokenText(token, "/") || tokenText(token, "%")) divideChecks(ty, token, left, right);
+    } else if (kind != 1 && kind != 3 && kind != 5) tokenError(token, "unsupported expression for Boogie emission");
+
+    output("  ");
+    name("e", node);
+    output(" := ");
+    if (kind == 1) {
+        if (left != 0) output("-");
+        outputUnsigned(magnitude(token));
+    } else if (kind == 3) outputToken(token);
+    else if (kind == 5) name("v", word(9, node, 12));
+    else if (kind == 6) {
+        outputToken(token);
+        name("e", left);
+    } else if (tokenText(token, "/") || tokenText(token, "%")) {
+        if (tokenText(token, "%")) {
+            name("e", left);
+            output(" - ");
+            name("e", right);
+            output(" * ");
+        }
+        output("paper_div(");
+        name("e", left);
+        output(", ");
+        name("e", right);
+        output(")");
+    } else {
+        name("e", left);
+        output(" ");
+        if (tokenText(token, "===")) output("==");
+        else if (tokenText(token, "!==")) output("!=");
+        else outputToken(token);
+        output(" ");
+        name("e", right);
+    }
+    output(";\n");
+    if ((kind == 6 && integer(ty)) || (kind == 7 && arithmetic(token))) overflow(ty, token, "e", node);
+}
+
+function operation(row: i32): void {
+    const kind = word(12, row, 0);
+    if (kind <= 6) return;
+    const token = word(12, row, 2);
+    if (kind == 8 || kind == 13 || kind == 14) tokenError(token, "calls are unsupported for Boogie emission");
+    if (kind != 11) tokenError(token, "unsupported operation for Boogie emission");
+    const statement = word(12, row, 1);
+    const first = word(12, row, 3);
+    const second = word(12, row, 4);
+    if (statement == 4) {
+        expression(first);
+        return;
+    }
+    let slot = first;
+    if (statement == 3) {
+        if (nodeKind(first) != 5 || !tokenText(token, "=")) {
+            tokenError(token, "Boogie emission supports only simple assignment to locals");
+        }
+        slot = word(9, first, 12);
+    } else if (statement != 2) tokenError(token, "unsupported statement for Boogie emission");
+    if (second == 0) return;
+    expression(second);
+    output("  ");
+    name("v", slot);
+    output(" := ");
+    name("e", second);
+    output(";\n");
+}
+
+function blockLabel(prefix: string, id: i32): void {
+    name(prefix, id);
+    output(":\n");
+}
+
+function jump(prefix: string, id: i32): void {
+    output("  goto ");
+    name(prefix, id);
+    output(";\n");
+}
+
+function block(fn: i32, id: i32): void {
+    blockLabel("b", id);
+    if (word(10, id, 4) == 0) {
+        output("  assume false;\n  return;\n");
+        return;
+    }
+    for (let row = word(10, id, 0); row != 0; row = word(12, row, 7)) operation(row);
+    const term = word(10, id, 8);
+    const yes = word(10, id, 2);
+    const no = word(10, id, 3);
+    if (term == 1) {
+        const result = word(10, id, 9);
+        if (result != 0) {
+            expression(result);
+            output("  paper_result := ");
+            name("e", result);
+            output(";\n");
+        }
+        output("  return;\n");
+    } else if (term != 0 || word(10, id, 10) != 0 || word(10, id, 11) != 0 || word(10, id, 12) != 0) {
+        tokenError(functionName(fn), "unsupported control transfer for Boogie emission");
+    } else if (no != 0) {
+        const condition = word(10, id, 7);
+        if (condition == 0) tokenError(functionName(fn), "unsupported branch for Boogie emission");
+        expression(condition);
+        output("  goto ");
+        name("yes", id);
+        output(", ");
+        name("no", id);
+        output(";\n");
+        blockLabel("yes", id);
+        output("  assume ");
+        name("e", condition);
+        output(";\n");
+        jump("b", yes);
+        blockLabel("no", id);
+        output("  assume !");
+        name("e", condition);
+        output(";\n");
+        jump("b", no);
+    } else if (yes != 0) jump("b", yes);
+    else tokenError(functionName(fn), "unsupported control transfer for Boogie emission");
+}
+
+export function emitBoogieFunction(fn: i32, slots: i32, firstNode: i32): void {
+    const token = functionName(fn);
+    const result = functionResult(fn);
+    if (functionAsync(fn) || functionThread(fn) || functionLocal(fn) || firstThrown(fn) != 0 || firstCapture(fn) != 0) {
+        tokenError(token, "unsupported function signature for Boogie emission");
+    }
+    muteOutput(false);
+    store(0, 7, 3, 1);
+    output("\n// ");
+    outputTokenLocation(token);
+    output(": ");
+    outputToken(token);
+    output("\n");
+    output("procedure ");
+    name("paper_fn_", fn);
+    output("(");
+    for (let id = 1; id <= arity(fn); id++) {
+        if (id > 1) output(", ");
+        name("v", id);
+        output(": ");
+        scalar(word(22, id, 1), word(22, id, 0));
+    }
+    output(")");
+    if (result != 0) {
+        output(" returns (paper_result: ");
+        scalar(result, token);
+        output(")");
+    }
+    output("\n");
+    for (let id = 1; id <= arity(fn); id++) {
+        const ty = word(22, id, 1);
+        if (integer(ty)) {
+            output("  requires ");
+            range(ty, "v", id);
+            output(";\n");
+        }
+    }
+    output("{\n");
+    for (let id = arity(fn) + 1; id <= slots; id++) {
+        output("  var ");
+        name("v", id);
+        output(": ");
+        scalar(word(22, id, 1), word(22, id, 0));
+        output(";\n");
+    }
+    for (let node = firstNode + 1; node <= size(9); node++) {
+        output("  var ");
+        name("e", node);
+        output(": ");
+        scalar(nodeType(node), nodeToken(node));
+        output(";\n");
+    }
+    for (let id = 1; id <= size(10); id++) block(fn, id);
+    output("}\n");
+    muteOutput(true);
+}

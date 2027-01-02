@@ -38,7 +38,7 @@ node .\test-windows.mjs ..\paper-lang
 
 The bootstrap builds stage 1 with the reference compiler, runs each successive compiler on the Paper sources, then checks the generated C byte for byte. It publishes the Windows executables and their support library in `build/windows`. The bridge also has a `libpaper-bootstrap.so` filename on Windows so that all generations use the same Paper FFI declarations. Both Windows filenames contain the PE DLL. The source-tree CLI uses Node.js to launch stage 2 and Clang during development and tests. Release packaging builds the native CLI from the [Paperclip runner sources](https://github.com/Paperclip-lang/paperclip-paper/tree/main/runner).
 
-`paper` supports `check`, `run`, `build` and `emit-ir`. Build formats are `native`, `shared`, `c`, `llvm-ir` and `llvm-bc`. `emit-ir --stage c` shows the directly generated C and `--stage llvm` shows Clang's LLVM IR. On Linux, pass `--target x86_64-w64-windows-gnu` to cross-compile Windows programs with LLVM-MinGW in `PAPER_CLANG`.
+`paper` supports `check`, `run`, `build` and `emit-ir`. Build formats are `native`, `shared`, `c`, `llvm-ir`, `llvm-bc` and `boogie`. `emit-ir --stage c` shows the directly generated C and `--stage llvm` shows Clang's LLVM IR. On Linux, pass `--target x86_64-w64-windows-gnu` to cross-compile Windows programs with LLVM-MinGW in `PAPER_CLANG`.
 
 ### C ABI libraries
 
@@ -469,6 +469,17 @@ For manual linking, include `runtime/io.c`, `runtime/net.c` and `runtime/memory.
 ### Effect analysis and IR
 
 The compiler infers effects from reachable control flow, call dependencies and implicit destruction. Effects propagate through recursive calls and project ambient memory effects into the caller's memory context. A `pure function` requires an empty inferred effect set. `local function` adds a local effect, and thread entry points reject thread-local effects.
+
+### Arithmetic verification
+
+`--emit boogie` lowers checked MIR to a `.bpl` file. It accepts synchronous functions using integer and Boolean values, local variables, simple assignments, comparisons, branches and returns. Each function is checked for every input in the range of its parameter types. This first version rejects calls, loops, casts, short-circuit operators and operations outside the scalar subset.
+
+```sh
+paper build examples/boogie.paper --emit boogie -o example.bpl
+boogie /printModel:1 example.bpl
+```
+
+Install Boogie and an SMT solver such as Z3 to run the second command. Emitting the file needs only the Paper compiler. The example verifies `divideSafely` and reports two errors in `divideAfterIncrement`, an overflow with `value = 2147483647` and division by zero with `divisor = 0`. Diagnostics include the original Paper file, line and column. The model includes the parameter values and the values at the failed check. The same encoding checks the signed minimum divided by `-1` and follows Paper's truncation toward zero for signed division and remainder.
 
 Run `./bin/paper emit-ir source.paper --stage hir` to see function signatures, effect summaries, typed expressions and lexical statement trees. Use `--stage mir` for the same typed expression table plus basic blocks with control transfers, resumption points, ownership operations and source locations. Both commands emit JSON using the self-hosted compiler's representation. Expression, local and block IDs are scoped to a function. The reference compiler has its own MIR instruction format.
 

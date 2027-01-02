@@ -1,0 +1,12 @@
+pure function divideSafely(total: i32, divisor: i32): i32 {
+    if (divisor == 0) { return 0; }
+    if (divisor == -1) {
+        if (total == -2147483648) { return 0; }
+    }
+    return total / divisor;
+}
+
+pure function divideAfterIncrement(value: i32, divisor: i32): i32 {
+    const incremented = value + 1;
+    return incremented / divisor;
+}

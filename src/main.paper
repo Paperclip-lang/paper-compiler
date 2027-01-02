@@ -6,6 +6,7 @@ import { preamble, cExportHeader } from "./emitter";
 import { tokenError, firstToken } from "./lexer";
 import { selectIrStage } from "./ir_records";
 import { startIr, endIr } from "./ir_dump";
+import { startBoogie, endBoogie } from "./boogie_emit";
 
 function main(): i32 {
     openRoot();
@@ -17,27 +18,31 @@ function main(): i32 {
     inferAccess();
     inferEffects();
     const mode = requestedIrStage();
+    const boogie = mode == 6;
     let stage = 0;
     if (mode == 1 || mode == 2) stage = mode;
+    if (boogie) stage = 3;
     let entry = 0;
     if (mode == 3 || mode == 4) {
         if (!hasCExports()) tokenError(firstToken(0), "shared library requires an export c function in its entry module");
-    } else entry = entryFunction(mode != 5 || !hasCExports());
+    } else if (!boogie) entry = entryFunction(mode != 5 || !hasCExports());
     selectSection(1);
     selectIrStage(stage);
     if (stage != 0) {
-        startIr(entry);
+        if (boogie) startBoogie();
+        else startIr(entry);
         muteOutput(true);
     }
     if (mode == 4) cExportHeader();
     else {
         compileFunctions();
-        preamble(entry);
+        if (!boogie) preamble(entry);
     }
     if (stage != 0) {
         selectSection(1);
         muteOutput(false);
-        endIr();
+        if (boogie) endBoogie();
+        else endIr();
     }
     commitOutput();
     return 0;

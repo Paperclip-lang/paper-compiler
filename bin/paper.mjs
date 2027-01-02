@@ -14,7 +14,7 @@ const usage = [
   "Usage",
   "  paper check <source.paper>",
   "  paper run <source.paper> [-O0|-O2] [-- arguments...]",
-  "  paper build <source.paper> [-O0|-O2] [--emit native|shared|c|llvm-ir|llvm-bc] [-o output] [--target triple]",
+  "  paper build <source.paper> [-O0|-O2] [--emit native|shared|c|llvm-ir|llvm-bc|boogie] [-o output] [--target triple]",
   "  paper emit-ir <source.paper> [--stage hir|mir|c|llvm] [-O0|-O2] [--target triple]",
   "  Native link options: --static-ffi library archive, --link-archive archive, --link-lib name",
   "  --no-stack-trace  Return empty exception stack traces",
@@ -64,7 +64,7 @@ function options(args) {
     }
     else throw new Error("unknown option " + flag);
   }
-  if (!["native", "shared", "c", "llvm-ir", "llvm-bc"].includes(opts.format)) throw new Error("unsupported format " + opts.format);
+  if (!["native", "shared", "c", "llvm-ir", "llvm-bc", "boogie"].includes(opts.format)) throw new Error("unsupported format " + opts.format);
   if (opts.format !== "native" && opts.format !== "shared" && opts.link.length) {
     throw new Error("native link options require native or shared output");
   }
@@ -174,10 +174,20 @@ function paper(args) {
   const work = mkdtempSync(join(build, ".paper."));
   const source = join(work, "program.c");
   const shared = opts.format === "shared";
+  const boogie = opts.format === "boogie";
   try {
-    const stage = shared ? "shared" : opts.command === "check" ? "check" : "";
+    const stage = boogie ? "boogie" : shared ? "shared" : opts.command === "check" ? "check" : "";
     const status = compile({ output: source, stage });
     if (status !== 0) return status;
+    if (boogie) {
+      if (!readFileSync(source, "utf8").startsWith("// Generated from Paper MIR.")) {
+        throw new Error("bundled compiler does not support Boogie emission");
+      }
+      const destination = artifactDestination(opts.output ?? resolve(basename(opts.source, ".paper") + ".bpl"));
+      publishArtifact(source, destination);
+      console.log(destination);
+      return 0;
+    }
     if (opts.staticFfi.size) {
       const generated = new Set(readFileSync(source, "utf8").split(/\r?\n/));
       for (const [library, definition] of opts.staticFfi) {

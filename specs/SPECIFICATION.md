@@ -1273,6 +1273,12 @@ func @rename(user: place<User>, name: place<string>) -> void
   ; failure path must end both accesses and drop any initialized temporary
 ```
 
+#### Boogie emission
+
+`paper build <source> --emit boogie` emits a verification program from checked MIR. The first implementation lowers scalar synchronous functions, local declarations and assignments, comparisons, branches, and returns. Its input has no required `main` function. Unsupported operations are compilation errors.
+
+The verifier models fixed-width Paper integers as mathematical integers constrained to their declared ranges. A checked calculation asserts its range before its result is used. Division and remainder assert a nonzero divisor and exclude the signed minimum paired with `-1`. Division truncates toward zero. Remainder equals the dividend minus the divisor times the truncated quotient. These checks use the original Paper source location in Boogie diagnostics and models.
+
 ### 14.4 TypeScript implementation sketch
 
 The below describes *compiler implementation data*, not Paper surface syntax. Use typed IDs or branded numbers, arrays/maps, explicit tagged unions and diagnostics rather than dynamic class hierarchies. Refactor once the verifier grows.

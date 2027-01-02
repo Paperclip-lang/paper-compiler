@@ -628,7 +628,21 @@ int32_t paper_ir_stage(void) {
     if (stage && !strcmp(stage, "shared")) return 3;
     if (stage && !strcmp(stage, "header")) return 4;
     if (stage && !strcmp(stage, "check")) return 5;
+    if (stage && !strcmp(stage, "boogie")) return 6;
     return 0;
+}
+
+void paper_write_boogie_location(int32_t file, int32_t line, int32_t column) {
+    if (muted && !reporting) return;
+    const unsigned char *path = (const unsigned char *)find_source(file)->path;
+    FILE *stream = output();
+    // Keep diagnostic strings valid even for paths containing quotes or control characters.
+    for (; *path; path++) {
+        if (*path < 32 || *path == '"' || *path == '\\' || *path == '%') {
+            if (fprintf(stream, "%%%02X", (unsigned)*path) < 0) io_error("compiler output");
+        } else if (fputc(*path, stream) == EOF) io_error("compiler output");
+    }
+    if (fprintf(stream, ":%" PRId32 ":%" PRId32, line, column) < 0) io_error("compiler output");
 }
 
 int32_t paper_compilation_target(void) {

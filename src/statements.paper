@@ -7,10 +7,11 @@ import { ambientDomain, selectDomain, managerType, localDomain, setLocalDomain, 
 import { word, store, output, muteOutput } from "./platform";
 import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText, tokenKind, sameToken } from "./lexer";
-import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced } from "./cursor";
+import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced, closingToken } from "./cursor";
 import { contractMethod, scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
          functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, accessSummaryExclusive, markAccessSummaryExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
-import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
+import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner,
+         bindAlias, bindExclusiveAlias, receiverReborrow, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowExit, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
 import { callBaseConstructor, constructorField, assignEnvironment, expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
 import { fullExpr, returnExpr, initializeField, assign, slotName, cType, declaration, cleanupAttribute, variable, runtimeSite, cSite } from "./emitter";
@@ -25,6 +26,8 @@ import { declareHiddenLocal } from "./scope";
 import { ordinaryArray, patternLocal, patternIndex, patternProjection, slicedArray, remainingObject,
          objectKeys, collectionLength, collectionItem, iterationTest, requireType } from "./expressions";
 import { propertyTarget, assignProperty } from "./expressions";
+import { receiverBorrowCall } from "./expressions";
+import { accessorKind, receiverReturnState, setReceiverReturnState, recordReturnOwnership, returnsReceiverBorrow } from "./symbols";
 
 function rightHand(ty: i32, canAwait: bool): i32 {
     if (canAwait && startsAwait()) return awaitExpression(ty);
@@ -55,8 +58,15 @@ function binding(mutable: bool, canAwait: bool): void {
     let ty = -1;
     if (accept(":") && !accept("auto")) ty = readType(false);
     let init = 0;
+    let borrowReceiver = false;
     if (accept("=")) {
-        if (startsManagerInitializer()) {
+        if (at("borrow") && tokenText(cursor() + 1, "this")) {
+            const borrowToken = next();
+            if (!canBorrowReceiver(state(2))) tokenError(borrowToken, "borrow this requires a synchronous instance method");
+            init = expression(ty);
+            if (nodeKind(init) != 5 || nodeA(init) != state(7) + 1) tokenError(borrowToken, "borrow this requires the entire receiver");
+            borrowReceiver = true;
+        } else if (startsManagerInitializer()) {
             if (mutable || ty >= 0) tokenError(token, "declare a memory manager with an inferred const initializer");
             init = managerInitializer();
         } else if (startsChannelInitializer()) {
@@ -70,13 +80,19 @@ function binding(mutable: bool, canAwait: bool): void {
     } else if (!mutable || ty < 0) {
         tokenError(token, "declaration requires an initializer or a typed let");
     }
-    bindValue(token, ty, init, mutable, false);
+    bindValueWithBorrow(token, ty, init, mutable, false, borrowReceiver);
     endStatement(parent);
 }
 
 function bindValue(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool): i32 {
+    return bindValueWithBorrow(token, ty, init, mutable, hidden, false);
+}
+
+function bindValueWithBorrow(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool, borrowReceiver: bool): i32 {
     if (ty == 0) tokenError(token, "cannot store a void result");
     if (scopedClosure(ty) && mutable) tokenError(token, "a scoped closure requires a const binding");
+    const exclusive = borrowReceiver || receiverBorrowCall(init);
+    if (exclusive && mutable) tokenError(token, "an exclusive borrow requires a const binding");
     let row = 0;
     if (hidden) row = declareHiddenLocal(token, ty, state(6));
     else row = declareLocal(token, ty, mutable, state(6));
@@ -125,7 +141,10 @@ function bindValue(token: i32, ty: i32, init: i32, mutable: bool, hidden: bool):
         }
         output("=");
         fullExpr(init, false);
-        if (borrowedFrom != 0) bindAlias(row, borrowedFrom, token);
+        if (borrowedFrom != 0) {
+            if (exclusive) bindExclusiveAlias(row, borrowedFrom, token, borrowReceiver);
+            else bindAlias(row, borrowedFrom, token);
+        }
         if (scopedClosure(ty) && nodeKind(init) == 42) setClosureInputs(row, nodeB(init));
         markInitialized(row, token);
     } else if (owned && !inAsyncBody()) output("={0}");
@@ -1091,10 +1110,7 @@ function statement(): bool {
             if (inAsyncBody() && taskArrayType(nodeType(result))) tokenError(nodeToken(result), "async results cannot contain task handles");
             if (nodeType(result) == 0) tokenError(nodeToken(result), "use a bare return in a void function");
             if (ty < 0) setState(8, nodeType(result));
-            if (managed(nodeType(result)) || taskOwner(nodeType(result))) {
-                requireOwned(result);
-                requireDomain(result, 0);
-            }
+            checkResultOwnership(result);
             if (awaited(result)) emitAwait(result);
             if (inAsyncBody()) output("p_f->result=");
             else output("return ");
@@ -1113,6 +1129,39 @@ function statement(): bool {
     need(";");
     output(";\n");
     return falls;
+}
+
+function canBorrowReceiver(fn: i32): bool {
+    return methodReceiver(fn) != 0 && !functionAsync(fn) && !functionConstructor(fn) &&
+        !contractMethod(fn) && accessorKind(fn) == 0 && !tokenText(functionName(fn), "clone");
+}
+
+function checkResultOwnership(result: i32): void {
+    const ty = nodeType(result);
+    if (!managed(ty) && !taskOwner(ty)) return;
+    const fn = state(2);
+    const borrowed = nodeKind(result) == 5 && receiverReborrow(nodeA(result));
+    if (canBorrowReceiver(fn)) recordReturnOwnership(fn, borrowed, nodeToken(result));
+    if (borrowed) {
+        if (ty != methodReceiver(fn)) tokenError(nodeToken(result), "borrowed method result must have the receiver type");
+    } else {
+        requireOwned(result);
+        requireDomain(result, 0);
+    }
+}
+
+// Only an explicit receiver reborrow can introduce a borrowed result. Find
+// candidates before inferring bodies so calls can resolve forward declarations.
+function candidateReceiverReturn(fn: i32): bool {
+    if (canBorrowReceiver(fn)) {
+        const body = functionBody(fn);
+        const end = closingToken(body, "{", "}");
+        for (let token = body + 1; token < end; token++) {
+            if (tokenText(token, "borrow") && tokenText(token + 1, "this")) return true;
+        }
+    }
+    setReceiverReturnState(fn, 2);
+    return false;
 }
 
 function arrowBody(fn: i32): void {
@@ -1150,6 +1199,8 @@ function arrowBody(fn: i32): void {
 }
 
 function compileFunction(fn: i32, inferResult: bool): void {
+    const discoverReceiver = inferResult && receiverReturnState(fn) == 0 && candidateReceiverReturn(fn);
+    if (discoverReceiver) setReceiverReturnState(fn, 1);
     const priorTypeArguments = genericArguments();
     selectGenericArguments(functionGenericArguments(fn));
     const priorTrace = specializationTrace();
@@ -1238,6 +1289,7 @@ function compileFunction(fn: i32, inferResult: bool): void {
     if (result < 0) result = 0;
     if (functionThread(fn) && (managed(result) || taskOwner(result))) tokenError(functionName(fn), "thread results require copyable data");
     if (inferResult) setFunctionResult(fn, result);
+    if (discoverReceiver) setReceiverReturnState(fn, 2);
     if (falls && result != 0) tokenError(functionName(fn), "function may end without returning a value");
     if (falls) flowReturn(0);
     finishFlow(state(10) != 0, state(5));
@@ -1272,6 +1324,15 @@ export function inferFunction(fn: i32, token: i32): void {
     if (inferring(fn)) tokenError(token, "recursive call needs an explicit return type");
     startInference(fn);
     compileFunction(fn, true);
+}
+
+export function inferReceiverReturn(fn: i32, token: i32): void {
+    if (functionResult(fn) != methodReceiver(fn) || methodReceiver(fn) == 0 || receiverReturnState(fn) == 2) return;
+    if (receiverReturnState(fn) == 1) {
+        if (returnsReceiverBorrow(fn)) return;
+        tokenError(token, "cannot infer a recursive borrowed receiver result before its return");
+    }
+    if (candidateReceiverReturn(fn)) compileFunction(fn, true);
 }
 
 export function discoverLiteral(fn: i32): void {

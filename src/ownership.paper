@@ -140,7 +140,7 @@ export function statementFlow(kind: i32, first: i32, second: i32, token: i32): v
     }
 }
 
-function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32): i32 {
+function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32, parentLoan: i32): i32 {
     const row = event(kind, root, token);
     if (row == 0) return 0;
     store(12, row, 3, mode);
@@ -148,26 +148,29 @@ function accessEvent(kind: i32, root: i32, token: i32, mode: i32, alias: bool, p
     if (alias) store(12, row, 4, 1);
     store(12, row, 5, param);
     store(12, row, 9, context);
+    store(12, row, 10, parentLoan);
     return row;
 }
 
 // Modes are zero for reads, -1 for writes and a parameter ID for call-dependent access.
-export function accessFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32): void {
-    accessEvent(4, root, token, mode, alias, param, context);
+export function accessFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32, parentLoan: i32): void {
+    accessEvent(4, root, token, mode, alias, param, context, parentLoan);
 }
 
-export function beginFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32): i32 {
-    const row = accessEvent(5, root, token, mode, alias, param, context);
+export function beginFlow(root: i32, token: i32, mode: i32, alias: bool, param: i32, context: i32, parentLoan: i32): i32 {
+    keepFlow(parentLoan, token);
+    const row = accessEvent(5, root, token, mode, alias, param, context, parentLoan);
     if (row == 0) return 0;
     const loan = append(13);
     store(13, loan, 0, row);
     store(13, loan, 1, state(9));
+    store(13, loan, 2, parentLoan);
     store(12, row, 8, loan);
     return loan;
 }
 
 export function keepFlow(loan: i32, token: i32): void {
-    if (loan != 0) event(6, loan, token);
+    for (let current = loan; current != 0; current = word(13, current, 2)) event(6, current, token);
 }
 
 function markReachable(): void {
@@ -323,6 +326,13 @@ function liveOut(block: i32): bool {
     return (first != 0 && word(10, first, 5) != 0) || (second != 0 && word(10, second, 5) != 0);
 }
 
+function authorizedBy(op: i32, loan: i32): bool {
+    for (let parent = word(12, op, 10); parent != 0; parent = word(13, parent, 2)) {
+        if (parent == loan) return true;
+    }
+    return false;
+}
+
 function verifyLoan(loan: i32): void {
     const origin = word(13, loan, 0);
     const root = word(12, origin, 1);
@@ -364,7 +374,7 @@ function verifyLoan(loan: i32): void {
             if (kind == 6 && word(12, op, 1) == loan) live = true;
             if (live && kind == 7) tokenError(word(12, op, 2), "a live borrow cannot cross await");
             if (live && (kind == 4 || kind == 5) && word(12, op, 1) == root &&
-                (exclusive || accessWrites(op))) {
+                (exclusive || accessWrites(op)) && !authorizedBy(op, loan)) {
                 tokenError(word(12, op, 2), "conflicting access while a borrow is live");
             }
         }

@@ -19,7 +19,7 @@ import { managerType, managerCode } from "./domains";
 import { hasEffect, orderedEffect, outputEffect } from "./effects";
 import { irStage } from "./ir_records";
 import { objectType } from "./symbols";
-import { firstThrown, nextThrown, thrownType, pureCallable } from "./symbols";
+import { firstThrown, nextThrown, thrownType, pureCallable, returnsReceiverBorrow } from "./symbols";
 
 function jsonBool(value: bool): void {
     if (value) output("true");
@@ -677,6 +677,7 @@ function signature(fn: i32): void {
     location(functionName(fn));
     output(",\"result\":");
     dumpType(functionResult(fn));
+    if (returnsReceiverBorrow(fn)) output(",\"resultBorrow\":\"receiver\"");
     dumpThrows(firstThrown(fn));
     output(",\"exported\":");
     jsonBool(word(4, fn, 2) != 0);

@@ -9,7 +9,7 @@ import { pathMethod, enablePath } from "./path";
 import { enableFs, fsMethod, fsConstant, fsRecord, ensureFsStats } from "./fs";
 import { ensureJsonTypes, jsonRecord, jsonValueType, jsonConstant, jsonMethod, jsonReturnType, requireJsonShape } from "./json";
 import { ambientDomain, localDomain, managerKind, managerType, managerTypeOf, counterKind, requireManager, enableDomains } from "./domains";
-import { inferFunction, discoverLiteral } from "./statements";
+import { inferFunction, inferReceiverReturn, discoverLiteral } from "./statements";
 import { firstThrown, callableThrows, promiseThrows, nextThrown, thrownType, inferredErrorArgument, timeoutPromise, fsPromiseErrors } from "./symbols";
 import { word, store } from "./platform";
 import { append, size, state } from "./table";
@@ -20,7 +20,7 @@ import { baseClass, baseDistance, fieldAt, methodReceiver, firstConstructor, con
          integerLimit, readType, magnitude, arrayType, standardNamespace, instantType, durationType, temporal, functionAsync, asyncCallable, functionThread, promiseType, channelType, handleType, linearHandle, sharedType, sharedKind, threadType, enableSynchronization, containerType, taskOwner, taskArrayType, promiseAssignable, mergePromises } from "./symbols";
 import { resolveLocal, findLocal, localType, localId, guardMode } from "./scope";
 import { objectShape, objectType, firstOverride, fieldName } from "./symbols";
-import { accessorKind, propertyAccessor } from "./symbols";
+import { accessorKind, propertyAccessor, returnsReceiverBorrow } from "./symbols";
 import { findGeneric, genericKind, genericFile, genericSignature, genericParameterIndex, genericParameterCount,
          classTemplate, classTypeArgument, readGenericArguments, specializeFunction, specializeClass, instantiatedParameterType,
          instantiatedCallbackHint, genericBoundsFit } from "./symbols";
@@ -60,14 +60,20 @@ function make(kind: i32, ty: i32, token: i32, a: i32, b: i32): i32 {
 
 export function ownsExpr(node: i32): bool {
     if (!managed(nodeType(node)) && !linearHandle(nodeType(node))) return false;
+    if (receiverBorrowCall(node)) return false;
     const kind = nodeKind(node);
     return kind == 4 || kind == 9 || kind == 13 || kind == 18 || kind == 19 || kind == 20 || kind == 21 || kind == 30 || kind == 32 || kind == 34 || kind == 39 || kind == 41 || kind == 42 || kind == 43 || kind == 44 || kind == 45 || kind == 46 || kind == 47 || kind == 48 || kind == 49 || kind == 50 || kind == 51 || kind == 52 || kind == 53 || kind == 54 || kind == 55 || kind == 57 || kind == 60 || kind == 61 || kind == 63;
+}
+
+export function receiverBorrowCall(node: i32): bool {
+    return nodeKind(node) == 9 && nodeA(node) > 0 && returnsReceiverBorrow(nodeA(node));
 }
 
 export function rootOf(node: i32): i32 {
     const kind = nodeKind(node);
     if (kind == 5) return nodeA(node);
     if (kind == 10 || kind == 11) return rootOf(nodeA(node));
+    if (receiverBorrowCall(node)) return rootOf(nodeB(node));
     return 0;
 }
 
@@ -335,6 +341,7 @@ function namedCall(fn: i32, token: i32, receiver: i32): i32 {
 function finishNamedCall(fn: i32, token: i32, args: i32): i32 {
     if (functionAsync(fn)) requireAsync(token, "async call requires an async function");
     if (functionResult(fn) < 0) inferFunction(fn, token);
+    inferReceiverReturn(fn, token);
     let result = functionResult(fn);
     if (functionAsync(fn)) result = containerType(5, result, firstThrown(fn), token);
     return make(9, result, token, fn, args);
@@ -2483,8 +2490,7 @@ function methodCall(receiver: i32, ty: i32, token: i32, constructing: bool): i32
         requireArgument(value, param);
         tail = value;
     }
-    if (functionResult(winner) < 0) inferFunction(winner, token);
-    return make(9, functionResult(winner), token, winner, head);
+    return finishNamedCall(winner, token, head);
 }
 
 function staticMember(ty: i32): i32 {

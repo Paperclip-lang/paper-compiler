@@ -1,0 +1,29 @@
+class Slider {
+    min: f32;
+    max: f32;
+
+    constructor() {
+        this.min = -1.0;
+        this.max = -1.0;
+    }
+
+    setMin(value: f32) {
+        const that = borrow this;
+        const apply = () => { that.min = value; };
+        apply();
+        return that;
+    }
+
+    setMax(value: f32) {
+        const that = borrow this;
+        that.max = value;
+        return that;
+    }
+}
+
+function main(): void {
+    const s = new Slider();
+    s.setMin(0.0).setMax(100.0);
+    print(s.min);
+    print(s.max);
+}

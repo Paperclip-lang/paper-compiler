@@ -23,7 +23,8 @@ import { baseClass, fieldAt, declaringClass, ownFieldCount, methodReceiver, cont
          integer, signedInt, bitWidth, magnitude, temporal, asyncEnabled, functionAsync, asyncCallable, promiseType, promiseThrows, taskOwner, taskArrayType, taskArraysEnabled, channelType, handleType, threadType, sharedType, functionThread, synchronizationEnabled } from "./symbols";
 import { keepClosureInputs, keepClosureSlot, localId, localType, guardMode, startBorrow, readSlot, writeSlot, moveSlot } from "./scope";
 import { flowBlock, selectFlow, flowBranch, flowJump, flowCondition, flowExceptionBranch, flowRaise, keepFlow, callFlow, virtualCallFlow, indirectCallFlow, effectFlow, dropFlow, requireTaskConsumed } from "./ownership";
-import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited, rejectStaticCopyWrite, virtualCall, rangeEnd, spreadMode } from "./expressions";
+import { nodeKind, nodeType, nodeToken, nodeA, nodeB, nodeNext, nodeField, ownsExpr, rootOf, awaited,
+         rejectStaticCopyWrite, virtualCall, rangeEnd, spreadMode, receiverBorrowCall } from "./expressions";
 import { objectType, fieldName } from "./symbols";
 import { accessorKind, requireMethodAccess } from "./symbols";
 import { arrayMutationKind, arrayMutationValue } from "./expressions";
@@ -1406,11 +1407,12 @@ function cCall(node: i32): void {
             if (fn > 0 && named) mode = parameter(fn, index);
             if (virtual) mode = virtualAccessMode(mode);
             if (indirect) mode = callableAccessMode(input);
+            if (receiverBorrowCall(arg)) mode = -1;
             if (setter && index == 0) {
                 // Keep the receiver valid while evaluating the right-hand side.
                 // The exclusive access begins once the value has been evaluated.
                 rejectStaticCopyWrite(arg);
-                mode = 0;
+                if (!receiverBorrowCall(arg)) mode = 0;
             } else if (mode != 0 && exclusiveAccess(mode)) rejectStaticCopyWrite(arg);
             loan = startBorrow(rootOf(arg), nodeToken(arg), mode);
         } else emitExpr(arg);

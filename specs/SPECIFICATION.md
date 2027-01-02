@@ -215,6 +215,12 @@ Captured bindings cannot be reassigned. A scoped closure can modify the object b
 
 A class can declare synchronous methods with an implicit borrowing receiver named `this`. A method can read its receiver, modify fields when it has exclusive access, and call other methods. Reads, writes, consuming parameters, returned values and effects use the same checks as named functions.
 
+An ordinary synchronous instance method can explicitly reborrow its entire receiver with `const that = borrow this;`. The binding holds exclusive access to the receiver. It can be used to call methods, modify fields, or lend access to a scoped callback. Conflicting accesses to the receiver are rejected while the reborrow is live.
+
+Returning that binding makes the method result an exclusive borrow of its receiver. The compiler infers this contract from the body. The return type is the class of the receiver and can be inferred or written as a normal result type. Every successful return must agree on result ownership. Inherited method contracts must also agree on result ownership. Interface signatures continue to describe owned results.
+
+A call can use the borrowed result directly as the receiver of the next call or bind it to a `const` local. The receiver's owner remains at the call site and can be used again after the last use of the borrowed result. A result from a temporary receiver can only be used within the same full expression. A borrowed result cannot be transferred as an owned value. An exception raised by the method yields no borrowed result.
+
 ```typescript
 interface Resettable {
     reset(): void;

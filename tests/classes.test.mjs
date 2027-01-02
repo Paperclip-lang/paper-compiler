@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
@@ -19,6 +19,115 @@ function paper(name, source, command, ...flags) {
   if (result.error) throw result.error;
   return result;
 }
+
+const borrowedReceiverExample = readFileSync(join(root, "examples", "borrowed-receiver.paper"), "utf8");
+const sliderClass = borrowedReceiverExample.split("function main(): void")[0];
+
+test("returning a receiver borrow configures the original owner through a chain", () => {
+  for (const opt of ["-O0", "-O2"]) {
+    const run = paper("borrowed-receiver", borrowedReceiverExample, "run", opt);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.replaceAll("\r\n", "\n"), "0\n100\n");
+  }
+  const hir = paper("borrowed-receiver", borrowedReceiverExample, "emit-ir", "--stage", "hir");
+  assert.equal(hir.status, 0, hir.stderr);
+  const method = JSON.parse(hir.stdout).functions.find(fn => fn.name === "Slider.setMin");
+  assert.equal(method.resultBorrow, "receiver");
+});
+
+test("receiver borrows survive forward calls and end at last use or on a thrown path", () => {
+  const source = `
+    function main(): void {
+      const owner = new Slider();
+      const view = owner.setMin(3.0);
+      view.setMax(7.0);
+      print(owner.min);
+      print(owner.max);
+      try { owner.checked(0.0).setMax(9.0); }
+      catch (error: Exception) { owner.setMax(8.0); }
+      print(owner.max);
+      new Slider().setMin(1.0).setMax(4.0);
+    }
+    ${sliderClass.replace("    setMax", `
+    checked(value: f32): Slider throws Exception {
+        const that = borrow this;
+        that.min = value;
+        if (value == 0.0) throw new Exception("zero");
+        return that;
+    }
+    setMax`)}`;
+  const run = paper("receiver-borrow-paths", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "3\n7\n8\n");
+});
+
+test("borrowed results keep temporary receivers alive and destroy owners once", () => {
+  const decorated = sliderClass.replace("    setMin", '    drop(): void { print(this.min); }\n\n    setMin');
+  const source = decorated + `
+    function main(): void {
+      const owner = new Slider();
+      owner.setMin(2.0).setMax(5.0);
+      new Slider().setMin(3.0).setMax(6.0);
+      print(owner.max);
+    }`;
+  const run = paper("receiver-borrow-cleanup", source, "run");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.replaceAll("\r\n", "\n"), "3\n5\n2\n");
+});
+
+test("receiver borrow rejects conflicting accesses and ownership escapes", () => {
+  const cases = [
+    ["owner", "const s = new Slider(); const view = s.setMin(0.0); print(s.min); view.setMax(5.0);", /conflicting access/],
+    ["readonly", "const s = new Slider(); const view = s; view.setMin(0.0);", /read-only alias cannot supply exclusive access/],
+    ["two-arguments", "const s = new Slider(); inspectPair(s.setMin(0.0), s);", /conflicting access/],
+    ["temporary", "const view = new Slider().setMin(0.0); view.setMax(4.0);", /cannot bind a borrow of a temporary/],
+    ["transfer", "const s = new Slider(); consumeSlider(s.setMin(0.0));", /ownership transfer requires an owned value/],
+    ["await", "const s = new Slider(); const view = s.setMin(0.0); await yieldNow(); view.setMax(5.0);", /live borrow cannot cross await/],
+  ];
+  for (const [name, body, diagnostic] of cases) {
+    const head = name === "await" ? "async function" : "function";
+    const source = sliderClass + `
+      function inspectPair(first: Slider, second: Slider): void {}
+      function consumeSlider(move s: Slider): void {}
+      ${head} main(): void { ${body} }
+    `;
+    const run = paper("receiver-borrow-" + name, source, "check");
+    assert.equal(run.status, 1, name);
+    assert.match(run.stderr, diagnostic, name);
+  }
+});
+
+test("receiver reborrows check the method body and its result contract", () => {
+  const programs = [
+    [`class C {
+        value: i32;
+        change(): C {
+            const that = borrow this;
+            this.value = 1;
+            return that;
+        }
+      }
+      function main(): void {}`, /conflicting access/],
+    [`class C {
+        change(flag: bool): C {
+            const that = borrow this;
+            if (flag) return new C();
+            return that;
+        }
+      }
+      function main(): void {}`, /cannot mix owned and borrowed returns/],
+    [`interface Setter { set(): C; }
+      class C implements Setter {
+        set(): C { const that = borrow this; return that; }
+      }
+      function main(): void {}`, /result ownership differs from inherited signature/],
+  ];
+  for (const [index, [source, diagnostic]] of programs.entries()) {
+    const run = paper("receiver-borrow-contract-" + index, source, "check");
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, diagnostic);
+  }
+});
 
 const hierarchy = `
   export interface Value { value(): i32; }

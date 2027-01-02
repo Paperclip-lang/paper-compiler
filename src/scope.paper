@@ -38,8 +38,16 @@ function accessSummary(row: i32): i32 {
 }
 
 function readOnlyAlias(row: i32, root: i32): bool {
-    return root != row || (root < 0 && captureMode(-root) != 1);
+    if (root != row) return word(8, row, 14) == 0;
+    return root < 0 && captureMode(-root) != 1;
 }
+
+function aliasLoan(row: i32): i32 {
+    if (row <= 0) return 0;
+    return word(8, row, 7);
+}
+
+export function receiverReborrow(row: i32): bool { return row > 0 && word(8, row, 15) != 0; }
 
 function ownerRoot(row: i32): i32 {
     const root = aliasRoot(row);
@@ -109,6 +117,8 @@ export function declareLocal(token: i32, ty: i32, mutable: bool, floor: i32): i3
     store(8, row, 11, 0);
     store(8, row, 12, 0);
     store(8, row, 13, 0);
+    store(8, row, 14, 0);
+    store(8, row, 15, 0);
     if (mutable) store(8, row, 2, 1);
     forgetFlow(id, token);
     return row;
@@ -129,7 +139,7 @@ export function markInitialized(row: i32, token: i32): void {
 export function startBorrow(row: i32, token: i32, mode: i32): i32 {
     if (row == 0 || !managed(localType(row))) return 0;
     const root = ownerRoot(row);
-    return beginFlow(localId(root), token, mode, readOnlyAlias(row, root), accessSummary(root), effectDomain(localDomain(root)));
+    return beginFlow(localId(root), token, mode, readOnlyAlias(row, root), accessSummary(root), effectDomain(localDomain(root)), aliasLoan(row));
 }
 
 export function bindAlias(row: i32, origin: i32, token: i32): void {
@@ -137,10 +147,19 @@ export function bindAlias(row: i32, origin: i32, token: i32): void {
     store(8, row, 7, startBorrow(origin, token, 0));
 }
 
+export function bindExclusiveAlias(row: i32, origin: i32, token: i32, receiver: bool): void {
+    store(8, row, 6, ownerRoot(origin));
+    store(8, row, 7, startBorrow(origin, token, -1));
+    store(8, row, 14, 1);
+    if (receiver) store(8, row, 15, 1);
+}
+
 function access(row: i32, token: i32, mode: i32): void {
     if (row == 0 || !managed(localType(row))) return;
     const root = ownerRoot(row);
-    accessFlow(localId(root), token, mode, readOnlyAlias(row, root), accessSummary(root), effectDomain(localDomain(root)));
+    const loan = aliasLoan(row);
+    keepFlow(loan, token);
+    accessFlow(localId(root), token, mode, readOnlyAlias(row, root), accessSummary(root), effectDomain(localDomain(root)), loan);
 }
 
 export function setClosureInputs(row: i32, inputs: i32): void { store(8, row, 11, inputs); }
@@ -157,7 +176,6 @@ export function keepClosureSlot(row: i32, token: i32): void {
 
 export function readSlot(row: i32, token: i32): void {
     useFlow(localId(row), token);
-    if (row > 0) keepFlow(word(8, row, 7), token);
     keepClosureSlot(row, token);
     access(row, token, 0);
 }

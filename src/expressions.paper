@@ -2866,7 +2866,8 @@ export function expression(hint: i32): i32 {
 export function writable(node: i32): void {
     if (nodeKind(node) == 50) return;
     if (nodeKind(node) == 5) {
-        if (nodeA(node) < 0) tokenError(nodeToken(node), "captured variables are read-only");
+        const row = nodeA(node);
+        if (row < 0 && captureMode(-row) != 1) tokenError(nodeToken(node), "captured variables are read-only");
         if (guardMode(nodeA(node)) == 1) tokenError(nodeToken(node), "cannot write through a read lock");
         return;
     }

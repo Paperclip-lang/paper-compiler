@@ -143,7 +143,8 @@ export function literalEnd(fn: i32): i32 { return word(25, fn, 1); }
 export function setLiteralEnd(fn: i32, end: i32): void { store(25, fn, 1, end); }
 
 // Table 27 lists environments in order of first use. Capture modes are
-// snapshot (0), shared borrow (1), and explicit ownership transfer (2).
+// snapshot (0), scoped borrow (1), and explicit ownership transfer (2).
+// Access inference records exclusivity separately from the storage mode.
 export function firstCapture(fn: i32): i32 { return word(25, fn, 4); }
 export function lastCapture(fn: i32): i32 { return word(25, fn, 5); }
 export function movesCaptures(fn: i32): bool { return word(25, fn, 6) != 0; }
@@ -155,6 +156,7 @@ export function captureSlot(id: i32): i32 { return word(27, id, 4); }
 export function setCaptureSlot(id: i32, slot: i32): void { store(27, id, 4, slot); }
 export function nextCapture(id: i32): i32 { return word(27, id, 0); }
 export function previousCapture(id: i32): i32 { return word(27, id, 5); }
+export function captureExclusive(id: i32): bool { return word(27, id, 6) != 0; }
 
 export function findCapture(fn: i32, token: i32): i32 {
     for (let id = firstCapture(fn); id != 0; id = nextCapture(id)) {
@@ -370,6 +372,17 @@ export function parameterType(id: i32): i32 { return word(5, id, 1); }
 export function parameterConsumes(id: i32): bool { return word(5, id, 2) != 0; }
 export function parameterExclusive(id: i32): bool { return word(5, id, 3) != 0; }
 export function markParameterExclusive(id: i32): void { store(5, id, 3, 1); }
+
+// Access summaries use positive IDs for parameters and negative IDs for captures.
+export function accessSummaryExclusive(id: i32): bool {
+    if (id < 0) return captureExclusive(-id);
+    return parameterExclusive(id);
+}
+
+export function markAccessSummaryExclusive(id: i32): void {
+    if (id < 0) store(27, -id, 6, 1);
+    else markParameterExclusive(id);
+}
 
 export function aggregateKind(ty: i32): i32 {
     if (ty <= 14 || temporal(ty) || managerType(ty)) return 0;
@@ -1584,24 +1597,29 @@ function callableType(token: i32, inputs: i32, result: i32, kind: i32, asynchron
 }
 
 export function callableAccessType(mode: i32): i32 {
-    return word(26, -mode / 2, 3);
+    return word(26, -mode / 3, 3);
 }
 
 export function callableAccessParameter(fn: i32, mode: i32): i32 {
-    return parameter(fn, word(26, -mode / 2, 4));
+    return parameter(fn, word(26, -mode / 3, 4));
 }
 
-// Negative even modes represent callable parameters. Negative odd modes below
-// -1 represent virtual method parameters. -1 is an unconditional write.
-export function virtualAccess(mode: i32): bool { return mode < -1 && (-mode % 2) != 0; }
-export function virtualAccessMethod(mode: i32): i32 { return word(5, -mode / 2, 4); }
+// Below -1, the remainder of -mode selects callable, virtual, or capture access.
+export function callableAccessMode(input: i32): i32 { return -3 * input; }
+export function virtualAccessMode(param: i32): i32 { return -3 * param - 1; }
+export function captureAccessMode(capture: i32): i32 { return -3 * capture - 2; }
+export function virtualAccess(mode: i32): bool { return mode < -1 && -mode % 3 == 1; }
+export function captureAccess(mode: i32): bool { return mode < -1 && -mode % 3 == 2; }
+export function accessCapture(mode: i32): i32 { return -mode / 3; }
+export function virtualAccessMethod(mode: i32): i32 { return word(5, -mode / 3, 4); }
 export function virtualAccessParameter(fn: i32, mode: i32): i32 {
-    return parameter(fn, word(5, -mode / 2, 5));
+    return parameter(fn, word(5, -mode / 3, 5));
 }
 
 export function exclusiveAccess(mode: i32): bool {
     if (mode >= 0) return mode != 0 && parameterExclusive(mode);
     if (mode == -1) return true;
+    if (captureAccess(mode)) return captureExclusive(accessCapture(mode));
     if (virtualAccess(mode)) {
         const root = virtualAccessMethod(mode);
         for (let fn = root; fn != 0; fn = nextVirtualTarget(root, fn)) {

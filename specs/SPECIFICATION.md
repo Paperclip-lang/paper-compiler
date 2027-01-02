@@ -181,7 +181,7 @@ Async, thread and extern declarations use their dedicated call mechanisms. Funct
 
 ### 2.6 Captures and closure lifetimes
 
-A literal captures an outer local when its body refers to that name. A copyable local is captured by value at closure creation. A managed local is captured through a shared borrow by default. Write `move` before an arrow or anonymous `function` to transfer ownership of its managed captures once, at creation. Each transfer requires an initialized owning local in the destination memory domain. Copyable captures are snapshots in either form.
+A literal captures an outer local when its body refers to that name. A copyable local is captured by value at closure creation. A scoped closure borrows managed captures. The borrow is shared for reads and exclusive when the body writes through the capture or passes it to a call that requires exclusive access. Write `move` before an arrow or anonymous `function` to transfer ownership of its managed captures once, at creation. Each transfer requires an initialized owning local in the destination memory domain. Copyable captures are snapshots in either form.
 
 ```typescript
 function addTo(base: i32): closure (i32) => i32 {
@@ -207,9 +207,9 @@ function main(): void {
 
 `(T) => R` is the type of a function without an environment. `closure (T) => R` is an owning closure. It follows the usual ownership rules for bindings, parameters and returns. Moving it transfers the environment. Copying it deep-copies the owned captures into the destination domain, subject to the source domain's export policy. Destruction releases owned captures once in reverse capture order. The order of captures is the order in which the literal body first refers to them.
 
-`scoped (T) => R` is a closure with a scoped lifetime. It can be used as a temporary, stored in a `const` local, or passed as a borrowing argument to a synchronous function. A shared capture remains live through the last use of the closure or its aliases, including argument evaluation and the call itself. On paths with no later use, ownership transfers and writes to the original place can proceed. A live capture borrow cannot cross `await`. Scoped closures cannot be moved, copied, returned, stored inside another value or captured by another closure.
+`scoped (T) => R` is a closure with a scoped lifetime. It can be used as a temporary, stored in a `const` local, or passed as a borrowing argument to a synchronous function. A capture borrow remains live through the last use of the closure or its aliases, including argument evaluation and the call itself. While an exclusive capture is live, access to the original place conflicts with the closure's borrow. The original place can be accessed again on paths with no later use of the closure. A live capture borrow cannot cross `await`. Scoped closures cannot be moved, copied, returned, stored inside another value or captured by another closure.
 
-Captured places are read-only in the body, including moved captures. Calls can borrow them, or copy them when their type supports copying. Memory managers, concurrency handles and lock guards cannot be captured. Creating a closure with an environment allocates in the current memory domain. Effects include that allocation, the possible call targets and cleanup of owned captures.
+Captured bindings cannot be reassigned. A scoped closure can modify the object behind an exclusive capture. Snapshot and moved captures are read-only in the closure body. Memory managers, concurrency handles and lock guards cannot be captured. Creating a closure with an environment allocates in the current memory domain. Effects include that allocation, the possible call targets and cleanup of owned captures.
 
 ### 2.7 Class methods, inheritance and interfaces
 

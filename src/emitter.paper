@@ -30,7 +30,8 @@ import { arrayMutationKind, arrayMutationValue } from "./expressions";
 import { exceptionBase, exceptionSubtype, firstThrown, nextThrown, thrownType, allowsThrow, jsonErrorType,
          callableThrows, inferThrows, addInferredThrow } from "./symbols";
 import { owner, localName, dropSlots } from "./scope";
-import { copyHook, hasDestructor, parameterExclusive, callableTarget, nextCallableTarget, errorSetType } from "./symbols";
+import { copyHook, hasDestructor, parameterExclusive, callableTarget, nextCallableTarget, errorSetType,
+         callableAccessMode, virtualAccessMode, captureAccessMode } from "./symbols";
 import { outputTypeName } from "./diagnostics";
 import { cExportFunction, functionFile } from "./symbols";
 import { firstToken } from "./lexer";
@@ -956,7 +957,7 @@ function closureValue(node: i32): void {
         output("=");
         emitExpr(arg);
         output(";");
-        if (mode == 1) store(9, arg, 8, startBorrow(rootOf(arg), nodeToken(arg), 0));
+        if (mode == 1) store(9, arg, 8, startBorrow(rootOf(arg), nodeToken(arg), captureAccessMode(capture)));
         if (mode == 2 && domainsEnabled()) {
             output("paper_domain_require(env->");
             variable("p_capture", capture);
@@ -1403,8 +1404,8 @@ function cCall(node: i32): void {
             emitBorrow(arg);
             let mode = 0;
             if (fn > 0 && named) mode = parameter(fn, index);
-            if (virtual) mode = -2 * mode - 1;
-            if (indirect) mode = -2 * input;
+            if (virtual) mode = virtualAccessMode(mode);
+            if (indirect) mode = callableAccessMode(input);
             if (setter && index == 0) {
                 // Keep the receiver valid while evaluating the right-hand side.
                 // The exclusive access begins once the value has been evaluated.

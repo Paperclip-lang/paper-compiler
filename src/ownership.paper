@@ -3,7 +3,8 @@ import { markEffect, recordEffectCall, recordEffectAccess, recordDropEffects, me
 import { word, store } from "./platform";
 import { size, resize, state, setState, append } from "./table";
 import { tokenError } from "./lexer";
-import { exclusiveAccess, callableTarget, callableAccessType, callableAccessParameter, nextCallableTarget, markParameterExclusive, managed, taskArrayType,
+import { exclusiveAccess, callableTarget, callableAccessType, callableAccessParameter, nextCallableTarget, markAccessSummaryExclusive, captureAccess, accessCapture,
+         managed, taskArrayType,
          virtualAccess, virtualAccessMethod, virtualAccessParameter, nextVirtualTarget } from "./symbols";
 
 // The ownership graph is rebuilt for each function after its signature is known.
@@ -230,8 +231,9 @@ function collectAccess(): void {
             const caller = word(12, op, 5);
             if (caller == 0) continue;
             const mode = word(12, op, 3);
-            if (mode == -1) markParameterExclusive(caller);
+            if (mode == -1) markAccessSummaryExclusive(caller);
             else if (mode > 0) accessDependency(caller, mode);
+            else if (captureAccess(mode)) accessDependency(caller, -accessCapture(mode));
             else if (virtualAccess(mode)) {
                 const root = virtualAccessMethod(mode);
                 for (let target = root; target != 0; target = nextVirtualTarget(root, target)) {

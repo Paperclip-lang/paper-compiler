@@ -8,7 +8,7 @@ import { word, store, output, outputByte, outputNumber, outputJsonPath, muteOutp
 import { size } from "./table";
 import { tokenFile, tokenLine, tokenColumn, tokenByte, tokenStart, tokenEnd, tokenText, outputToken } from "./lexer";
 import { errorSetType, scalarName } from "./symbols";
-import { callable, closureType, firstCapture, nextCapture, captureMode, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
+import { callable, closureType, firstCapture, nextCapture, captureMode, captureExclusive, captureType, captureName, captureSlot, anonymousFunction, exclusiveAccess, callableParameters, callableInput, callableConsumes, callableNext, functionName, functionResult, functionPure, functionAsync, functionThread, functionLocal, libraryName,
          asyncCallable, callableThrows, promiseThrows, foreignName, parameter, parameterName, parameterType, parameterConsumes, parameterExclusive, arity,
          methodReceiver, baseClass, fieldAt, integer, signedInt, bitWidth, aggregateKind, aggregateName,
          firstField, fieldName, fieldType, element, length, classDrop } from "./symbols";
@@ -702,6 +702,7 @@ function signature(fn: i32): void {
             output(",\"mode\":\"");
             const mode = captureMode(id);
             if (mode == 0) output("snapshot");
+            else if (mode == 1 && captureExclusive(id)) output("borrow-mut");
             else if (mode == 1) output("borrow");
             else output("move");
             output("\"}");

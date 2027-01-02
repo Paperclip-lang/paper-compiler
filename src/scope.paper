@@ -3,12 +3,12 @@ import { counterKind, localDomain, managerType } from "./domains";
 import { word, store } from "./platform";
 import { append, size, state, setState } from "./table";
 import { sameToken, tokenText, tokenError } from "./lexer";
-import { managed, concurrencyName, handleType, taskOwner, scopedClosure, captureName, captureType, captureSlot, findCapture, addCapture } from "./symbols";
+import { managed, concurrencyName, handleType, taskOwner, scopedClosure, captureName, captureType, captureMode, captureSlot, findCapture, addCapture } from "./symbols";
 import { initializeFlow, forgetFlow, useFlow, accessFlow, beginFlow, keepFlow, cancelDropFlow, requireTaskConsumed } from "./ownership";
 
 // Table 8 stores active lexical locals. Row numbers can be reused after scope exit;
 // the ownership graph and emitted C use a function-wide identity instead.
-// Negative row numbers denote immutable environment fields. Keeping them
+// Negative row numbers denote closure environment fields. Keeping them
 // outside table 8 leaves lexical declarations free to shadow captured names.
 export function localName(row: i32): i32 {
     if (row < 0) return captureName(-row);
@@ -29,9 +29,16 @@ function aliasRoot(row: i32): i32 {
     if (row < 0) return 0;
     return word(8, row, 6);
 }
-function borrowParameter(row: i32): i32 {
-    if (row < 0) return 0;
+function accessSummary(row: i32): i32 {
+    if (row < 0) {
+        if (captureMode(-row) == 1) return row;
+        return 0;
+    }
     return word(8, row, 8);
+}
+
+function readOnlyAlias(row: i32, root: i32): bool {
+    return root != row || (root < 0 && captureMode(-root) != 1);
 }
 
 function ownerRoot(row: i32): i32 {
@@ -122,7 +129,7 @@ export function markInitialized(row: i32, token: i32): void {
 export function startBorrow(row: i32, token: i32, mode: i32): i32 {
     if (row == 0 || !managed(localType(row))) return 0;
     const root = ownerRoot(row);
-    return beginFlow(localId(root), token, mode, root < 0 || root != row, borrowParameter(root), effectDomain(localDomain(root)));
+    return beginFlow(localId(root), token, mode, readOnlyAlias(row, root), accessSummary(root), effectDomain(localDomain(root)));
 }
 
 export function bindAlias(row: i32, origin: i32, token: i32): void {
@@ -133,7 +140,7 @@ export function bindAlias(row: i32, origin: i32, token: i32): void {
 function access(row: i32, token: i32, mode: i32): void {
     if (row == 0 || !managed(localType(row))) return;
     const root = ownerRoot(row);
-    accessFlow(localId(root), token, mode, root < 0 || root != row, borrowParameter(root), effectDomain(localDomain(root)));
+    accessFlow(localId(root), token, mode, readOnlyAlias(row, root), accessSummary(root), effectDomain(localDomain(root)));
 }
 
 export function setClosureInputs(row: i32, inputs: i32): void { store(8, row, 11, inputs); }

@@ -9,7 +9,7 @@ import { size, resize, state, setState } from "./table";
 import { tokenError, tokenText, tokenKind, sameToken } from "./lexer";
 import { cursor, seek, currentFile, setFile, at, next, accept, need, name, balanced } from "./cursor";
 import { contractMethod, scopedClosure, firstCapture, nextCapture, setCaptureSlot, captureName, requireReturnType, anonymousFunction, expressionBody, setLiteralEnd, functionBody, functionFile, functionName, functionResult, libraryName, arity, parameter,
-         functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, parameterExclusive, markParameterExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
+         functionAsync, functionThread, handleType, linearHandle, sharedType, threadType, channelType, aggregateKind, element, parameterName, parameterType, parameterConsumes, accessSummaryExclusive, markAccessSummaryExclusive, numeric, managed, durationType, readType, inferring, startInference, setFunctionResult } from "./symbols";
 import { setClosureInputs, localId, localName, localType, localMutable, owner, guardMode, markGuard, declareLocal, markInitialized, markOwner, bindAlias, setBorrowParameter, dropSlots, cancelScope, startBorrow } from "./scope";
 import { startFlow, flowBlock, selectFlow, flowBranch, flowJump, finishFlow, effectFlow, dropFlow, flowCondition, flowReturn, flowExit, flowCase, keepFlow, initializeFlow, statementFlow } from "./ownership";
 import { callBaseConstructor, constructorField, assignEnvironment, expression, nodeKind, nodeType, nodeA, nodeB, nodeToken, writable, ownsExpr, rootOf, requireOwned, requireDomain, managerOperand, startsManagerInitializer, managerInitializer, startsChannelInitializer, channelInitializer, startsAwait, awaitExpression, awaited, startsSharedInitializer, sharedInitializer } from "./expressions";
@@ -1299,8 +1299,8 @@ export function inferAccess(): void {
         for (let i = 1; i <= size(11); i++) {
             const caller = word(11, i, 0);
             const callee = word(11, i, 1);
-            if (!parameterExclusive(caller) && parameterExclusive(callee)) {
-                markParameterExclusive(caller);
+            if (!accessSummaryExclusive(caller) && accessSummaryExclusive(callee)) {
+                markAccessSummaryExclusive(caller);
                 changed = true;
             }
         }

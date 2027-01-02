@@ -410,6 +410,76 @@ test("scoped closures borrow through the last call, including through aliases an
   assert.equal(run.stdout.replaceAll("\r\n", "\n"), "8\n7\n7\n3\n3\n");
 });
 
+test("scoped closures infer exclusive captures for assignments and calls", () => {
+  const source = `
+    class Item {
+      n: i32;
+      set(value: i32): void { this.n = value; }
+      configure(): void {
+        const apply = () => { this.n = 5; };
+        apply();
+        print(this.n);
+      }
+    }
+    function update(item: Item, value: i32): void { item.set(value); }
+    function invoke(f: scoped () => void): void { f(); }
+    function main(): void {
+      const item = new Item(0);
+      item.configure();
+      const apply = () => { update(item, 7); };
+      const alias = apply;
+      invoke(alias);
+      invoke(alias);
+      item.n++;
+      print(item.n);
+      invoke(() => { item.n++; });
+      print(item.n);
+    }`;
+  for (const opt of ["-O0", "-O2"]) {
+    const run = paper("mutable-captures", source, "run", opt);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.replaceAll("\r\n", "\n"), "5\n8\n9\n");
+  }
+  for (const stage of ["hir", "mir"]) {
+    const result = paper("mutable-captures", source, "emit-ir", "--stage", stage);
+    assert.equal(result.status, 0, result.stderr);
+    const ir = JSON.parse(result.stdout);
+    assert.ok(ir.functions.some(fn => fn.captures?.some(capture => capture.mode === "borrow-mut" && capture.name === "this")));
+    assert.ok(ir.functions.some(fn => fn.captures?.some(capture => capture.mode === "borrow-mut" && capture.name === "item")));
+  }
+});
+
+test("exclusive scoped captures preserve conflict and escape checks", () => {
+  const item = `
+    class Item {
+      n: i32;
+      set(value: i32): void { this.n = value; }
+      configure(): void { const apply = () => { this.n++; }; apply(); }
+    }
+    function update(item: Item): void { item.set(4); }
+    function invoke(f: scoped () => void): void { f(); }
+    function use(f: scoped () => void, item: Item): void { print(item.n); f(); }
+  `;
+  const cases = [
+    ["direct-read", "function main(): void { const item = new Item(0); const f = () => { item.n++; }; print(item.n); f(); }", /conflicting access/],
+    ["indirect-write", "function main(): void { const item = new Item(0); const f = () => update(item); f(); item.n++; f(); }", /conflicting access/],
+    ["competing-captures", "function main(): void { const item = new Item(0); const f = () => update(item); const read = () => item.n; f(); print(read()); }", /conflicting access/],
+    ["overlapping-arguments", "function main(): void { const item = new Item(0); use(() => update(item), item); }", /conflicting access/],
+    ["overlapping-alias-captures", "function main(): void { const item = new Item(0); const view = item; const f = () => { item.n++; print(view.n); }; f(); }", /conflicting access/],
+    ["through-shared-alias", "function main(): void { const item = new Item(0); const alias = item; invoke(() => update(alias)); }", /read-only alias cannot supply exclusive access/],
+    ["receiver-summary", "function main(): void { const item = new Item(0); const alias = item; alias.configure(); }", /read-only alias cannot supply exclusive access/],
+    ["escape", "function make(move item: Item) { return () => update(item); } function main(): void {}", /scoped closure cannot escape/],
+    ["suspension", "async function main(): void { const item = new Item(0); const f = () => update(item); await yieldNow(); f(); }", /a live borrow cannot cross await/],
+    ["rebind", "function main(): void { const item = new Item(0); const f = () => { item = new Item(1); }; f(); }", /cannot rebind a const/],
+    ["move-and-mutate", "function main(): void { const item = new Item(0); const f = move () => update(item); f(); }", /read-only alias cannot supply exclusive access/],
+  ];
+  for (const [name, content, message] of cases) {
+    const result = paper("mutable-capture-" + name, item + content, "check");
+    assert.equal(result.status, 1, name);
+    assert.match(result.stderr, message, name);
+  }
+});
+
 test("moved closure environments use the selected memory domain and are cleaned up", () => {
   const source = `
     function take(move text: string): closure () => usize {
@@ -434,7 +504,7 @@ test("closure ownership rejects invalid escapes, live loan conflicts and moved c
   const cases = [
     ["escape", `function create(move s: string) { return () => s.length; }`, /scoped closure cannot escape/],
     ["copy-scoped", `const s = "abc"; const f = () => s.length; const g = copy f;`, /scoped closure cannot be moved or copied/],
-    ["write-capture", `const box = new Item(7); const f = () => { box.n = 2; };`, /captured variables are read-only/],
+    ["write-owned-capture", `const box = new Item(7); const f = move () => { box.n = 2; };`, /captured variables are read-only/],
     ["use-after-move", `const box = new Item(7); const f = move () => box.n; print(box.n);`, /already moved/],
     ["live-loan", `const box = new Item(7); const f = () => box.n; box.n = 2; print(f());`, /conflicting access/],
     ["move-borrowed", `const box = new Item(7); const view = box; const f = move () => view.n;`, /move requires an owning local/],
